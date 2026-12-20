@@ -226,9 +226,9 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
         active ? "border-l-[var(--border-focus)]" : "border-l-[var(--border)]"
       }`}
     >
-      {/* Inspector Tab Bar */}
-      <div className="h-10 px-2 flex items-center gap-1 border-b border-[var(--border)] bg-[var(--bg-sidebar)] shrink-0">
-        <div className="flex items-center gap-1 min-w-0 overflow-x-auto">
+      {/* Inspector Tab Bar — 52px T3 Code Desktop titleBarOverlay aligned with right close-button inset */}
+      <div className="h-[52px] px-2 flex items-center gap-1 border-b border-[var(--border)] bg-[var(--bg-sidebar)] shrink-0 vi-drag-region vi-desktop-right-inset">
+        <div className="flex items-center gap-1 min-w-0 overflow-x-auto vi-no-drag">
           {(
             [
               { id: "diff", label: "Diff", icon: FileDiff },

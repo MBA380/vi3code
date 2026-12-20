@@ -265,6 +265,8 @@ export interface ThreadLineage {
   readonly rootThreadId?: string;
   readonly parentThreadId?: string | null;
   readonly relationshipToParent?: string | null;
+  readonly sideChat?: boolean;
+  readonly workflowStep?: boolean;
 }
 
 export interface ThreadShell {
@@ -284,7 +286,12 @@ export interface ThreadShell {
   readonly status: ThreadRunStatus;
   readonly activeRunId?: string | null;
   readonly latestRunId?: string | null;
+  readonly latestRunRequestedAt?: string | null;
+  readonly latestRunStartedAt?: string | null;
   readonly latestRunCompletedAt?: string | null;
+  readonly activityRunStartedAt?: string | null;
+  readonly latestUserMessageAt?: string | null;
+  readonly latestUserAuthoredMessageAt?: string | null;
   readonly lastError?: string | null;
   readonly pendingRuntimeRequest?: PendingRuntimeRequestSummary | null;
   readonly latestVisibleMessage?: LatestMessageSummary | null;
@@ -293,7 +300,10 @@ export interface ThreadShell {
   readonly updatedAt?: string;
   readonly archivedAt?: string | null;
   readonly settledAt?: string | null;
+  readonly unsettledAt?: string | null;
   readonly pinnedAt?: string | null;
+  readonly pinOrderKey?: string | null;
+  readonly activeOrderKey?: string | null;
   readonly lastVisitedAt?: string | null;
   readonly deletedAt?: string | null;
   readonly tags?: ReadonlyArray<string>;

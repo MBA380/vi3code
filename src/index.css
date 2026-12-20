@@ -233,3 +233,24 @@ kbd {
 .xterm {
   padding: 8px;
 }
+
+/* Electron Desktop frameless titleBarOverlay support */
+.vi-drag-region {
+  -webkit-app-region: drag;
+}
+
+.vi-no-drag,
+.vi-drag-region button,
+.vi-drag-region input,
+.vi-drag-region a,
+.vi-drag-region [role="button"] {
+  -webkit-app-region: no-drag;
+}
+
+[data-desktop-overlay="right"] .vi-desktop-right-inset {
+  padding-right: max(calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 12px), 64px);
+}
+
+[data-desktop-overlay="left"] .vi-desktop-left-inset {
+  padding-left: max(var(--desktop-window-controls-inset, 90px), env(titlebar-area-x, 80px));
+}

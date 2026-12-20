@@ -69,6 +69,8 @@ export interface WorkspaceState {
   readonly sidebarSearch: string;
   readonly sidebarCursor: number;
   readonly collapsedProjects: Readonly<Record<string, boolean>>;
+  readonly workingShelfOpen: boolean;
+  readonly settledShelfOpen: boolean;
   readonly itemCursorByPane: Readonly<{ primary: number; secondary: number }>;
   readonly expandedItems: Readonly<Record<string, boolean>>;
   readonly inspectorOpen: boolean;
@@ -251,6 +253,15 @@ class WorkspaceStore {
     const theme = loadSavedTheme();
     if (typeof document !== "undefined") {
       document.documentElement.setAttribute("data-theme", theme);
+      if (
+        typeof window !== "undefined" &&
+        (window.desktopBridge || (typeof navigator !== "undefined" && /Electron\//i.test(navigator.userAgent)))
+      ) {
+        const plat =
+          window.desktopBridge?.getClientPlatform?.() ??
+          (typeof navigator !== "undefined" && /mac/i.test(navigator.platform) ? "darwin" : "linux");
+        document.documentElement.dataset.desktopOverlay = plat === "darwin" ? "left" : "right";
+      }
     }
     const route = parseHashRoute();
     this.state = {
@@ -267,12 +278,14 @@ class WorkspaceStore {
       lastThreadPane: "primary",
       vimMode: "NORMAL",
       sidebarOpen: true,
-      sidebarViewMode: "tree",
+      sidebarViewMode: "activity",
       zenMode: false,
       sidebarFilter: "all",
       sidebarSearch: "",
       sidebarCursor: 0,
       collapsedProjects: {},
+      workingShelfOpen: true,
+      settledShelfOpen: false,
       itemCursorByPane: { primary: 0, secondary: 0 },
       expandedItems: {},
       inspectorOpen: false,
@@ -852,6 +865,14 @@ class WorkspaceStore {
         [projectId]: force !== undefined ? force : !prev.collapsedProjects[projectId],
       },
     }));
+  }
+
+  toggleSidebarShelf(shelf: "working" | "settled", force?: boolean): void {
+    this.setState((prev) =>
+      shelf === "working"
+        ? { ...prev, workingShelfOpen: force !== undefined ? force : !prev.workingShelfOpen }
+        : { ...prev, settledShelfOpen: force !== undefined ? force : !prev.settledShelfOpen },
+    );
   }
 
   setItemCursor(pane: "primary" | "secondary", index: number): void {

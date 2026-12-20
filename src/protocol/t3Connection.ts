@@ -197,12 +197,26 @@ function normalizeModelOptions(raw: unknown): Record<string, string | boolean> |
 
 function normalizeThread<T extends Partial<ThreadShell>>(thread: T): T {
   const sel = thread.modelSelection;
-  return sel ? { ...thread, modelSelection: { ...sel, options: normalizeModelOptions(sel.options) } } : thread;
+  if (!sel) return thread;
+  const instanceId = sel.instanceId ?? sel.provider ?? thread.providerInstanceId;
+  return {
+    ...thread,
+    modelSelection: {
+      ...sel,
+      ...(instanceId ? { instanceId } : {}),
+      options: normalizeModelOptions(sel.options),
+    },
+  };
 }
 
 function encodeModelSelection(sel: ModelSelection) {
   const options = normalizeModelOptions(sel.options);
-  return { ...sel, options: options && Object.entries(options).map(([id, value]) => ({ id, value })) };
+  const instanceId = sel.instanceId ?? sel.provider;
+  return {
+    ...(instanceId ? { instanceId } : {}),
+    model: sel.model,
+    ...(options ? { options: Object.entries(options).map(([id, value]) => ({ id, value })) } : {}),
+  };
 }
 
 function normalizePreviewSession(s: Record<string, unknown>, threadId = "", url = ""): PreviewSessionInfo {
@@ -742,6 +756,8 @@ export class T3LiveBackend implements BackendAdapter {
     }
     await socket.call("orchestration.dispatchCommand", {
       type: "message.dispatch",
+      createdBy: "user",
+      creationSource: "web",
       commandId: randomId("cmd"),
       threadId,
       messageId,
@@ -803,10 +819,11 @@ export class T3LiveBackend implements BackendAdapter {
           type: "worktree",
           ...(options.baseRef ? { baseRef: options.baseRef } : {}),
         }
-      : { type: "project_root" };
+      : { type: "root" };
 
     const result = (await this.requireSocket().call("orchestration.launchThread", {
       commandId: randomId("cmd"),
+      creationSource: "web",
       projectId: options.projectId,
       title: options.title.trim() || "New thread",
       generateTitle: !options.title.trim(),
@@ -843,6 +860,8 @@ export class T3LiveBackend implements BackendAdapter {
     }
     await this.requireSocket().call("orchestration.dispatchCommand", {
       type: "thread.fork",
+      createdBy: "user",
+      creationSource: "web",
       commandId: randomId("cmd"),
       sourceThreadId: threadId,
       targetThreadId,

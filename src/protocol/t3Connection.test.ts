@@ -229,11 +229,48 @@ describe("T3LiveBackend", () => {
     complete(ws, persist.id, { attachments: [image] });
     await Promise.resolve();
     const [dispatch] = requestsFor(ws, "orchestration.dispatchCommand");
-    expect(dispatch.payload).toMatchObject({ type: "message.dispatch", messageId: persist.payload.messageId,
-      modelSelection: { options: [{ id: "effort", value: "high" }, { id: "fast", value: false }] } });
+    expect(dispatch.payload).toMatchObject({
+      type: "message.dispatch",
+      createdBy: "user",
+      creationSource: "web",
+      messageId: persist.payload.messageId,
+      modelSelection: { options: [{ id: "effort", value: "high" }, { id: "fast", value: false }] },
+    });
     expect(dispatch.payload.attachments).toEqual([image]);
     complete(ws, dispatch.id);
     await sending;
+    backend.disconnect();
+  });
+
+  it("includes required creation fields on thread.fork and uses root workspaceStrategy on launchThread", async () => {
+    const { backend, ws } = await connect();
+    const forking = backend.forkThread("t-parent");
+    const [projReq] = requestsFor(ws, "orchestration.getThreadProjection");
+    complete(ws, projReq.id, { runs: [{ id: "run-1" }] });
+    await Promise.resolve();
+    const [forkReq] = requestsFor(ws, "orchestration.dispatchCommand");
+    expect(forkReq.payload).toMatchObject({
+      type: "thread.fork",
+      sourceThreadId: "t-parent",
+      createdBy: "user",
+      creationSource: "web",
+    });
+    complete(ws, forkReq.id, {});
+    await forking;
+
+    const launching = backend.launchThread({ projectId: "proj-1", title: "New chat", worktree: false });
+    const [cfgReq] = requestsFor(ws, "server.getConfig");
+    complete(ws, cfgReq.id, { providers: [{ instanceId: "inst-1", models: [{ id: "m-1" }] }] });
+    await new Promise((r) => setTimeout(r, 0));
+    const [launchReq] = requestsFor(ws, "orchestration.launchThread");
+    expect(launchReq.payload).toMatchObject({
+      projectId: "proj-1",
+      title: "New chat",
+      creationSource: "web",
+      workspaceStrategy: { type: "root" },
+    });
+    complete(ws, launchReq.id, { threadId: "t-new" });
+    await expect(launching).resolves.toBe("t-new");
     backend.disconnect();
   });
 

@@ -37,6 +37,8 @@ interface ThreadPaneProps {
   readonly selectedIndex: number;
   readonly expandedItems: Readonly<Record<string, boolean>>;
   readonly isSplit: boolean;
+  readonly isLeftmostHeader?: boolean;
+  readonly isRightmostHeader?: boolean;
   readonly composerInputRef?: React.RefObject<HTMLTextAreaElement | null>;
 }
 
@@ -90,6 +92,8 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
   selectedIndex,
   expandedItems,
   isSplit,
+  isLeftmostHeader = false,
+  isRightmostHeader = false,
   composerInputRef,
 }) => {
   // Readers retain their original key. Only mounted subscribers see the result.
@@ -269,32 +273,45 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
   const available = supported ? modes.filter(mode => supported.includes(mode)) : modes;
   const currentMode = available.findIndex(mode => mode === thread?.runtimeMode);
   const nextMode = available[(currentMode + 1) % available.length];
+  const headerInsetClasses = `${isLeftmostHeader ? "vi-desktop-left-inset" : ""} ${isRightmostHeader ? "vi-desktop-right-inset" : ""}`;
   if (!thread) {
     return (
       <section
         onClickCapture={() => workspaceStore.setActivePane(paneId)}
-        className={`flex-1 flex flex-col items-center justify-center bg-[var(--bg-app)] border-r border-[var(--border)] text-center p-6 ${
+        className={`flex-1 min-w-0 flex flex-col bg-[var(--bg-app)] border-r border-[var(--border)] ${
           active ? "ring-1 ring-inset ring-[var(--border-focus)]/60" : ""
         }`}
       >
-        <div className="max-w-sm space-y-3">
-          <div className="inline-flex items-center justify-center w-10 h-10 rounded-xl bg-[var(--accent-soft)] text-[var(--accent)] font-mono font-bold text-lg">
-            v3
+        <header
+          className={`h-[52px] px-3 flex items-center gap-2 border-b border-[var(--border)] bg-[var(--bg-panel)]/80 shrink-0 vi-drag-region ${headerInsetClasses}`}
+        >
+          <span className="px-1.5 py-0.5 rounded font-mono text-[10px] font-bold bg-[var(--bg-elevated)] text-[var(--text-muted)]">
+            {paneId === "primary" ? "P1" : "P2"}
+          </span>
+          <span className="text-xs font-mono text-[var(--text-muted)] truncate">
+            vi3code
+          </span>
+        </header>
+        <div className="flex-1 flex flex-col items-center justify-center text-center p-6">
+          <div className="max-w-sm space-y-3">
+            <div className="inline-flex items-center justify-center w-10 h-10 rounded-xl bg-[var(--accent-soft)] text-[var(--accent)] font-mono font-bold text-lg">
+              v3
+            </div>
+            <h2 className="text-sm font-mono font-semibold text-[var(--text-primary)]">
+              No thread selected
+            </h2>
+            <p className="text-xs text-[var(--text-secondary)]">
+              Press{" "}
+              <kbd className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] font-mono text-[var(--accent)]">
+                Space Space
+              </kbd>{" "}
+              to fuzzy-jump to any thread, or{" "}
+              <kbd className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] font-mono text-[var(--accent)]">
+                Space w
+              </kbd>{" "}
+              to launch a new worktree thread.
+            </p>
           </div>
-          <h2 className="text-sm font-mono font-semibold text-[var(--text-primary)]">
-            No thread selected
-          </h2>
-          <p className="text-xs text-[var(--text-secondary)]">
-            Press{" "}
-            <kbd className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] font-mono text-[var(--accent)]">
-              Space Space
-            </kbd>{" "}
-            to fuzzy-jump to any thread, or{" "}
-            <kbd className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] font-mono text-[var(--accent)]">
-              Space w
-            </kbd>{" "}
-            to launch a new worktree thread.
-          </p>
         </div>
       </section>
     );
@@ -307,10 +324,12 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
         isSplit && paneId === "primary" ? "border-r border-[var(--border)]" : ""
       } ${active ? "ring-1 ring-inset ring-[var(--border-focus)]/70" : ""}`}
     >
-      {/* Pane Header */}
-      <header className="min-h-10 py-1 flex-wrap px-3 flex items-center gap-2 border-b border-[var(--border)] bg-[var(--bg-panel)]/80 shrink-0">
+      {/* Pane Header — 52px T3 Code Desktop titleBarOverlay aligned */}
+      <header
+        className={`h-[52px] px-3 flex items-center gap-2 border-b border-[var(--border)] bg-[var(--bg-panel)]/80 shrink-0 vi-drag-region ${headerInsetClasses}`}
+      >
         <span
-          className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-bold ${
+          className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-bold shrink-0 ${
             active
               ? "bg-[var(--accent)] text-[#0b0e14]"
               : "bg-[var(--bg-elevated)] text-[var(--text-muted)]"
@@ -318,13 +337,17 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
         >
           {paneId === "primary" ? "P1" : "P2"}
         </span>
-        <h1 className="text-xs font-semibold text-[var(--text-primary)] truncate">
+        <h1 className="text-xs font-semibold text-[var(--text-primary)] truncate min-w-0">
           {thread.title}
         </h1>
         <button
+          type="button"
           title="Switch branch"
-          onClick={() => workspaceStore.setActiveModal("git-branch")}
-          className={pill + " max-w-[36%] text-[10px] font-mono"}
+          onClick={(e) => {
+            e.stopPropagation();
+            workspaceStore.setActiveModal("git-branch");
+          }}
+          className={pill + " vi-no-drag max-w-[32%] text-[10px] font-mono shrink-0 cursor-pointer"}
         >
           <GitBranch size={13} className="shrink-0 text-[var(--cyan)]" />
           <span className="truncate">{thread.branch || "Branch"}</span>
@@ -335,25 +358,39 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
           </span>
         )}
 
-        <div className="ml-auto flex items-center gap-1.5 shrink-0">
+        <div className="ml-auto flex items-center gap-1 shrink-0 vi-no-drag">
           <button
-            className="p-1 hover:text-[var(--accent)]"
+            type="button"
+            className="vi-no-drag p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--accent)] cursor-pointer"
             title="Fork thread"
-            onClick={() => void workspaceStore.forkThread(thread.id)}
+            onClick={(e) => {
+              e.stopPropagation();
+              void workspaceStore.forkThread(thread.id);
+            }}
           >
             <GitFork size={14} />
           </button>
           <button
-            className="p-1 hover:text-[var(--accent)]"
+            type="button"
+            className="vi-no-drag p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--accent)] cursor-pointer"
             title="Browser (gb)"
-            onClick={() => workspaceStore.toggleInspector("browser")}
+            onClick={(e) => {
+              e.stopPropagation();
+              workspaceStore.setActivePane(paneId);
+              workspaceStore.toggleInspector("browser");
+            }}
           >
             <Globe size={14} />
           </button>
           <button
-            className="p-1 hover:text-[var(--accent)]"
+            type="button"
+            className="vi-no-drag p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--accent)] cursor-pointer"
             title="Files"
-            onClick={() => workspaceStore.toggleInspector("files")}
+            onClick={(e) => {
+              e.stopPropagation();
+              workspaceStore.setActivePane(paneId);
+              workspaceStore.toggleInspector("files");
+            }}
           >
             <Folder size={14} />
           </button>

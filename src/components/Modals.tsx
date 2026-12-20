@@ -119,10 +119,12 @@ export const NewThreadModal: React.FC<{
               state.sidebarSearch,
               state.collapsedProjects,
               state.sidebarViewMode,
+              state.workingShelfOpen,
+              state.settledShelfOpen,
             ).rows[state.sidebarCursor]
           : undefined;
       setProjectId(
-        row?.project?.id ??
+        (row && row.kind !== "shelf" ? row.project?.id : undefined) ??
           workspaceStore.getThreadById(workspaceStore.getFocusedThreadId())?.projectId ??
           projects[0]?.id ??
           "",

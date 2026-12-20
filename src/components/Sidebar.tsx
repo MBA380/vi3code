@@ -1,36 +1,136 @@
-import React, { useEffect, useMemo, useRef } from "react";
+import React, { useEffect, useState } from "react";
 import {
-  Activity,
+  AlertCircle,
   Archive,
-  ExternalLink,
-  FolderPlus,
-  GitPullRequest,
-  ListTree,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
+  ExternalLink,
   FolderGit2,
+  FolderPlus,
   GitBranch,
+  GitPullRequest,
+  Laptop,
+  ListFilter,
+  ListTree,
+  LoaderCircle,
   Pin,
   Plus,
   Search,
+  Settings,
+  SlidersHorizontal,
   Sparkles,
-  CheckCircle2,
-  AlertCircle,
   SplitSquareHorizontal,
+  SquarePen,
 } from "lucide-react";
 import type { ProjectShell, ThreadShell } from "../protocol/types";
 import { isThreadAttention, isThreadRunning, workspaceStore } from "../state/store";
 import type { SidebarFilter, SidebarViewMode } from "../vim/types";
 
+export type SidebarSection = "pinned" | "active" | "working" | "settled" | "archived" | "tree";
+
 export type SidebarRow =
   | { readonly kind: "project"; readonly project: ProjectShell; readonly count: number }
+  | {
+      readonly kind: "shelf";
+      readonly shelf: "working" | "settled";
+      readonly label: string;
+      readonly count: number;
+      readonly open: boolean;
+    }
   | {
       readonly kind: "thread";
       readonly thread: ThreadShell;
       readonly project: ProjectShell | undefined;
-      readonly depth?: number;
+      readonly section: SidebarSection;
       readonly quickIndex: number | null;
     };
+
+/**
+ * Matches upstream `isListedThreadLineage` (`orchestrationV2.ts`):
+ * subagents, side chats, workflow steps, and delegated child tasks never clutter the sidebar.
+ */
+export function isListedSidebarThread(thread: ThreadShell): boolean {
+  if (thread.deletedAt) return false;
+  const lineage = thread.lineage;
+  if (lineage) {
+    if (lineage.relationshipToParent === "subagent") return false;
+    if (lineage.sideChat === true) return false;
+    if (lineage.workflowStep === true) return false;
+  }
+  if (thread.id.includes(":delegated-task:")) return false;
+  return true;
+}
+
+/** Matches upstream `isThreadWorking` (`threadInbox.ts`): running and NOT waiting on user input/approval. */
+export function isSidebarWorkingThread(thread: ThreadShell): boolean {
+  if (thread.pendingRuntimeRequest || thread.status === "waiting") return false;
+  return isThreadRunning(thread);
+}
+
+function parseMs(iso?: string | null): number {
+  if (!iso) return 0;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function activeReturnMs(thread: ThreadShell): number {
+  return Math.max(
+    parseMs(thread.createdAt),
+    parseMs(thread.unsettledAt),
+    parseMs(thread.latestRunRequestedAt),
+    parseMs(thread.latestRunCompletedAt),
+    parseMs(thread.updatedAt),
+  );
+}
+
+function workingSendMs(thread: ThreadShell): number {
+  return Math.max(
+    parseMs(thread.createdAt),
+    parseMs(
+      thread.latestUserAuthoredMessageAt ??
+        thread.latestUserMessageAt ??
+        thread.latestRunRequestedAt ??
+        thread.activityRunStartedAt ??
+        thread.latestRunStartedAt ??
+        thread.updatedAt,
+    ),
+  );
+}
+
+function settledTimestampMs(thread: ThreadShell): number {
+  const settled = parseMs(thread.settledAt);
+  if (settled > 0) return settled;
+  return Math.max(
+    parseMs(thread.latestUserMessageAt),
+    parseMs(thread.latestRunRequestedAt),
+    parseMs(thread.latestRunStartedAt),
+    parseMs(thread.latestRunCompletedAt),
+    parseMs(thread.updatedAt),
+  );
+}
+
+function comparePinned(a: ThreadShell, b: ThreadShell): number {
+  if (a.pinOrderKey && b.pinOrderKey && a.pinOrderKey !== b.pinOrderKey) {
+    return a.pinOrderKey < b.pinOrderKey ? -1 : 1;
+  }
+  return parseMs(b.pinnedAt) - parseMs(a.pinnedAt) || activeReturnMs(b) - activeReturnMs(a) || a.id.localeCompare(b.id);
+}
+
+function compareActiveReturn(a: ThreadShell, b: ThreadShell): number {
+  return activeReturnMs(b) - activeReturnMs(a) || a.id.localeCompare(b.id);
+}
+
+function compareWorkingSend(a: ThreadShell, b: ThreadShell): number {
+  return workingSendMs(b) - workingSendMs(a) || a.id.localeCompare(b.id);
+}
+
+function compareSettled(a: ThreadShell, b: ThreadShell): number {
+  return (
+    settledTimestampMs(b) - settledTimestampMs(a) ||
+    (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+  );
+}
 
 export function buildSidebarRows(
   projects: ReadonlyArray<ProjectShell>,
@@ -39,93 +139,252 @@ export function buildSidebarRows(
   filter: SidebarFilter,
   search: string,
   collapsedProjects: Readonly<Record<string, boolean>>,
-  viewMode: SidebarViewMode = "tree",
+  viewMode: SidebarViewMode = "activity",
+  workingShelfOpen = true,
+  settledShelfOpen = false,
 ): { rows: SidebarRow[]; indexedThreads: ThreadShell[] } {
   const source = filter === "archived" ? archivedThreads : threads;
   const q = search.trim().toLowerCase();
+  const projectMap = new Map(projects.map((p) => [p.id, p]));
 
-  const filtered = source.filter((t) => {
-    if (t.deletedAt) return false;
+  const listed = source.filter((t) => {
+    if (!isListedSidebarThread(t)) return false;
     if (filter === "active" && t.settledAt) return false;
-    if (filter === "running" && !isThreadRunning(t)) return false;
+    if (filter === "running" && !isSidebarWorkingThread(t)) return false;
     if (filter === "attention" && !isThreadAttention(t)) return false;
     if (q) {
-      const hay = `${t.title} ${t.branch ?? ""} ${t.modelSelection?.model ?? ""}`.toLowerCase();
+      const projTitle = projectMap.get(t.projectId)?.title ?? "";
+      const hay = `${t.title} ${projTitle} ${t.branch ?? ""} ${t.modelSelection?.model ?? ""}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
   });
 
-  // Sort: pinned first, then attention/running, then most recently updated
-  const sorted = [...filtered].sort((a, b) => {
-    if (viewMode === "activity") return (b.updatedAt ?? b.createdAt).localeCompare(a.updatedAt ?? a.createdAt);
-    const pinDiff = Number(Boolean(b.pinnedAt)) - Number(Boolean(a.pinnedAt));
-    if (pinDiff !== 0) return pinDiff;
-    const attDiff = Number(isThreadAttention(b)) - Number(isThreadAttention(a));
-    if (attDiff !== 0) return attDiff;
-    const runDiff = Number(isThreadRunning(b)) - Number(isThreadRunning(a));
-    if (runDiff !== 0) return runDiff;
-    return (b.updatedAt ?? b.createdAt).localeCompare(a.updatedAt ?? a.createdAt);
-  });
-
-  const indexedThreads = sorted.slice(0, 9);
-  const indexById = new Map<string, number>();
-  indexedThreads.forEach((t, idx) => indexById.set(t.id, idx + 1));
-
-  const projectMap = new Map(projects.map((p) => [p.id, p]));
-  const rows: SidebarRow[] = [];
-
-  function append(thread: ThreadShell, depth = 0) {
-    rows.push({
-      kind: "thread",
-      thread,
-      project: projectMap.get(thread.projectId),
-      quickIndex: indexById.get(thread.id) ?? null,
-      depth,
+  // Project Tree view (toggleable via `M` — still hides subagents cleanly)
+  if (viewMode === "tree" && filter !== "archived") {
+    const sorted = [...listed].sort((a, b) => {
+      const pinDiff = Number(Boolean(b.pinnedAt)) - Number(Boolean(a.pinnedAt));
+      if (pinDiff !== 0) return pinDiff;
+      const settledDiff = Number(Boolean(a.settledAt)) - Number(Boolean(b.settledAt));
+      if (settledDiff !== 0) return settledDiff;
+      return activeReturnMs(b) - activeReturnMs(a);
     });
-  }
-  if (viewMode === "activity") {
-    sorted.forEach((t) => append(t));
+    const indexedThreads = sorted.slice(0, 9);
+    const indexById = new Map(indexedThreads.map((t, idx) => [t.id, idx + 1]));
+    const groups = new Map<string, ThreadShell[]>();
+    for (const t of sorted) {
+      const group = groups.get(t.projectId) ?? [];
+      group.push(t);
+      groups.set(t.projectId, group);
+    }
+    const rows: SidebarRow[] = [];
+    for (const project of projects) {
+      const group = groups.get(project.id) ?? [];
+      if (q && !group.length) continue;
+      rows.push({ kind: "project", project, count: group.length });
+      if (!collapsedProjects[project.id]) {
+        for (const t of group) {
+          rows.push({
+            kind: "thread",
+            thread: t,
+            project,
+            section: "tree",
+            quickIndex: indexById.get(t.id) ?? null,
+          });
+        }
+      }
+    }
+    for (const [id, group] of groups) {
+      if (!projectMap.has(id)) {
+        for (const t of group) {
+          rows.push({
+            kind: "thread",
+            thread: t,
+            project: undefined,
+            section: "tree",
+            quickIndex: indexById.get(t.id) ?? null,
+          });
+        }
+      }
+    }
     return { rows, indexedThreads };
   }
 
-  const groups = new Map<string, ThreadShell[]>();
-  for (const t of sorted) {
-    const group = groups.get(t.projectId) ?? [];
-    group.push(t);
-    groups.set(t.projectId, group);
+  // Archived view
+  if (filter === "archived") {
+    const sorted = [...listed].sort(compareSettled);
+    const indexedThreads = sorted.slice(0, 9);
+    const indexById = new Map(indexedThreads.map((t, idx) => [t.id, idx + 1]));
+    return {
+      rows: sorted.map((t) => ({
+        kind: "thread" as const,
+        thread: t,
+        project: projectMap.get(t.projectId),
+        section: "archived" as const,
+        quickIndex: indexById.get(t.id) ?? null,
+      })),
+      indexedThreads,
+    };
   }
-  function appendTree(group: ThreadShell[]) {
-    const ids = new Set(group.map((t) => t.id));
-    const children = new Map<string, ThreadShell[]>();
-    const roots: ThreadShell[] = [];
-    for (const t of group) {
-      const parent = t.lineage?.parentThreadId;
-      if (!parent || !ids.has(parent)) roots.push(t);
-      else {
-        const siblings = children.get(parent) ?? [];
-        siblings.push(t);
-        children.set(parent, siblings);
+
+  // Default T3 Code Sidebar Partitioning: Pinned -> Active (Inbox) -> Working shelf -> Settled shelf
+  const pinned: ThreadShell[] = [];
+  const active: ThreadShell[] = [];
+  const working: ThreadShell[] = [];
+  const settled: ThreadShell[] = [];
+
+  for (const t of listed) {
+    if (t.settledAt) {
+      settled.push(t);
+    } else if (t.pinnedAt) {
+      pinned.push(t);
+    } else if (isSidebarWorkingThread(t)) {
+      working.push(t);
+    } else {
+      active.push(t);
+    }
+  }
+
+  pinned.sort(comparePinned);
+  active.sort(compareActiveReturn);
+  working.sort(compareWorkingSend);
+  settled.sort(compareSettled);
+
+  const showWorkingOpen = workingShelfOpen || Boolean(q) || filter === "running";
+  const showSettledOpen = settledShelfOpen || Boolean(q);
+
+  const orderedForIndex = [
+    ...pinned,
+    ...active,
+    ...(showWorkingOpen ? working : []),
+    ...(showSettledOpen ? settled : []),
+  ];
+  const indexedThreads = orderedForIndex.slice(0, 9);
+  const indexById = new Map(indexedThreads.map((t, idx) => [t.id, idx + 1]));
+
+  const rows: SidebarRow[] = [];
+  for (const t of pinned) {
+    rows.push({
+      kind: "thread",
+      thread: t,
+      project: projectMap.get(t.projectId),
+      section: "pinned",
+      quickIndex: indexById.get(t.id) ?? null,
+    });
+  }
+  for (const t of active) {
+    rows.push({
+      kind: "thread",
+      thread: t,
+      project: projectMap.get(t.projectId),
+      section: "active",
+      quickIndex: indexById.get(t.id) ?? null,
+    });
+  }
+
+  if (working.length > 0 || filter === "running") {
+    rows.push({
+      kind: "shelf",
+      shelf: "working",
+      label: "Working",
+      count: working.length,
+      open: showWorkingOpen,
+    });
+    if (showWorkingOpen) {
+      for (const t of working) {
+        rows.push({
+          kind: "thread",
+          thread: t,
+          project: projectMap.get(t.projectId),
+          section: "working",
+          quickIndex: indexById.get(t.id) ?? null,
+        });
       }
     }
-    function visit(t: ThreadShell, depth: number) {
-      if (!ids.delete(t.id)) return;
-      append(t, depth);
-      children.get(t.id)?.forEach((child) => visit(child, depth + 1));
+  }
+
+  if (settled.length > 0 && filter !== "active" && filter !== "running") {
+    rows.push({
+      kind: "shelf",
+      shelf: "settled",
+      label: "Settled",
+      count: settled.length,
+      open: showSettledOpen,
+    });
+    if (showSettledOpen) {
+      for (const t of settled) {
+        rows.push({
+          kind: "thread",
+          thread: t,
+          project: projectMap.get(t.projectId),
+          section: "settled",
+          quickIndex: indexById.get(t.id) ?? null,
+        });
+      }
     }
-    roots.forEach((t) => visit(t, 0));
-    // Keep malformed cycles visible without repeating rows.
-    if (ids.size) group.forEach((t) => visit(t, 0));
   }
-  for (const project of projects) {
-    const group = groups.get(project.id) ?? [];
-    if (q && !group.length) continue;
-    rows.push({ kind: "project", project, count: group.length });
-    if (!collapsedProjects[project.id]) appendTree(group);
-  }
-  for (const [id, group] of groups) if (!projectMap.has(id)) appendTree(group);
 
   return { rows, indexedThreads };
+}
+
+function formatRelativeAge(ms: number, nowMs: number): string {
+  if (!ms) return "";
+  const diffSec = Math.max(0, Math.floor((nowMs - ms) / 1000));
+  if (diffSec < 60) return `${Math.max(1, diffSec)}s`;
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `${mins}m`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h`;
+  const days = Math.floor(hrs / 24);
+  return `${days}d`;
+}
+
+function formatWorkingElapsed(thread: ThreadShell, nowMs: number): string {
+  const start =
+    parseMs(thread.activityRunStartedAt) ||
+    parseMs(thread.latestRunStartedAt) ||
+    parseMs(thread.latestRunRequestedAt) ||
+    parseMs(thread.updatedAt);
+  if (!start) return "Working";
+  const secs = Math.max(1, Math.floor((nowMs - start) / 1000));
+  if (secs < 60) return `Working ${secs}s`;
+  const m = Math.floor(secs / 60);
+  const s = secs % 60;
+  return `Working ${m}m ${s}s`;
+}
+
+const MONOGRAM_COLORS = [
+  "bg-amber-500/20 text-amber-300 border-amber-500/30",
+  "bg-purple-500/20 text-purple-300 border-purple-500/30",
+  "bg-sky-500/20 text-sky-300 border-sky-500/30",
+  "bg-emerald-500/20 text-emerald-300 border-emerald-500/30",
+  "bg-rose-500/20 text-rose-300 border-rose-500/30",
+];
+
+function projectMonogram(project: ProjectShell | undefined): {
+  letters: string;
+  title: string;
+  isScratch: boolean;
+  tone: string;
+} {
+  const title = project?.title?.trim() ?? "";
+  const isScratch =
+    !title ||
+    title.toLowerCase() === "scratch" ||
+    title.toLowerCase() === "no project" ||
+    project?.workspaceRoot?.includes("/.t3/scratch");
+  if (isScratch) {
+    return { letters: "", title: "No project", isScratch: true, tone: "" };
+  }
+  const words = title.split(/[\s_-]+/).filter(Boolean);
+  const letters =
+    words.length >= 2
+      ? `${words[0]![0]}${words[1]![0]}`.toUpperCase()
+      : title.slice(0, 2).toUpperCase();
+  let hash = 0;
+  for (let i = 0; i < title.length; i++) hash = (hash * 31 + title.charCodeAt(i)) | 0;
+  const tone = MONOGRAM_COLORS[Math.abs(hash) % MONOGRAM_COLORS.length]!;
+  return { letters, title, isScratch: false, tone };
 }
 
 interface SidebarProps {
@@ -141,21 +400,13 @@ interface SidebarProps {
   readonly search: string;
   readonly cursor: number;
   readonly collapsedProjects: Readonly<Record<string, boolean>>;
+  readonly hostname?: string;
   readonly rows: ReadonlyArray<SidebarRow>;
 }
-
-const FILTERS: { id: SidebarFilter; label: string }[] = [
-  { id: "all", label: "All" },
-  { id: "running", label: "Live" },
-  { id: "attention", label: "Inbox" },
-  { id: "active", label: "Active" },
-  { id: "archived", label: "Arch" },
-];
 
 export const Sidebar: React.FC<SidebarProps> = ({
   overlay = false,
   viewMode,
-  threads,
   primaryThreadId,
   secondaryThreadId,
   active,
@@ -163,129 +414,311 @@ export const Sidebar: React.FC<SidebarProps> = ({
   search,
   cursor,
   collapsedProjects,
+  hostname,
   rows,
 }) => {
-  const listRef = useRef<HTMLDivElement | null>(null);
-  const attentionCount = useMemo(() => threads.filter((t) => isThreadAttention(t)).length, [threads]);
-  const runningCount = useMemo(() => threads.filter((t) => isThreadRunning(t)).length, [threads]);
+  const asideRef = React.useRef<HTMLElement | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const hasWorking = rows.some(
+    (r) => r.kind === "thread" && isSidebarWorkingThread(r.thread),
+  );
+  useEffect(() => {
+    const interval = setInterval(() => setNowMs(Date.now()), hasWorking ? 1000 : 30_000);
+    return () => clearInterval(interval);
+  }, [hasWorking]);
 
   useEffect(() => {
-    if (!active || !listRef.current) return;
-    const el = listRef.current.querySelector<HTMLElement>(`[data-sidebar-idx="${cursor}"]`);
+    if (!active || !asideRef.current) return;
+    const el = asideRef.current.querySelector<HTMLElement>(`[data-sidebar-idx="${cursor}"]`);
     el?.scrollIntoView({ block: "nearest" });
   }, [active, cursor, rows.length]);
 
+  const firstShelfIdx =
+    viewMode === "activity" && filter !== "archived"
+      ? rows.findIndex((r) => r.kind === "shelf")
+      : -1;
+  const topRows = firstShelfIdx >= 0 ? rows.slice(0, firstShelfIdx) : rows;
+  const bottomRows = firstShelfIdx >= 0 ? rows.slice(firstShelfIdx) : [];
+
+  const renderThreadCard = (
+    row: Extract<SidebarRow, { kind: "thread" }>,
+    index: number,
+  ) => {
+    const { thread, quickIndex, section } = row;
+    const isCursor = active && index === cursor;
+    const isPrimary = thread.id === primaryThreadId;
+    const isSecondary = thread.id === secondaryThreadId;
+    const working = isSidebarWorkingThread(thread);
+    const waiting = Boolean(thread.pendingRuntimeRequest || thread.status === "waiting");
+    const attention = isThreadAttention(thread);
+    const settled = Boolean(thread.settledAt);
+    const mono = projectMonogram(row.project);
+    const pr = thread.linkedPullRequest ?? thread.branchPullRequest;
+    const ageMs = settled ? settledTimestampMs(thread) : activeReturnMs(thread);
+    const ageText = formatRelativeAge(ageMs, nowMs);
+
+    return (
+      <div
+        key={thread.id}
+        data-sidebar-idx={index}
+        onClick={(e) => {
+          e.stopPropagation();
+          workspaceStore.setActivePane("sidebar");
+          workspaceStore.setSidebarCursor(index);
+          workspaceStore.openThread(thread.id, {
+            split: e.shiftKey || e.metaKey,
+            focus: overlay,
+          });
+        }}
+        onDoubleClick={(e) => {
+          e.stopPropagation();
+          workspaceStore.openThread(thread.id, { focus: true });
+        }}
+        className={`group relative rounded-lg px-2.5 py-2 transition-colors cursor-pointer ${
+          isCursor
+            ? "bg-[var(--bg-active)] ring-1 ring-[var(--border-focus)]"
+            : isPrimary || isSecondary
+              ? "bg-[var(--bg-elevated)] ring-1 ring-[var(--border)]"
+              : "hover:bg-[var(--bg-hover)]/70"
+        }`}
+      >
+        {/* Row 1: Project Monogram + Pin + Project Name | Working timer / Relative Age */}
+        <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+          {mono.isScratch ? (
+            <span className="w-4 h-4 rounded border border-dashed border-[var(--text-muted)]/50 inline-block shrink-0" />
+          ) : (
+            <span
+              className={`w-4 h-4 rounded border text-[9px] font-mono font-bold inline-flex items-center justify-center shrink-0 ${mono.tone}`}
+            >
+              {mono.letters}
+            </span>
+          )}
+          {thread.pinnedAt && <Pin className="w-3 h-3 text-[var(--text-muted)] shrink-0" />}
+          <span className="truncate">{mono.title}</span>
+
+          <div className="ml-auto flex items-center gap-1.5 shrink-0 font-mono text-[10.5px]">
+            {working ? (
+              <span className="inline-flex items-center gap-1 text-[var(--accent)]">
+                <LoaderCircle className="w-3 h-3 animate-spin shrink-0" />
+                <span>{formatWorkingElapsed(thread, nowMs)}</span>
+              </span>
+            ) : waiting ? (
+              <span className="inline-flex items-center gap-1 text-[var(--amber)]">
+                <AlertCircle className="w-3 h-3 shrink-0" />
+                <span>Action</span>
+              </span>
+            ) : (
+              <>
+                {attention && !settled && (
+                  <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent)] shrink-0" title="Unread update" />
+                )}
+                {ageText && <span>{ageText}</span>}
+              </>
+            )}
+            {quickIndex !== null && (
+              <span
+                title={`Jump: g${quickIndex} or Alt+${quickIndex}`}
+                className="px-1 rounded bg-[var(--bg-status)] border border-[var(--border)] text-[var(--text-muted)] text-[9px]"
+              >
+                {quickIndex}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* Row 2: Thread Title */}
+        <div
+          className={`mt-1 text-[13px] leading-snug truncate ${
+            settled && !isPrimary && !isSecondary && !isCursor
+              ? "text-[var(--text-secondary)]"
+              : "text-[var(--text-primary)] font-medium"
+          }`}
+        >
+          {thread.title}
+        </div>
+
+        {/* Row 3: Host / Branch + Split / Provider / PR badges */}
+        <div className="mt-1 flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] font-mono">
+          {thread.branch ? (
+            <span className="inline-flex items-center gap-1 truncate max-w-[140px]">
+              <GitBranch className="w-3 h-3 shrink-0 opacity-75" />
+              <span className="truncate">{thread.branch}</span>
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1 truncate max-w-[140px]">
+              <Laptop className="w-3 h-3 shrink-0 opacity-75" />
+              <span className="truncate">{hostname || "local"}</span>
+            </span>
+          )}
+          {pr && (
+            <span
+              title={pr.title}
+              className="inline-flex items-center gap-0.5 shrink-0 px-1 rounded bg-[var(--accent-soft)] text-[var(--accent)] text-[10px]"
+            >
+              <GitPullRequest className="w-2.5 h-2.5" />
+              {pr.number ? `#${pr.number}` : "PR"}
+            </span>
+          )}
+          <div className="ml-auto flex items-center gap-1 shrink-0">
+            {isPrimary && (
+              <span className="px-1 rounded bg-[var(--accent-soft)] text-[var(--accent)] text-[9px] font-bold">
+                P1
+              </span>
+            )}
+            {isSecondary && (
+              <span className="px-1 rounded bg-[var(--purple)]/20 text-[var(--purple)] text-[9px] font-bold">
+                P2
+              </span>
+            )}
+            {section === "settled" && (
+              <CheckCircle2 className="w-3 h-3 text-[var(--text-muted)]/70" />
+            )}
+            {thread.modelSelection?.model && (
+              <Sparkles
+                className="w-3 h-3 text-[var(--accent)]/80"
+                aria-label={thread.modelSelection.model}
+              />
+            )}
+          </div>
+        </div>
+
+        {/* Hover quick actions */}
+        <div className="opacity-0 group-hover:opacity-100 absolute right-2 bottom-1.5 flex items-center gap-1 transition-opacity">
+          <button
+            type="button"
+            title={thread.archivedAt ? "Restore" : "Archive (dd)"}
+            onClick={(e) => {
+              e.stopPropagation();
+              void workspaceStore.updateThread(thread.id, {
+                type: "archive",
+                archived: !thread.archivedAt,
+              });
+            }}
+            className="p-0.5 rounded bg-[var(--bg-status)] border border-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--amber)] cursor-pointer"
+          >
+            <Archive size={11} />
+          </button>
+          <button
+            type="button"
+            title="Open in vertical split (v)"
+            onClick={(e) => {
+              e.stopPropagation();
+              workspaceStore.openThread(thread.id, { split: true, focus: true });
+            }}
+            className="p-0.5 rounded bg-[var(--bg-status)] border border-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--accent)] cursor-pointer"
+          >
+            <SplitSquareHorizontal size={11} />
+          </button>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <aside
+      ref={asideRef}
       onClick={() => workspaceStore.setActivePane("sidebar")}
-      className={`${overlay ? "absolute inset-y-0 z-30 shadow-2xl left-0 w-[min(86vw,320px)]" : "w-[228px] xl:w-[276px] max-w-[42vw]"} shrink-0 flex flex-col bg-[var(--bg-sidebar)] border-r transition-colors select-none ${
+      className={`${
+        overlay
+          ? "absolute inset-y-0 z-30 shadow-2xl left-0 w-[min(86vw,320px)]"
+          : "w-[244px] xl:w-[280px] max-w-[42vw]"
+      } shrink-0 flex flex-col bg-[var(--bg-sidebar)] border-r transition-colors select-none ${
         active ? "border-r-[var(--border-focus)]" : "border-r-[var(--border)]"
       }`}
     >
-      {/* Top header */}
-      <div className="h-10 px-3 flex items-center justify-between border-b border-[var(--border)]">
-        <div className="flex items-center gap-2">
-          <span className="inline-flex items-center justify-center w-5 h-5 rounded bg-[var(--accent-soft)] text-[var(--accent)] font-mono font-bold text-[11px]">
-            v3
-          </span>
-          <span className="font-mono font-semibold text-xs tracking-tight text-[var(--text-primary)]">
-            vi3code
-          </span>
-        </div>
-        <div className="flex items-center text-[var(--text-secondary)] [&>button]:p-1 [&>button:hover]:text-[var(--accent)]">
+      {/* Top Bar — matches T3 Code's 52px titlebar overlay + clickable Search / Filter / New Thread */}
+      <div className="vi-drag-region vi-desktop-left-inset h-[52px] px-3 flex items-center gap-1.5 border-b border-[var(--border)] shrink-0">
+        <button
+          type="button"
+          title="Search all threads (Space / or Space Space)"
+          onClick={(e) => {
+            e.stopPropagation();
+            workspaceStore.setActiveModal("thread-search");
+          }}
+          className="vi-no-drag flex-1 min-w-0 flex items-center gap-2 px-2 py-1.5 rounded-md text-[13px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]/70 transition-colors cursor-pointer"
+        >
+          <Search className="w-4 h-4 shrink-0" />
+          <span className="truncate">{search || "Search"}</span>
+        </button>
+
+        <button
+          type="button"
+          title={
+            viewMode === "activity"
+              ? "Switch to Project Tree view (M)"
+              : "Switch to Default T3 Code view (M)"
+          }
+          onClick={(e) => {
+            e.stopPropagation();
+            workspaceStore.toggleSidebarViewMode();
+          }}
+          className={`vi-no-drag p-1.5 rounded-md hover:bg-[var(--bg-hover)] cursor-pointer transition-colors ${
+            viewMode === "tree"
+              ? "text-[var(--accent)] bg-[var(--accent-soft)]"
+              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          }`}
+        >
+          {viewMode === "activity" ? <ListFilter size={15} /> : <ListTree size={15} />}
+        </button>
+
+        <button
+          type="button"
+          title="New thread (n)"
+          onClick={(e) => {
+            e.stopPropagation();
+            workspaceStore.setActiveModal("new-thread");
+          }}
+          className="vi-no-drag p-1.5 rounded-md text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
+        >
+          <SquarePen size={15} />
+        </button>
+      </div>
+
+      {/* Active filter / live search banner (only shown when filtered) */}
+      {(filter !== "all" || search) && (
+        <div className="px-2.5 py-1.5 border-b border-[var(--border)] flex items-center gap-1.5 text-[11px] font-mono bg-[var(--bg-panel)]/50 shrink-0">
+          {filter !== "all" && (
+            <span className="px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)] uppercase text-[10px]">
+              {filter}
+            </span>
+          )}
+          {search && <span className="truncate text-[var(--text-primary)]">/{search}</span>}
           <button
-            title={viewMode === "tree" ? "Activity feed (M)" : "Project tree (M)"}
-            onClick={() => workspaceStore.toggleSidebarViewMode()}
-          >
-            {viewMode === "tree" ? <Activity size={14} /> : <ListTree size={14} />}
-          </button>
-          <button title="Search all threads" onClick={() => workspaceStore.setActiveModal("thread-search")}>
-            <Search size={14} />
-          </button>
-          <button
-            title="Add project"
-            onClick={async () => {
-              const picked = await window.desktopBridge?.pickFolder?.().catch(() => null);
-              if (picked) await workspaceStore.addProject(picked);
-              else workspaceStore.setActiveModal("add-project");
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              workspaceStore.setSidebarFilter("all");
+              workspaceStore.setSidebarSearch("");
             }}
+            className="ml-auto text-[10px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
           >
-            <FolderPlus size={14} />
-          </button>
-          <button title="New thread (n)" onClick={() => workspaceStore.setActiveModal("new-thread")}>
-            <Plus size={14} />
+            reset
           </button>
         </div>
-      </div>
+      )}
 
-      {/* Filter pills & live search indicator */}
-      <div className="px-2 py-1.5 border-b border-[var(--border)] space-y-1.5">
-        <div className="flex items-center gap-1">
-          {FILTERS.map((f) => (
-            <button
-              key={f.id}
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                workspaceStore.setSidebarFilter(f.id);
-              }}
-              className={`flex-auto py-0.5 rounded font-mono text-[10px] transition-colors cursor-pointer ${
-                filter === f.id
-                  ? "bg-[var(--accent-soft)] text-[var(--accent)] font-semibold"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-              }`}
-            >
-              {f.label}
-              {f.id === "running" && runningCount > 0 && (
-                <span className="text-[var(--green)]"> {runningCount}</span>
-              )}
-              {f.id === "attention" && attentionCount > 0 && (
-                <span className="text-[var(--amber)]"> {attentionCount}</span>
-              )}
-            </button>
-          ))}
-        </div>
-        {search && (
-          <div className="flex items-center gap-1.5 px-2 py-1 rounded bg-[var(--bg-elevated)] border border-[var(--border)] text-[11px] font-mono">
-            <Search className="w-3 h-3 text-[var(--accent)]" />
-            <span className="truncate text-[var(--text-primary)]">{search}</span>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                workspaceStore.setSidebarSearch("");
-              }}
-              className="ml-auto text-[10px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-            >
-              clear
-            </button>
-          </div>
-        )}
-      </div>
-
-      {/* Orca-inspired Worktree & Project List */}
-      <div ref={listRef} className="flex-1 overflow-y-auto py-1.5 px-1.5 space-y-0.5">
-        {rows.length === 0 && (
+      {/* Main Scrollable Top Area: Pinned + Active (Inbox) Threads (or Project Tree / Archived) */}
+      <div className="flex-1 min-h-0 overflow-y-auto px-2 py-2 space-y-1">
+        {topRows.length === 0 && bottomRows.length === 0 && (
           <div className="px-3 py-8 text-center text-xs text-[var(--text-muted)] font-mono">
-            No threads match filter.
+            No threads yet.
             <br />
-            Press <kbd className="text-[var(--accent)]">f</kbd> to cycle filter or{" "}
-            <kbd className="text-[var(--accent)]">n</kbd> to create.
+            Press <kbd className="text-[var(--accent)]">n</kbd> to start a new thread.
           </div>
         )}
-        {rows.map((row, index) => {
-          const isCursor = active && index === cursor;
-
+        {topRows.map((row, idx) => {
+          const isCursor = active && idx === cursor;
           if (row.kind === "project") {
             const collapsed = Boolean(collapsedProjects[row.project.id]);
             return (
               <div
                 key={`proj-${row.project.id}`}
-                data-sidebar-idx={index}
+                data-sidebar-idx={idx}
                 onClick={(e) => {
                   e.stopPropagation();
                   workspaceStore.setActivePane("sidebar");
-                  workspaceStore.setSidebarCursor(index);
+                  workspaceStore.setSidebarCursor(idx);
                   workspaceStore.toggleProjectCollapsed(row.project.id);
                 }}
                 className={`group flex items-center gap-1.5 px-2 py-1 mt-1.5 first:mt-0 rounded text-[11px] font-mono uppercase tracking-wider cursor-pointer transition-colors ${
@@ -301,12 +734,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 )}
                 <FolderGit2 className="w-3 h-3 text-[var(--accent)] shrink-0" />
                 <span className="truncate font-semibold">{row.project.title}</span>
-                <span className="ml-auto text-[10px] opacity-70 group-hover:hidden">{row.count}</span>
+                <span className="ml-auto text-[10px] opacity-70 group-hover:hidden">
+                  {row.count}
+                </span>
                 <div
                   className="hidden ml-auto shrink-0 group-hover:flex [&>button]:p-1 [&>button:hover]:text-[var(--accent)]"
                   onClick={(e) => e.stopPropagation()}
                 >
                   <button
+                    type="button"
                     title="Open workspace in editor"
                     onClick={() =>
                       void workspaceStore
@@ -317,166 +753,136 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   >
                     <ExternalLink size={12} />
                   </button>
-                  {(["new-worktree", "new-thread"] as const).map((mode) => (
-                    <button
-                      key={mode}
-                      title={mode === "new-thread" ? "New thread" : "New worktree thread"}
-                      onClick={() => {
-                        workspaceStore.setActivePane("sidebar");
-                        workspaceStore.setSidebarCursor(index);
-                        workspaceStore.setActiveModal(mode);
-                      }}
-                    >
-                      {mode === "new-thread" ? <Plus size={13} /> : <GitBranch size={12} />}
-                    </button>
-                  ))}
+                  <button
+                    type="button"
+                    title="New thread"
+                    onClick={() => {
+                      workspaceStore.setActivePane("sidebar");
+                      workspaceStore.setSidebarCursor(idx);
+                      workspaceStore.setActiveModal("new-thread");
+                    }}
+                  >
+                    <Plus size={13} />
+                  </button>
                 </div>
               </div>
             );
           }
-
-          const { thread, quickIndex } = row;
-          const pr = thread.linkedPullRequest ?? thread.branchPullRequest;
-          const isPrimary = thread.id === primaryThreadId;
-          const isSecondary = thread.id === secondaryThreadId;
-          const running = isThreadRunning(thread);
-          const attention = isThreadAttention(thread);
-          const settled = Boolean(thread.settledAt);
-
-          return (
-            <div
-              key={thread.id}
-              style={{ marginLeft: Math.min(row.depth ?? 0, 4) * 10 }}
-              data-sidebar-idx={index}
-              onClick={(e) => {
-                e.stopPropagation();
-                workspaceStore.setActivePane("sidebar");
-                workspaceStore.setSidebarCursor(index);
-                workspaceStore.openThread(thread.id, {
-                  split: e.shiftKey || e.metaKey,
-                  focus: overlay,
-                });
-              }}
-              onDoubleClick={() => workspaceStore.openThread(thread.id, { focus: true })}
-              className={`group relative rounded-md px-2 py-1.5 transition-colors cursor-pointer ${
-                isCursor
-                  ? "bg-[var(--bg-active)] ring-1 ring-[var(--border-focus)]"
-                  : isPrimary || isSecondary
-                    ? "bg-[var(--bg-elevated)]"
-                    : "hover:bg-[var(--bg-hover)]/70"
-              }`}
-            >
-              <div className="flex items-center gap-1.5">
-                {!!row.depth && <span className="text-[var(--text-muted)] text-xs">↳</span>}
-                {running ? (
-                  <span
-                    className="w-2 h-2 rounded-full bg-[var(--green)] animate-pulse shrink-0"
-                    title="Running"
-                  />
-                ) : thread.pendingRuntimeRequest || thread.status === "waiting" ? (
-                  <AlertCircle className="w-3 h-3 text-[var(--amber)] shrink-0" />
-                ) : attention ? (
-                  <span className="w-2 h-2 rounded-full bg-[var(--cyan)] shrink-0" title="Unread update" />
-                ) : settled ? (
-                  <CheckCircle2 className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
-                ) : (
-                  <span className="w-1.5 h-1.5 rounded-full bg-[var(--text-muted)]/60 shrink-0" />
-                )}
-
-                <span
-                  className={`text-[12.5px] leading-tight truncate ${
-                    settled
-                      ? "text-[var(--text-muted)]"
-                      : isPrimary || isSecondary || isCursor
-                        ? "text-[var(--text-primary)] font-medium"
-                        : "text-[var(--text-secondary)]"
-                  }`}
-                >
-                  {thread.title}
-                </span>
-
-                <div className="ml-auto flex items-center gap-1 shrink-0">
-                  {thread.pinnedAt && <Pin className="w-2.5 h-2.5 text-[var(--amber)]" />}
-                  {isPrimary && (
-                    <span className="px-1 rounded bg-[var(--accent-soft)] text-[var(--accent)] font-mono text-[9px] font-bold">
-                      P1
-                    </span>
-                  )}
-                  {isSecondary && (
-                    <span className="px-1 rounded bg-[var(--purple)]/20 text-[var(--purple)] font-mono text-[9px] font-bold">
-                      P2
-                    </span>
-                  )}
-                  {quickIndex !== null && (
-                    <span
-                      title={`Jump: Alt+${quickIndex} or g${quickIndex}`}
-                      className="px-1 rounded bg-[var(--bg-status)] border border-[var(--border)] text-[var(--text-muted)] font-mono text-[9px]"
-                    >
-                      {quickIndex}
-                    </span>
-                  )}
-                </div>
-              </div>
-
-              {/* Worktree Branch + Model Row */}
-              <div className="mt-1 pl-3.5 flex items-center gap-2 text-[10.5px] font-mono text-[var(--text-muted)]">
-                {viewMode === "activity" && <span className="truncate">{row.project?.title}</span>}
-                {pr && (
-                  <span
-                    title={pr.title}
-                    className="flex items-center shrink-0 px-1 rounded bg-[var(--accent-soft)] text-[var(--accent)]"
-                  >
-                    <GitPullRequest size={10} />
-                    {pr.number ? `#${pr.number}` : "PR"}
-                  </span>
-                )}
-                {thread.issues?.[0]?.displayKey && (
-                  <span className="max-w-16 truncate text-[var(--amber)]">{thread.issues[0].displayKey}</span>
-                )}
-                {thread.branch && (
-                  <span className="inline-flex items-center gap-0.5 truncate max-w-[130px] text-[var(--cyan)]/80">
-                    <GitBranch className="w-2.5 h-2.5 shrink-0" />
-                    <span className="truncate">{thread.branch}</span>
-                  </span>
-                )}
-                {thread.modelSelection?.model && (
-                  <span className="ml-auto inline-flex items-center gap-0.5 truncate max-w-[95px]">
-                    <Sparkles className="w-2.5 h-2.5 shrink-0 text-[var(--purple)]/80" />
-                    <span className="truncate">{thread.modelSelection.model}</span>
-                  </span>
-                )}
-              </div>
-
-              <button
-                title={thread.archivedAt ? "Restore" : "Archive"}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  void workspaceStore.updateThread(thread.id, { type: "archive", archived: !thread.archivedAt });
-                }}
-                className="hidden group-hover:block absolute right-7 bottom-1 p-0.5 rounded bg-[var(--bg-status)] border border-[var(--border)] hover:text-[var(--amber)]"
-              >
-                <Archive size={12} />
-              </button>
-              <button
-                type="button"
-                title="Open in vertical split (v)"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  workspaceStore.openThread(thread.id, { split: true, focus: true });
-                }}
-                className="opacity-0 group-hover:opacity-100 absolute right-1.5 bottom-1 p-0.5 rounded bg-[var(--bg-status)] border border-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--accent)] cursor-pointer transition-opacity"
-              >
-                <SplitSquareHorizontal className="w-3 h-3" />
-              </button>
-            </div>
-          );
+          if (row.kind === "thread") {
+            return renderThreadCard(row, idx);
+          }
+          return null;
         })}
       </div>
 
-      {/* Bottom micro keybind footer */}
-      <div className="px-2.5 py-1.5 border-t border-[var(--border)] text-[10px] font-mono text-[var(--text-muted)] flex items-center justify-between">
-        <span>j/k move · v split · W worktree</span>
-        <span>]a inbox</span>
+      {/* Bottom Docked Collapsible Shelves: Working & Settled (exact T3 Code default view) */}
+      {bottomRows.length > 0 && (
+        <div className="shrink-0 max-h-[45%] overflow-y-auto border-t border-[var(--border)] px-2 py-1.5 space-y-1 bg-[var(--bg-sidebar)]">
+          {bottomRows.map((row, offset) => {
+            const idx = firstShelfIdx + offset;
+            const isCursor = active && idx === cursor;
+            if (row.kind === "shelf") {
+              return (
+                <button
+                  key={`shelf-${row.shelf}`}
+                  type="button"
+                  data-sidebar-idx={idx}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    workspaceStore.setActivePane("sidebar");
+                    workspaceStore.setSidebarCursor(idx);
+                    workspaceStore.toggleSidebarShelf(row.shelf);
+                  }}
+                  className={`w-full flex items-center justify-between px-2 py-1.5 rounded-md text-[12px] font-medium transition-colors cursor-pointer ${
+                    isCursor
+                      ? "bg-[var(--bg-active)] text-[var(--text-primary)] ring-1 ring-[var(--border-focus)]"
+                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]/50"
+                  }`}
+                >
+                  <span>{row.label}</span>
+                  <span className="flex items-center gap-1.5 font-mono text-[11px]">
+                    <span>{row.count}</span>
+                    {row.open ? (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    )}
+                  </span>
+                </button>
+              );
+            }
+            if (row.kind === "thread") {
+              return renderThreadCard(row, idx);
+            }
+            return null;
+          })}
+        </div>
+      )}
+
+      {/* Bottom Utility Bar — Settings/Connection, Branches, Add Project, Archived */}
+      <div className="h-10 px-2.5 border-t border-[var(--border)] flex items-center gap-1 text-[var(--text-muted)] shrink-0">
+        <button
+          type="button"
+          title="Connection & Settings (Space c)"
+          onClick={(e) => {
+            e.stopPropagation();
+            workspaceStore.setActiveModal("connection");
+          }}
+          className="p-1.5 rounded-md hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
+        >
+          <Settings size={15} />
+        </button>
+        <button
+          type="button"
+          title="Git Branches (Space G)"
+          onClick={(e) => {
+            e.stopPropagation();
+            workspaceStore.setActiveModal("git-branch");
+          }}
+          className="p-1.5 rounded-md hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
+        >
+          <GitBranch size={15} />
+        </button>
+        <button
+          type="button"
+          title="Add Project (Space P)"
+          onClick={async (e) => {
+            e.stopPropagation();
+            const picked = await window.desktopBridge?.pickFolder?.().catch(() => null);
+            if (picked) await workspaceStore.addProject(picked);
+            else workspaceStore.setActiveModal("add-project");
+          }}
+          className="p-1.5 rounded-md hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
+        >
+          <FolderPlus size={15} />
+        </button>
+        <button
+          type="button"
+          title="Model & Options (Space m)"
+          onClick={(e) => {
+            e.stopPropagation();
+            workspaceStore.setActiveModal("models");
+          }}
+          className="p-1.5 rounded-md hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
+        >
+          <SlidersHorizontal size={15} />
+        </button>
+        <button
+          type="button"
+          title={filter === "archived" ? "Back to active threads" : "View Archived threads (f)"}
+          onClick={(e) => {
+            e.stopPropagation();
+            workspaceStore.setSidebarFilter(filter === "archived" ? "all" : "archived");
+          }}
+          className={`ml-auto px-2 py-1 rounded-md font-mono text-[10.5px] cursor-pointer transition-colors flex items-center gap-1 ${
+            filter === "archived"
+              ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+              : "hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+          }`}
+        >
+          <Archive size={13} />
+          <span>Arch</span>
+        </button>
       </div>
     </aside>
   );

@@ -96,6 +96,8 @@ export const App: React.FC = () => {
         state.sidebarSearch,
         state.collapsedProjects,
         state.sidebarViewMode,
+        state.workingShelfOpen,
+        state.settledShelfOpen,
       ),
     [
       state.projects,
@@ -105,6 +107,8 @@ export const App: React.FC = () => {
       state.sidebarSearch,
       state.collapsedProjects,
       state.sidebarViewMode,
+      state.workingShelfOpen,
+      state.settledShelfOpen,
     ],
   );
 
@@ -445,6 +449,11 @@ export const App: React.FC = () => {
                 row.project.id,
                 action.type === "fold.close" ? true : action.type === "fold.open" ? false : undefined,
               );
+            } else if (row?.kind === "shelf") {
+              workspaceStore.toggleSidebarShelf(
+                row.shelf,
+                action.type === "fold.open" ? true : action.type === "fold.close" ? false : undefined,
+              );
             } else if (row?.kind === "thread" && action.type === "fold.open") {
               workspaceStore.openThread(row.thread.id, { focus: true });
             }
@@ -481,6 +490,8 @@ export const App: React.FC = () => {
           const row = sidebarRows[state.sidebarCursor];
           if (row?.kind === "project") {
             workspaceStore.toggleProjectCollapsed(row.project.id);
+          } else if (row?.kind === "shelf") {
+            workspaceStore.toggleSidebarShelf(row.shelf);
           } else if (row?.kind === "thread") {
             workspaceStore.openThread(row.thread.id, { split: action.split, focus: true });
           }
@@ -729,6 +740,7 @@ export const App: React.FC = () => {
             search={state.sidebarSearch}
             cursor={sidebarCursor}
             collapsedProjects={state.collapsedProjects}
+            hostname={state.serverConfig?.hostname}
             rows={sidebarRows}
           />
         )}
@@ -743,6 +755,8 @@ export const App: React.FC = () => {
             selectedIndex={state.itemCursorByPane.primary}
             expandedItems={state.expandedItems}
             isSplit={Boolean(state.secondaryThreadId)}
+            isLeftmostHeader={!state.sidebarOpen || overlay}
+            isRightmostHeader={!state.secondaryThreadId && (!state.inspectorOpen || overlay)}
             composerInputRef={primaryComposerRef}
           />
 
@@ -756,6 +770,7 @@ export const App: React.FC = () => {
               selectedIndex={state.itemCursorByPane.secondary}
               expandedItems={state.expandedItems}
               isSplit={true}
+              isRightmostHeader={!state.inspectorOpen || overlay}
               composerInputRef={secondaryComposerRef}
             />
           )}
@@ -777,9 +792,9 @@ export const App: React.FC = () => {
         />
       </main>
 
-      {/* Toast stack */}
+      {/* Toast stack — offset below 52px Desktop titlebar so it never sits under the OS close button */}
       {state.toasts.length > 0 && (
-        <div className="fixed top-3 right-4 z-50 space-y-1.5 pointer-events-none">
+        <div className="fixed top-[58px] right-4 z-50 space-y-1.5 pointer-events-none">
           {state.toasts.map((toast) => (
             <div
               key={toast.id}

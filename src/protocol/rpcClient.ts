@@ -58,21 +58,31 @@ function formatRpcFailure(cause: unknown): string {
   if (typeof cause === "string") return cause;
   if (cause && typeof cause === "object") {
     const obj = cause as Record<string, unknown>;
-    if (typeof obj.message === "string") return obj.message;
+    if (typeof obj.message === "string" && obj.message.length > 0 && obj.message !== "Missing key") {
+      return obj.message;
+    }
     if (Array.isArray(cause)) {
       for (const item of cause) {
         if (item && typeof item === "object") {
           const entry = item as Record<string, unknown>;
           const inner = (entry.error ?? entry.defect ?? entry) as Record<string, unknown>;
-          if (inner && typeof inner === "object" && typeof inner.message === "string") {
-            return inner.message;
+          if (inner && typeof inner === "object") {
+            const msg = typeof inner.message === "string" ? inner.message : "";
+            const detail = inner.cause ?? inner.issue;
+            if (msg && msg !== "Missing key") return msg;
+            if (detail && typeof detail === "object") {
+              try {
+                return `${msg || "Schema error"}: ${JSON.stringify(detail).slice(0, 220)}`;
+              } catch {}
+            }
+            if (msg) return msg;
           }
         }
       }
     }
     if ("error" in obj && obj.error && typeof obj.error === "object") {
       const err = obj.error as Record<string, unknown>;
-      if (typeof err.message === "string") return err.message;
+      if (typeof err.message === "string" && err.message !== "Missing key") return err.message;
     }
     try {
       return JSON.stringify(cause).slice(0, 280);
