@@ -1,0 +1,66 @@
+export type VimMode = "NORMAL" | "INSERT" | "COMMAND" | "SEARCH";
+export type PaneId = "sidebar" | "primary" | "secondary" | "inspector";
+export type InspectorTab = "diff" | "files" | "terminal";
+export type ThemeId = "tokyo-night" | "catppuccin" | "gruvbox" | "obsidian";
+export type SidebarFilter = "all" | "active" | "running" | "attention" | "archived";
+
+export type VimAction =
+  | { type: "focus.pane"; direction: "left" | "right" | "up" | "down" }
+  | { type: "focus.paneById"; pane: PaneId }
+  | { type: "workspace.splitVertical" }
+  | { type: "workspace.closeSplit" }
+  | { type: "workspace.toggleZen" }
+  | { type: "workspace.selectThreadIndex"; index: number }
+  | { type: "workspace.nextAttention"; direction: 1 | -1 }
+  | { type: "cursor.move"; delta: number }
+  | { type: "cursor.top" }
+  | { type: "cursor.bottom" }
+  | { type: "cursor.halfPage"; direction: 1 | -1 }
+  | { type: "cursor.jumpSection"; kind: "message" | "tool" | "error" | "hunk"; direction: 1 | -1 }
+  | { type: "fold.toggle" }
+  | { type: "fold.open" }
+  | { type: "fold.close" }
+  | { type: "fold.openAll" }
+  | { type: "fold.closeAll" }
+  | { type: "sidebar.openSelected"; split?: boolean }
+  | { type: "sidebar.toggle" }
+  | { type: "sidebar.cycleFilter" }
+  | { type: "thread.new"; worktree?: boolean }
+  | { type: "thread.pinToggle" }
+  | { type: "thread.settleToggle" }
+  | { type: "thread.archive" }
+  | { type: "thread.rename" }
+  | { type: "thread.stop" }
+  | { type: "thread.yank" }
+  | { type: "thread.approve" }
+  | { type: "thread.decline" }
+  | { type: "mode.insert"; position?: "end" | "start" }
+  | { type: "mode.normal" }
+  | { type: "mode.command"; initial?: string }
+  | { type: "mode.search" }
+  | { type: "search.next"; direction: 1 | -1 }
+  | { type: "inspector.toggle"; tab?: InspectorTab }
+  | { type: "inspector.nextTab" }
+  | { type: "modal.open"; modal: "fuzzy" | "models" | "connection" | "help" | "new-thread" | "new-worktree" }
+  | { type: "thread.toggleInteractionMode" };
+
+export interface WhichKeyHint {
+  key: string;
+  label: string;
+  group?: string;
+}
+
+export interface KeyEngineState {
+  pendingKeys: string;
+  countBuffer: string;
+  leaderActive: boolean;
+  hints: readonly WhichKeyHint[];
+}
+
+export interface KeyEventLike {
+  key: string;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  altKey: boolean;
+  shiftKey: boolean;
+}

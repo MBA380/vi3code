@@ -1,0 +1,174 @@
+import { describe, expect, it } from "vitest";
+import { EX_COMMANDS, filterExCommands, parseExCommand } from "./commands";
+import {
+  CTRL_W_HINTS, G_PREFIX_HINTS, INITIAL_KEY_ENGINE_STATE, LEADER_HINTS, processNormalKey,
+} from "./keyEngine";
+import type { PaneId, VimAction } from "./types";
+
+function press(sequence: string, pane: PaneId = "primary") {
+  let result: ReturnType<typeof processNormalKey> = {
+    state: INITIAL_KEY_ENGINE_STATE, action: null, consumed: false,
+  };
+  for (const token of sequence.split(" ")) {
+    const key = token.split("+").at(-1)!;
+    result = processNormalKey(result.state, {
+      key: key === "Space" ? " " : key,
+      ctrlKey: token.startsWith("Ctrl+"),
+      altKey: token.startsWith("Alt+"),
+      metaKey: token.startsWith("Meta+"),
+      shiftKey: /^[A-Z?]$/.test(key),
+    }, pane);
+  }
+  return result;
+}
+
+function bindings(pane: PaneId, cases: Record<string, VimAction>) {
+  for (const [sequence, action] of Object.entries(cases)) {
+    it(pane + " " + sequence, () => {
+      expect(press(sequence, pane)).toStrictEqual({
+        action, consumed: true, state: INITIAL_KEY_ENGINE_STATE,
+      });
+    });
+  }
+}
+
+describe("normal mode", () => {
+  bindings("primary", {
+    "5 j": { type: "cursor.move", delta: 5 },
+    "1 2 k": { type: "cursor.move", delta: -12 },
+    "1 0 ArrowDown": { type: "cursor.move", delta: 10 },
+    ArrowUp: { type: "cursor.move", delta: -1 },
+    "Ctrl+d": { type: "cursor.halfPage", direction: 1 },
+    "Ctrl+u": { type: "cursor.halfPage", direction: -1 },
+    "g g": { type: "cursor.top" },
+    G: { type: "cursor.bottom" },
+    "g d": { type: "inspector.toggle", tab: "diff" },
+    "g f": { type: "inspector.toggle", tab: "files" },
+    "g t": { type: "inspector.toggle", tab: "terminal" },
+    "z a": { type: "fold.toggle" },
+    "z o": { type: "fold.open" },
+    "z c": { type: "fold.close" },
+    "z M": { type: "fold.closeAll" },
+    "z R": { type: "fold.openAll" },
+    "] a": { type: "workspace.nextAttention", direction: 1 },
+    "[ a": { type: "workspace.nextAttention", direction: -1 },
+    "] m": { type: "cursor.jumpSection", kind: "message", direction: 1 },
+    "[ e": { type: "cursor.jumpSection", kind: "error", direction: -1 },
+    "] t": { type: "cursor.jumpSection", kind: "tool", direction: 1 },
+    "[ c": { type: "cursor.jumpSection", kind: "hunk", direction: -1 },
+    ":": { type: "mode.command" },
+    "/": { type: "mode.search" },
+    "Ctrl+w v": { type: "workspace.splitVertical" },
+    "Ctrl+w h": { type: "focus.pane", direction: "left" },
+    "Ctrl+w c": { type: "workspace.closeSplit" },
+    "Ctrl+w q": { type: "workspace.closeSplit" },
+    "Ctrl+w o": { type: "workspace.toggleZen" },
+    "Ctrl+w w": { type: "focus.pane", direction: "right" },
+    "g Ctrl+h": { type: "focus.pane", direction: "left" },
+    "Ctrl+j": { type: "focus.pane", direction: "down" },
+    "Ctrl+k": { type: "focus.pane", direction: "up" },
+    "Ctrl+l": { type: "focus.pane", direction: "right" },
+    "Space Space": { type: "modal.open", modal: "fuzzy" },
+    "Space v": { type: "workspace.splitVertical" },
+    "Space d": { type: "inspector.toggle", tab: "diff" },
+    "Space Shift ?": { type: "modal.open", modal: "help" },
+    "Space p": { type: "thread.toggleInteractionMode" },
+    "2 Space Escape": { type: "mode.normal" },
+    "4 g Ctrl+[": { type: "mode.normal" },
+  });
+  for (let index = 1; index <= 9; index++) {
+    const action = { type: "workspace.selectThreadIndex", index } as const;
+    bindings("sidebar", { ["Alt+" + index]: action, ["g " + index]: action });
+  }
+  it("publishes hints and waits for the second key", () => {
+    expect(press("Space")).toMatchObject({
+      action: null, consumed: true, state: { leaderActive: true, hints: LEADER_HINTS },
+    });
+    expect(LEADER_HINTS).toHaveLength(15);
+    expect(press("Ctrl+w").state.hints).toEqual(CTRL_W_HINTS);
+    expect(press("g").state.hints).toEqual(G_PREFIX_HINTS);
+    expect(press("1 0").state.countBuffer).toBe("10");
+  });
+  it.each(["0", "3 Alt+2", "Space x", "g 0", "z j", "Meta+j", "Alt+0", "d d"])(
+    "clears invalid input %s without dispatch", sequence => {
+      expect(press(sequence)).toEqual({ state: INITIAL_KEY_ENGINE_STATE, action: null, consumed: false });
+    },
+  );
+});
+
+describe("pane bindings", () => {
+  bindings("sidebar", {
+    n: { type: "thread.new" }, W: { type: "thread.new", worktree: true },
+    v: { type: "sidebar.openSelected", split: true }, f: { type: "sidebar.cycleFilter" },
+    "d d": { type: "thread.archive" }, Enter: { type: "sidebar.openSelected" },
+    l: { type: "fold.open" }, h: { type: "fold.close" },
+    p: { type: "thread.pinToggle" }, s: { type: "thread.settleToggle" },
+    r: { type: "thread.rename" }, x: { type: "thread.archive" },
+    N: { type: "search.next", direction: -1 },
+  });
+  for (const pane of ["primary", "secondary"] as const) {
+    bindings(pane, {
+      i: { type: "mode.insert", position: "end" }, I: { type: "mode.insert", position: "start" },
+      a: { type: "mode.insert", position: "end" }, o: { type: "mode.insert", position: "end" },
+      S: { type: "thread.stop" }, "Ctrl+c": { type: "thread.stop" },
+      A: { type: "thread.approve" }, D: { type: "thread.decline" },
+      "y y": { type: "thread.yank" }, Y: { type: "thread.yank" },
+      Enter: { type: "fold.toggle" }, n: { type: "search.next", direction: 1 },
+    });
+  }
+  bindings("inspector", {
+    Tab: { type: "inspector.nextTab" }, q: { type: "inspector.toggle" },
+    Enter: { type: "fold.toggle" }, n: { type: "search.next", direction: 1 },
+    N: { type: "search.next", direction: -1 },
+  });
+});
+
+describe("Ex commands", () => {
+  const cases = {
+    "new n": { kind: "new", worktree: false },
+    "wt worktree": { kind: "new", worktree: true },
+    "vsplit vs split": { kind: "split", action: "vsplit" },
+    "q close": { kind: "split", action: "close" },
+    "only zen": { kind: "split", action: "zen" },
+    diff: { kind: "inspector", tab: "diff" },
+    files: { kind: "inspector", tab: "files" },
+    "term terminal": { kind: "inspector", tab: "terminal" },
+    "noclose close-inspector": { kind: "inspector", tab: "close" },
+    "model m": { kind: "model" },
+    plan: { kind: "mode", mode: "plan" },
+    default: { kind: "mode", mode: "default" },
+    theme: { kind: "theme" }, connect: { kind: "connect" },
+    demo: { kind: "demo" }, "help h": { kind: "help" },
+  };
+  for (const [names, expected] of Object.entries(cases)) {
+    it.each(names.split(" "))("parses :%s", name => {
+      expect(parseExCommand(":" + name)).toStrictEqual(expected);
+    });
+  }
+  it.each(["archive", "settle", "unsettle", "pin", "stop"])("parses %s", action => {
+    expect(parseExCommand(action)).toEqual({ kind: "thread", action });
+  });
+  it.each(["tokyo-night", "catppuccin", "gruvbox", "obsidian"])("selects %s", theme => {
+    expect(parseExCommand(":theme " + theme)).toEqual({ kind: "theme", theme });
+  });
+  it("preserves arguments and trims surrounding whitespace", () => {
+    expect(parseExCommand(" :n  Fix UI ")).toEqual({ kind: "new", title: "Fix UI", worktree: false });
+    expect(parseExCommand("wt Fix UI")).toEqual({ kind: "new", title: "Fix UI", worktree: true });
+    expect(parseExCommand(":rename A  B")).toEqual({ kind: "thread", action: "rename", arg: "A  B" });
+    expect(parseExCommand(":m My Model")).toEqual({ kind: "model", query: "My Model" });
+    expect(parseExCommand(":connect ws://host")).toEqual({ kind: "connect", url: "ws://host" });
+    expect(parseExCommand(":mode plan")).toEqual(parseExCommand(":plan"));
+    expect(parseExCommand(":mode default")).toEqual(parseExCommand(":default"));
+  });
+  it.each(["", ":bad arg", ":rename", ":mode auto", ":theme red", ":archive extra"])(
+    "returns original invalid command %s", raw => {
+      expect(parseExCommand(raw)).toEqual({ kind: "unknown", raw });
+    },
+  );
+  it("filters suggestions by command prefix", () => {
+    expect(filterExCommands(":")).toEqual(EX_COMMANDS);
+    expect(filterExCommands(":Te").map(item => item.name).sort()).toEqual(["term", "terminal"]);
+    expect(filterExCommands("theme gru").map(item => item.name)).toEqual(["theme"]);
+    expect(filterExCommands("zzz")).toEqual([]);
+  });
+});

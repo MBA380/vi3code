@@ -1,0 +1,235 @@
+@import "tailwindcss";
+@import "@xterm/xterm/css/xterm.css";
+
+:root,
+[data-theme="tokyo-night"] {
+  --bg-app: #0f1219;
+  --bg-sidebar: #131722;
+  --bg-panel: #161b26;
+  --bg-elevated: #1c2230;
+  --bg-hover: #212838;
+  --bg-active: #252e42;
+  --bg-status: #0b0e14;
+  --border: #252c3d;
+  --border-focus: #7aa2f7;
+  --text-primary: #d8dee9;
+  --text-secondary: #9aa5ce;
+  --text-muted: #565f89;
+  --accent: #7aa2f7;
+  --accent-soft: rgba(122, 162, 247, 0.14);
+  --green: #9ece6a;
+  --green-soft: rgba(158, 206, 106, 0.14);
+  --amber: #e0af68;
+  --amber-soft: rgba(224, 175, 104, 0.15);
+  --red: #f7768e;
+  --red-soft: rgba(247, 118, 142, 0.14);
+  --purple: #bb9af7;
+  --cyan: #7dcfff;
+}
+
+[data-theme="catppuccin"] {
+  --bg-app: #11111b;
+  --bg-sidebar: #181825;
+  --bg-panel: #1e1e2e;
+  --bg-elevated: #262638;
+  --bg-hover: #2d2d42;
+  --bg-active: #313244;
+  --bg-status: #0d0d16;
+  --border: #313244;
+  --border-focus: #89b4fa;
+  --text-primary: #cdd6f4;
+  --text-secondary: #a6adc8;
+  --text-muted: #6c7086;
+  --accent: #89b4fa;
+  --accent-soft: rgba(137, 180, 250, 0.14);
+  --green: #a6e3a1;
+  --green-soft: rgba(166, 227, 161, 0.14);
+  --amber: #f9e2af;
+  --amber-soft: rgba(249, 226, 175, 0.15);
+  --red: #f38ba8;
+  --red-soft: rgba(243, 139, 168, 0.14);
+  --purple: #cba6f7;
+  --cyan: #89dceb;
+}
+
+[data-theme="gruvbox"] {
+  --bg-app: #1d2021;
+  --bg-sidebar: #242424;
+  --bg-panel: #282828;
+  --bg-elevated: #32302f;
+  --bg-hover: #3c3836;
+  --bg-active: #45403d;
+  --bg-status: #161819;
+  --border: #3c3836;
+  --border-focus: #fabd2f;
+  --text-primary: #ebdbb2;
+  --text-secondary: #d5c4a1;
+  --text-muted: #928374;
+  --accent: #83a598;
+  --accent-soft: rgba(131, 165, 152, 0.16);
+  --green: #b8bb26;
+  --green-soft: rgba(184, 187, 38, 0.15);
+  --amber: #fabd2f;
+  --amber-soft: rgba(250, 189, 47, 0.16);
+  --red: #fb4934;
+  --red-soft: rgba(251, 73, 52, 0.15);
+  --purple: #d3869b;
+  --cyan: #8ec07c;
+}
+
+[data-theme="obsidian"] {
+  --bg-app: #09090b;
+  --bg-sidebar: #0e0e11;
+  --bg-panel: #111115;
+  --bg-elevated: #18181d;
+  --bg-hover: #202027;
+  --bg-active: #272730;
+  --bg-status: #060608;
+  --border: #23232c;
+  --border-focus: #60a5fa;
+  --text-primary: #f4f4f5;
+  --text-secondary: #a1a1aa;
+  --text-muted: #636370;
+  --accent: #60a5fa;
+  --accent-soft: rgba(96, 165, 250, 0.14);
+  --green: #4ade80;
+  --green-soft: rgba(74, 222, 128, 0.14);
+  --amber: #fbbf24;
+  --amber-soft: rgba(251, 191, 36, 0.15);
+  --red: #f87171;
+  --red-soft: rgba(248, 113, 113, 0.14);
+  --purple: #c084fc;
+  --cyan: #38bdf8;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-app);
+  color: var(--text-primary);
+  font-family:
+    "Inter",
+    -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    Roboto,
+    sans-serif;
+}
+
+.font-mono,
+code,
+pre,
+kbd {
+  font-family:
+    "JetBrains Mono",
+    "Fira Code",
+    "Cascadia Code",
+    ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    Monaco,
+    Consolas,
+    monospace;
+}
+
+/* Crisp thin scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
+
+/* Markdown prose styling inside assistant messages */
+.vi-prose {
+  color: var(--text-primary);
+  font-size: 0.875rem;
+  line-height: 1.6;
+}
+.vi-prose p {
+  margin: 0.45rem 0;
+}
+.vi-prose p:first-child {
+  margin-top: 0;
+}
+.vi-prose p:last-child {
+  margin-bottom: 0;
+}
+.vi-prose h1,
+.vi-prose h2,
+.vi-prose h3 {
+  font-weight: 600;
+  margin: 0.8rem 0 0.4rem;
+  color: var(--text-primary);
+}
+.vi-prose h2 {
+  font-size: 0.95rem;
+}
+.vi-prose h3 {
+  font-size: 0.88rem;
+  color: var(--cyan);
+}
+.vi-prose ul,
+.vi-prose ol {
+  margin: 0.45rem 0;
+  padding-left: 1.35rem;
+}
+.vi-prose ul {
+  list-style-type: disc;
+}
+.vi-prose ol {
+  list-style-type: decimal;
+}
+.vi-prose li {
+  margin: 0.2rem 0;
+}
+.vi-prose code {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0.08rem 0.32rem;
+  font-size: 0.8rem;
+  color: var(--cyan);
+}
+.vi-prose pre {
+  background: var(--bg-status);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.65rem 0.8rem;
+  overflow-x: auto;
+  margin: 0.55rem 0;
+}
+.vi-prose pre code {
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: var(--text-primary);
+}
+.vi-prose strong {
+  color: #ffffff;
+  font-weight: 600;
+}
+.vi-prose a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.xterm {
+  padding: 8px;
+}

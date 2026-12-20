@@ -1,0 +1,121 @@
+import type { InspectorTab, ThemeId } from "./types";
+
+export type ParsedCommand =
+  | { kind: "new"; title?: string; worktree: boolean }
+  | { kind: "split"; action: "vsplit" | "close" | "zen" }
+  | { kind: "inspector"; tab: InspectorTab | "close" }
+  | { kind: "thread"; action: "archive" | "settle" | "unsettle" | "pin" | "stop" | "rename"; arg?: string }
+  | { kind: "model"; query?: string }
+  | { kind: "mode"; mode: "plan" | "default" }
+  | { kind: "theme"; theme?: ThemeId }
+  | { kind: "connect"; url?: string }
+  | { kind: "demo" }
+  | { kind: "help" }
+  | { kind: "unknown"; raw: string };
+
+export interface ExCommandSuggestion {
+  name: string;
+  usage: string;
+  description: string;
+}
+
+const themes: readonly ThemeId[] = ["tokyo-night", "catppuccin", "gruvbox", "obsidian"];
+const definitions: [string, string, string][] = [
+  ["new n", "[title]", "Create a thread"],
+  ["worktree wt", "[title]", "Create a thread in a new worktree"],
+  ["vsplit vs split", "", "Split vertically"],
+  ["close q", "", "Close split"],
+  ["only zen", "", "Toggle Zen mode"],
+  ["diff", "", "Show diff"],
+  ["files", "", "Show files"],
+  ["terminal term", "", "Show terminal"],
+  ["close-inspector noclose", "", "Close inspector"],
+  ["archive", "", "Archive thread"],
+  ["settle", "", "Mark thread settled"],
+  ["unsettle", "", "Mark thread unsettled"],
+  ["pin", "", "Toggle pin"],
+  ["stop", "", "Stop thread"],
+  ["rename", "<title>", "Rename thread"],
+  ["model m", "[query]", "Choose a model"],
+  ["mode", "plan|default", "Set interaction mode"],
+  ["plan", "", "Enter plan mode"],
+  ["default", "", "Enter default mode"],
+  ["theme", "[" + themes.join("|") + "]", "Choose a theme"],
+  ["connect", "[url]", "Connect to a server"],
+  ["demo", "", "Enter demo mode"],
+  ["help h", "", "Show help"],
+];
+
+const aliases = new Map<string, string>();
+export const EX_COMMANDS: readonly ExCommandSuggestion[] = definitions.flatMap(
+  ([names, args, description]) => {
+    const keys = names.split(" ");
+    return keys.map(name => {
+      aliases.set(name, keys[0]);
+      return { name, usage: (":" + name + " " + args).trimEnd(), description };
+    });
+  },
+);
+
+function normalize(input: string) {
+  return input.trim().replace(/^:\s*/, "");
+}
+
+export function filterExCommands(input: string): readonly ExCommandSuggestion[] {
+  const [prefix] = normalize(input).toLowerCase().split(/\s+/);
+  return EX_COMMANDS.filter(command => command.name.startsWith(prefix));
+}
+
+export function parseExCommand(raw: string): ParsedCommand {
+  const input = normalize(raw);
+  const [name] = input.split(/\s+/);
+  const arg = input.slice(name.length).trim();
+  const command = aliases.get(name.toLowerCase());
+  const unknown: ParsedCommand = { kind: "unknown", raw };
+  switch (command) {
+    case "new":
+    case "worktree":
+      return { kind: "new", worktree: command === "worktree", ...(arg && { title: arg }) };
+    case "rename":
+      return arg ? { kind: "thread", action: "rename", arg } : unknown;
+    case "model":
+      return arg ? { kind: "model", query: arg } : { kind: "model" };
+    case "connect":
+      return arg ? { kind: "connect", url: arg } : { kind: "connect" };
+    case "mode":
+      return arg === "plan" || arg === "default" ? { kind: "mode", mode: arg } : unknown;
+    case "theme": {
+      if (!arg) return { kind: "theme" };
+      const theme = themes.find(id => id === arg);
+      return theme ? { kind: "theme", theme } : unknown;
+    }
+  }
+  if (arg) return unknown;
+  switch (command) {
+    case "vsplit":
+    case "close":
+      return { kind: "split", action: command };
+    case "only":
+      return { kind: "split", action: "zen" };
+    case "diff":
+    case "files":
+    case "terminal":
+      return { kind: "inspector", tab: command };
+    case "close-inspector":
+      return { kind: "inspector", tab: "close" };
+    case "archive":
+    case "settle":
+    case "unsettle":
+    case "pin":
+    case "stop":
+      return { kind: "thread", action: command };
+    case "plan":
+    case "default":
+      return { kind: "mode", mode: command };
+    case "demo":
+    case "help":
+      return { kind: command };
+    default:
+      return unknown;
+  }
+}
