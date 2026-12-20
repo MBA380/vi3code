@@ -508,7 +508,7 @@ export const App: React.FC = () => {
           workspaceStore.toggleSidebar();
           break;
         case "sidebar.cycleFilter":
-          workspaceStore.cycleSidebarFilter();
+          workspaceStore.cycleSidebarFilter(action.direction ?? 1);
           break;
         case "sidebar.toggleViewMode":
           workspaceStore.toggleSidebarViewMode();
@@ -623,7 +623,10 @@ export const App: React.FC = () => {
           workspaceStore.toggleInspector(action.tab);
           break;
         case "inspector.nextTab":
-          workspaceStore.nextInspectorTab();
+          workspaceStore.nextInspectorTab(1);
+          break;
+        case "inspector.prevTab":
+          workspaceStore.nextInspectorTab(-1);
           break;
         case "inspector.grep":
           workspaceStore.openGrepInInspector();

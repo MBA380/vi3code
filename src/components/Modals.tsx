@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { buildSidebarRows } from "./Sidebar";
-import { FolderPlus, Search, GitBranch, Keyboard, Plug, RotateCcw, Sparkles, X } from "lucide-react";
+import { ArrowLeft, FolderPlus, Search, GitBranch, Keyboard, Plug, RotateCcw, Sparkles, X } from "lucide-react";
 import type {
   BranchRefInfo,
   ThreadSearchHit,
@@ -24,9 +23,13 @@ interface ModalShellProps {
   readonly children: React.ReactNode;
 }
 
-const ModalShell: React.FC<ModalShellProps> = ({ title, icon, onClose, wide, helpKeys, children }) => {
+interface ModalDialogProps extends Pick<ModalShellProps, "title" | "onClose" | "children"> {
+  readonly className: string;
+  readonly helpBody?: React.RefObject<HTMLDivElement | null>;
+}
+
+const ModalDialog: React.FC<ModalDialogProps> = ({ title, onClose, children, className, helpBody }) => {
   const panelRef = useRef<HTMLDivElement>(null);
-  const bodyRef = useRef<HTMLDivElement>(null);
   // Capture focus before React commits any autoFocus inputs.
   const previousFocusRef = useRef(document.activeElement as HTMLElement | null);
 
@@ -44,21 +47,21 @@ const ModalShell: React.FC<ModalShellProps> = ({ title, icon, onClose, wide, hel
 
   React.useLayoutEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      const help = helpKeys && !event.ctrlKey && !event.metaKey && !event.altKey;
+      const help = helpBody && !event.ctrlKey && !event.metaKey && !event.altKey;
       const { key } = event;
       if (key === "Escape" || (help && (key === "q" || key === "?"))) {
         event.preventDefault();
         event.stopPropagation();
         onClose();
-      } else if (help && bodyRef.current && ["j", "k", "ArrowDown", "ArrowUp"].includes(key)) {
+      } else if (help && helpBody.current && ["j", "k", "ArrowDown", "ArrowUp"].includes(key)) {
         event.preventDefault();
         event.stopPropagation();
-        bodyRef.current.scrollTop += key === "j" || key === "ArrowDown" ? 64 : -64;
+        helpBody.current.scrollTop += key === "j" || key === "ArrowDown" ? 64 : -64;
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [helpKeys, onClose]);
+  }, [helpBody, onClose]);
 
   return (
     <div
@@ -72,184 +75,211 @@ const ModalShell: React.FC<ModalShellProps> = ({ title, icon, onClose, wide, hel
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className={`outline-none w-full ${wide ? "max-w-3xl" : "max-w-lg"} rounded-xl border border-[var(--border-focus)]/70 bg-[var(--bg-sidebar)] shadow-2xl overflow-hidden flex flex-col max-h-[85vh]`}
+        className={`outline-none flex flex-col max-h-[85vh] ${className}`}
       >
-        <div className="px-4 py-2.5 border-b border-[var(--border)] bg-[var(--bg-elevated)] flex items-center gap-2">
-          {icon}
-          <h2 className="font-mono font-semibold text-xs text-[var(--text-primary)]">{title}</h2>
-          <button
-            type="button"
-            onClick={onClose}
-            className="ml-auto p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-        <div ref={bodyRef} className="p-4 overflow-y-auto">{children}</div>
+        {children}
       </div>
     </div>
   );
 };
 
-export const NewThreadModal: React.FC<{
-  readonly open: boolean;
-  readonly defaultWorktree: boolean;
-  readonly projects: ReadonlyArray<ProjectShell>;
-  readonly onClose: () => void;
-}> = ({ open, defaultWorktree, projects, onClose }) => {
-  const [projectId, setProjectId] = useState(projects[0]?.id ?? "");
-  const [title, setTitle] = useState("");
-  const [prompt, setPrompt] = useState("");
-  const [worktree, setWorktree] = useState(defaultWorktree);
-  const [baseRef, setBaseRef] = useState("");
-  const [interactionMode, setInteractionMode] = useState<"default" | "plan">("default");
-  const titleRef = useRef<HTMLInputElement | null>(null);
-
-  useEffect(() => {
-    if (open) {
-      setWorktree(defaultWorktree);
-      const state = workspaceStore.getState();
-      const row =
-        state.activePane === "sidebar"
-          ? buildSidebarRows(
-              projects,
-              state.threads,
-              state.archivedThreads,
-              state.sidebarFilter,
-              state.sidebarSearch,
-              state.collapsedProjects,
-              state.sidebarViewMode,
-              state.workingShelfOpen,
-              state.settledShelfOpen,
-            ).rows[state.sidebarCursor]
-          : undefined;
-      setProjectId(
-        (row && row.kind !== "shelf" ? row.project?.id : undefined) ??
-          workspaceStore.getThreadById(workspaceStore.getFocusedThreadId())?.projectId ??
-          projects[0]?.id ??
-          "",
-      );
-      setTitle("");
-      setPrompt("");
-      setBaseRef("");
-      setTimeout(() => titleRef.current?.focus(), 0);
-    }
-  }, [open, defaultWorktree]);
-
-  if (!open) return null;
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!projectId) return;
-    onClose();
-    void workspaceStore.launchThread({
-      projectId,
-      title: title.trim() || prompt.trim().slice(0, 48) || "New thread",
-      initialPrompt: prompt.trim() || undefined,
-      worktree,
-      baseRef: baseRef.trim() || undefined,
-      interactionMode,
-    });
-  };
-
+const ModalShell: React.FC<ModalShellProps> = ({ title, icon, onClose, wide, helpKeys, children }) => {
+  const bodyRef = useRef<HTMLDivElement>(null);
   return (
-    <ModalShell
-      title={worktree ? "Launch New Worktree Thread" : "New Thread"}
-      icon={<GitBranch className="w-4 h-4 text-[var(--cyan)]" />}
+    <ModalDialog
+      title={title}
       onClose={onClose}
+      helpBody={helpKeys ? bodyRef : undefined}
+      className={`w-full ${wide ? "max-w-3xl" : "max-w-lg"} rounded-xl border border-[var(--border-focus)]/70 bg-[var(--bg-sidebar)] shadow-2xl overflow-hidden`}
     >
-      <form onSubmit={handleSubmit} className="space-y-3 text-xs font-mono">
-        <div>
-          <label className="block text-[var(--text-muted)] mb-1">Project</label>
-          <select
-            value={projectId}
-            onChange={(e) => setProjectId(e.target.value)}
-            className="w-full px-2.5 py-1.5 rounded bg-[var(--bg-elevated)] border border-[var(--border)] text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-focus)]"
-          >
-            {projects.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.title} ({p.workspaceRoot})
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="flex items-center gap-4">
-          <label className="inline-flex items-center gap-2 cursor-pointer text-[var(--text-primary)]">
-            <input
-              type="checkbox"
-              checked={worktree}
-              onChange={(e) => setWorktree(e.target.checked)}
-              className="accent-[var(--accent)]"
-            />
-            Isolated Git Worktree
-          </label>
-          <label className="inline-flex items-center gap-2 cursor-pointer text-[var(--text-primary)]">
-            <input
-              type="checkbox"
-              checked={interactionMode === "plan"}
-              onChange={(e) => setInteractionMode(e.target.checked ? "plan" : "default")}
-              className="accent-[var(--purple)]"
-            />
-            Plan Mode
-          </label>
-        </div>
-
-        <div>
-          <label className="block text-[var(--text-muted)] mb-1">Title</label>
-          <input
-            ref={titleRef}
-            type="text"
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            placeholder="e.g. Refactor auth middleware"
-            className="w-full px-2.5 py-1.5 rounded bg-[var(--bg-elevated)] border border-[var(--border)] text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-focus)]"
-          />
-        </div>
-
-        {worktree && (
-          <div>
-            <label className="block text-[var(--text-muted)] mb-1">Base Ref (optional)</label>
-            <input
-              type="text"
-              value={baseRef}
-              onChange={(e) => setBaseRef(e.target.value)}
-              placeholder="origin/main (leave blank for default)"
-              className="w-full px-2.5 py-1.5 rounded bg-[var(--bg-elevated)] border border-[var(--border)] text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-focus)]"
-            />
-          </div>
-        )}
-
-        <div>
-          <label className="block text-[var(--text-muted)] mb-1">Initial Prompt (optional)</label>
-          <textarea
-            rows={3}
-            value={prompt}
-            onChange={(e) => setPrompt(e.target.value)}
-            placeholder="Describe the task for the agent..."
-            className="w-full px-2.5 py-1.5 rounded bg-[var(--bg-elevated)] border border-[var(--border)] text-[var(--text-primary)] font-sans focus:outline-none focus:border-[var(--border-focus)]"
-          />
-        </div>
-
-        <div className="flex justify-end gap-2 pt-2">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-3 py-1.5 rounded border border-[var(--border)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-          >
-            Cancel
-          </button>
-          <button
-            type="submit"
-            className="px-3.5 py-1.5 rounded bg-[var(--accent)] text-[#0b0e14] font-semibold hover:opacity-90 cursor-pointer"
-          >
-            Launch
-          </button>
-        </div>
-      </form>
-    </ModalShell>
+      <div className="px-4 py-2.5 border-b border-[var(--border)] bg-[var(--bg-elevated)] flex items-center gap-2">
+        {icon}
+        <h2 className="font-mono font-semibold text-xs text-[var(--text-primary)]">{title}</h2>
+        <button
+          type="button"
+          onClick={onClose}
+          className="ml-auto p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+        >
+          <X className="w-3.5 h-3.5" />
+        </button>
+      </div>
+      <div ref={bodyRef} className="p-4 overflow-y-auto">{children}</div>
+    </ModalDialog>
   );
 };
+
+// Match the sidebar's project initials and deterministic color assignment.
+const projectColors = [
+  "bg-amber-500/20 text-amber-300 border-amber-500/30",
+  "bg-purple-500/20 text-purple-300 border-purple-500/30",
+  "bg-sky-500/20 text-sky-300 border-sky-500/30",
+  "bg-emerald-500/20 text-emerald-300 border-emerald-500/30",
+  "bg-rose-500/20 text-rose-300 border-rose-500/30",
+];
+
+function ProjectBadge({ title }: { title: string }) {
+  const words = title.split(/[\s_-]+/).filter(Boolean);
+  const letters = words.length >= 2 ? words[0][0] + words[1][0] : title.slice(0, 2);
+  let hash = 0;
+  for (let i = 0; i < title.length; i++) hash = (hash * 31 + title.charCodeAt(i)) | 0;
+  return (
+    <span className={`w-6 h-6 rounded-md border text-[10px] font-mono font-bold flex items-center justify-center shrink-0 ${projectColors[Math.abs(hash) % projectColors.length]}`}>
+      {letters.toUpperCase()}
+    </span>
+  );
+}
+
+function KeyCaps({ keys }: { keys: string }) {
+  return (
+    <span className="inline-flex items-center gap-1 shrink-0">
+      {keys.split(" ").map((key) => (
+        <kbd key={key} className="rounded border border-[var(--border)] bg-[var(--bg-elevated)] px-1 text-[10px] leading-4 text-[var(--text-secondary)]">
+          {key}
+        </kbd>
+      ))}
+    </span>
+  );
+}
+
+function pickerStep(event: React.KeyboardEvent) {
+  const ctrl = event.ctrlKey && !event.altKey;
+  if (event.key === "ArrowDown" || (ctrl && ["j", "n"].includes(event.key))) return 1;
+  if (event.key === "ArrowUp" || (ctrl && ["k", "p"].includes(event.key))) return -1;
+  return 0;
+}
+
+interface NewThreadProps extends DialogProps {
+  readonly defaultWorktree: boolean;
+  readonly projects: ReadonlyArray<ProjectShell>;
+}
+
+export const NewThreadModal: React.FC<NewThreadProps> = ({ open, ...props }) =>
+  open ? <ProjectPicker {...props} /> : null;
+
+function isScratchProject({ title, workspaceRoot }: ProjectShell) {
+  return ["scratch", "no project"].includes(title.trim().toLowerCase()) || workspaceRoot.includes("/.t3/scratch");
+}
+
+function ProjectPicker({ defaultWorktree, projects, onClose }: Omit<NewThreadProps, "open">) {
+  const [worktree, setWorktree] = useState(defaultWorktree);
+  const [query, setQuery] = useState("");
+  const [cursor, setCursor] = useState(0);
+  const activeRef = useRef<HTMLButtonElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const search = query.trim().toLowerCase();
+  const visible = projects.filter((project) =>
+    !isScratchProject(project) &&
+    `${project.title} ${project.workspaceRoot}`.toLowerCase().includes(search),
+  );
+  const showScratch = "no project".includes(search) || "scratch".includes(search);
+  const rows = showScratch ? [null, ...visible] : visible;
+  const active = Math.min(cursor, rows.length - 1);
+
+  useEffect(() => {
+    activeRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [active, query]);
+
+  function launch(project: ProjectShell | null) {
+    onClose();
+    if (project) {
+      void workspaceStore.launchThread({ projectId: project.id, title: "", worktree });
+    } else {
+      void workspaceStore.launchScratchThread({ worktree });
+    }
+  }
+
+  function handleKey(event: React.KeyboardEvent) {
+    if (event.nativeEvent.isComposing) return;
+    const step = pickerStep(event);
+    if (event.ctrlKey && event.altKey && event.key.toLowerCase() === "n") {
+      launch(null);
+    } else if (event.ctrlKey && /^[1-9]$/.test(event.key)) {
+      const project = visible[Number(event.key) - 1];
+      if (project) launch(project);
+    } else if (step && rows.length) {
+      searchRef.current?.focus({ preventScroll: true });
+      setCursor((active + step + rows.length) % rows.length);
+    } else if (event.key === "Enter" && event.target instanceof HTMLInputElement) {
+      if (active >= 0) launch(rows[active]);
+    } else if (event.key === "Backspace" && !query) {
+      onClose();
+    } else return;
+    event.preventDefault();
+    event.stopPropagation();
+  }
+
+  return (
+    <ModalDialog
+      title="New thread"
+      onClose={onClose}
+      className="max-w-lg w-full rounded-2xl border border-[var(--border)] bg-[var(--bg-panel)] shadow-2xl overflow-hidden"
+    >
+      <div onKeyDown={handleKey} className="flex flex-col min-h-0">
+        <div className="flex items-center gap-2 px-3 py-3 border-b border-[var(--border)]">
+          <button type="button" aria-label="Back" onClick={onClose} className="p-1 rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] cursor-pointer">
+            <ArrowLeft size={16} />
+          </button>
+          <input
+            ref={searchRef}
+            autoFocus
+            aria-label="Search projects"
+            placeholder="Search..."
+            value={query}
+            onChange={(event) => { setQuery(event.target.value); setCursor(0); }}
+            className="min-w-0 flex-1 bg-transparent outline-none text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+          />
+        </div>
+        <div className="px-2 py-2 max-h-80 overflow-y-auto">
+          <div className="px-2.5 py-1 text-[11px] font-medium text-[var(--text-muted)]">Projects</div>
+          {rows.map((project, index) => {
+            const number = index + (showScratch ? 0 : 1);
+            return (
+              <button
+                key={project?.id ?? "no-project"}
+                type="button"
+                ref={index === active ? activeRef : undefined}
+                onClick={() => launch(project)}
+                onFocus={() => setCursor(index)}
+                className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-lg text-left cursor-pointer ${index === active ? "bg-[var(--bg-active)]" : "hover:bg-[var(--bg-hover)]"}`}
+              >
+                {project ? <ProjectBadge title={project.title.trim()} /> : (
+                  <span className="w-6 h-6 rounded-md border border-dashed border-[var(--text-muted)]/60 shrink-0" />
+                )}
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[13.5px] font-medium text-[var(--text-primary)]">{project?.title ?? "No project"}</span>
+                  {project && (
+                    <span className="block truncate text-[11.5px] text-[var(--text-muted)]">
+                      {worktree ? "Worktree" : "Local"} · {project.workspaceRoot}
+                    </span>
+                  )}
+                </span>
+                {number <= 9 && <KeyCaps keys={project ? `Ctrl ${number}` : "Ctrl Alt N"} />}
+              </button>
+            );
+          })}
+          {!rows.length && <p className="p-3 text-xs text-[var(--text-muted)]">No matching projects</p>}
+        </div>
+        <div className="px-3 py-2 border-t border-[var(--border)] bg-[var(--bg-sidebar)]/70 flex items-center gap-3 text-[11px] text-[var(--text-muted)]">
+          <div className="flex flex-wrap gap-x-2 gap-y-1">
+            <span><KeyCaps keys="↑ ↓" /> Navigate</span>
+            <span><KeyCaps keys="Enter" /> Select</span>
+            <span><KeyCaps keys="Backspace" /> Back</span>
+            <span><KeyCaps keys="Esc" /> Back</span>
+          </div>
+          <button
+            type="button"
+            aria-label="Use worktree"
+            aria-pressed={worktree}
+            onClick={() => setWorktree(!worktree)}
+            className="ml-auto rounded-full border border-[var(--border)] px-2 py-1 bg-[var(--bg-elevated)] text-[var(--text-primary)] aria-pressed:text-[var(--accent)] cursor-pointer"
+          >
+            {worktree ? "Worktree" : "Local"}
+          </button>
+        </div>
+      </div>
+    </ModalDialog>
+  );
+}
 
 function normalizeOptions(raw: unknown): Record<string, unknown> {
   if (Array.isArray(raw)) {
@@ -271,6 +301,9 @@ function optionChoices(option: ProviderModelOption, selected: unknown) {
     value, label: String(value), description: undefined, pressed: selected === value,
   }));
 }
+
+const modelPill =
+  "rounded-full border px-2.5 py-1 text-[11px] cursor-pointer bg-[var(--bg-elevated)] border-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] aria-pressed:bg-[var(--accent-soft)] aria-pressed:border-[var(--accent)] aria-pressed:text-[var(--accent)] aria-pressed:font-medium disabled:opacity-40";
 
 export const ModelPickerModal: React.FC<{
   readonly open: boolean;
@@ -337,10 +370,14 @@ export const ModelPickerModal: React.FC<{
 
   if (!open) return null;
 
-  const choose = (entry: (typeof filtered)[number] | undefined) => {
-    if (!entry || !thread) return;
+  const selected = filtered[clampedCursor];
+  const provider = serverConfig?.providers.find((p) => p.instanceId === selected?.selection.instanceId);
+  const modes = provider?.supportedRuntimeModes ?? (["full-access", "auto", "auto-accept-edits", "approval-required"] as const);
+
+  const apply = () => {
+    if (!selected || !thread) return;
     onClose();
-    void workspaceStore.updateThread(thread.id, { type: "model", modelSelection: entry.selection });
+    void workspaceStore.updateThread(thread.id, { type: "model", modelSelection: selected.selection });
   };
 
   return (
@@ -358,90 +395,104 @@ export const ModelPickerModal: React.FC<{
           setCursor(0);
         }}
         onKeyDown={(e) => {
-          if (e.key === "ArrowDown" || (e.ctrlKey && (e.key === "j" || e.key === "n"))) {
+          if (e.nativeEvent.isComposing) return;
+          const step = pickerStep(e);
+          if (step) {
             e.preventDefault();
-            setCursor((c) => Math.max(0, Math.min(filtered.length - 1, c + 1)));
-          } else if (e.key === "ArrowUp" || (e.ctrlKey && (e.key === "k" || e.key === "p"))) {
-            e.preventDefault();
-            setCursor((c) => Math.max(0, c - 1));
+            setCursor(Math.max(0, Math.min(filtered.length - 1, clampedCursor + step)));
           } else if (e.key === "Enter") {
             e.preventDefault();
-            choose(filtered[clampedCursor]);
+            apply();
           }
         }}
+        aria-label="Filter models"
         placeholder="Filter models..."
         className="w-full mb-3 px-2.5 py-1.5 rounded bg-[var(--bg-elevated)] border border-[var(--border)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-focus)]"
       />
-      <div ref={listRef} className="space-y-1 max-h-72 overflow-y-auto">
+      <div ref={listRef} className="max-h-60 overflow-y-auto space-y-1 pr-0.5">
         {filtered.map((entry, idx) => {
           const isCurrent =
             thread?.modelSelection?.model === entry.selection.model &&
             (thread.modelSelection.instanceId ?? thread.providerInstanceId) === entry.selection.instanceId;
-          const isSelected = idx === clampedCursor;
           return (
-            <div key={entry.key} data-model-idx={idx}>
-              <button
-                type="button"
-                onMouseEnter={() => setCursor(idx)}
-                onClick={() => choose(entry)}
-                className={`w-full text-left px-3 py-2 rounded-lg font-mono text-xs flex items-center justify-between cursor-pointer ${
-                  isSelected
-                    ? "bg-[var(--bg-active)] ring-1 ring-[var(--border-focus)]"
-                    : "hover:bg-[var(--bg-hover)]"
-                }`}
-              >
-                <div>
-                  <div className="text-[var(--text-primary)] font-medium">{entry.label}</div>
-                  <div className="text-[10px] text-[var(--text-muted)]">
-                    {entry.providerName} · {entry.selection.model}
-                  </div>
-                </div>
-                {isCurrent && (
-                  <span className="px-1.5 py-0.5 rounded bg-[var(--green-soft)] text-[var(--green)] text-[10px]">
-                    active
-                  </span>
-                )}
-              </button>
-              {entry.options?.map((option) => (
-                <div key={option.id} className="flex flex-wrap gap-1 items-center px-3 pb-2 font-mono text-[11px]">
-                  <span className="text-[var(--text-muted)]">{option.label ?? option.id}</span>
-                  {optionChoices(option, entry.selection.options?.[option.id]).map(({ value, label, description, pressed }) => (
-                    <button
-                      key={String(value)}
-                      className={pill}
-                      title={description}
-                      aria-pressed={pressed}
-                      onClick={() => {
-                        setCursor(idx);
-                        setDraft((prev) => ({ ...prev, [entry.key]: { ...prev[entry.key], [option.id]: value } }));
-                        inputRef.current?.focus();
-                      }}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              ))}
-            </div>
+            <button
+              key={entry.key}
+              data-model-idx={idx}
+              type="button"
+              aria-pressed={idx === clampedCursor}
+              onClick={() => {
+                setCursor(idx);
+                inputRef.current?.focus({ preventScroll: true });
+              }}
+              className={`w-full min-w-0 text-left px-3 py-2 rounded-lg flex items-center justify-between gap-3 transition-colors cursor-pointer border text-sm focus-visible:outline-none focus-visible:border-[var(--border-focus)] ${
+                idx === clampedCursor
+                  ? "bg-[var(--bg-active)] border-[var(--border-focus)]"
+                  : "border-transparent hover:bg-[var(--bg-hover)]"
+              }`}
+            >
+              <span className="min-w-0 flex-1">
+                <span className="block truncate font-medium text-[var(--text-primary)]">{entry.label}</span>
+                <span className="block truncate text-[11px] text-[var(--text-muted)]">
+                  {entry.providerName} · {entry.selection.model}
+                </span>
+              </span>
+              {isCurrent && (
+                <span className="shrink-0 flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] text-[10px] font-mono">
+                  Active
+                </span>
+              )}
+            </button>
           );
         })}
+        {!selected && <p className="p-3 text-xs text-[var(--text-muted)]">No matching models</p>}
       </div>
-      <div className="mt-3 border-t border-[var(--border)] pt-3 text-xs font-mono">
+      {!!selected?.options?.length && (
+        <div className="mt-3 pt-3 border-t border-[var(--border)] space-y-2">
+          {selected.options.map((option) => (
+            <div key={option.id} className="flex items-baseline flex-wrap gap-2">
+              <span className="w-28 text-xs text-[var(--text-secondary)]">{option.label ?? option.id}</span>
+              <div className="flex flex-1 flex-wrap gap-1.5">
+                {optionChoices(option, selected.selection.options?.[option.id]).map(({ value, label, description, pressed }) => (
+                  <button
+                    key={String(value)}
+                    type="button"
+                    className={modelPill}
+                    title={description}
+                    aria-pressed={pressed}
+                    onClick={() => {
+                      setDraft((prev) => ({
+                        ...prev,
+                        [selected.key]: { ...prev[selected.key], [option.id]: value },
+                      }));
+                      inputRef.current?.focus({ preventScroll: true });
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="mt-3 border-t border-[var(--border)] pt-3 text-xs">
         <div className="flex items-center justify-between mb-2">
-          Runtime Mode
+          {selected && modes.length > 0 && <span className="text-[var(--text-secondary)]">Runtime Mode</span>}
           <button
-            disabled={!thread || !filtered.length}
-            className={pill}
-            onClick={() => choose(filtered[clampedCursor])}
+            type="button"
+            disabled={!thread || !selected}
+            className="ml-auto px-3 py-2 rounded-lg bg-[var(--accent)] text-[var(--bg-status)] font-semibold cursor-pointer disabled:opacity-40"
+            onClick={apply}
           >
             Apply model ↵
           </button>
         </div>
-        <div className="flex flex-wrap gap-1">
-          {(["full-access", "auto", "auto-accept-edits", "approval-required"] as const).map((mode) => (
+        <div className="flex flex-wrap gap-1.5">
+          {selected && modes.map((mode) => (
             <button
               key={mode}
-              className={pill}
+              type="button"
+              className={modelPill}
               disabled={!thread}
               aria-pressed={thread?.runtimeMode === mode}
               onClick={() => thread && void workspaceStore.updateThread(thread.id, { type: "runtimeMode", mode })}

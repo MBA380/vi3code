@@ -1151,6 +1151,21 @@ export class DemoBackend implements BackendAdapter {
     await this.addProject(`/home/dev/projects/${name.trim()}`, name.trim());
   }
 
+  async ensureScratchProject(): Promise<string> {
+    const existing = this.projects.find((p) => p.id === "proj-scratch" || p.title.toLowerCase() === "scratch");
+    if (existing) return existing.id;
+    const scratch: ProjectShell = {
+      id: "proj-scratch",
+      title: "Scratch",
+      workspaceRoot: "/home/dev/.t3/scratch",
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    this.projects = [scratch, ...this.projects];
+    this.emitShell({ kind: "project.updated", project: scratch });
+    return scratch.id;
+  }
+
   async updateThread(
     threadId: string,
     action:

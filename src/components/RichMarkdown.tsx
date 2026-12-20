@@ -38,10 +38,10 @@ export function Viewer({
         close();
       }}
       onClick={(e) => e.stopPropagation()}
-      className="m-auto w-[96vw] h-[94vh] rounded-xl border border-slate-700 bg-[#10141c] text-white backdrop:bg-black/80"
+      className="m-auto w-[96vw] h-[94vh] rounded-xl border border-[var(--border)] bg-[var(--bg-panel)] text-[var(--text-primary)] backdrop:bg-[var(--bg-app)]/80"
     >
       <div className="flex h-full flex-col">
-        <header className="flex items-center gap-2 p-3 border-b border-slate-700 text-sm">
+        <header className="flex items-center gap-2 p-3 border-b border-[var(--border)] text-sm">
           <span className="truncate">{title}</span>
           <button className="ml-auto" aria-label="Close viewer" onClick={close}>
             <X size={18} />
@@ -119,15 +119,15 @@ function Block({ code, language }: { code: string; language: string }) {
     </pre>
   ) : (
     <img
-      className="w-full object-contain bg-[#131820] p-3"
+      className="w-full object-contain bg-[var(--bg-panel)] p-3"
       src={svg}
       alt="Mermaid diagram"
     />
   );
   return (
     <section className="my-3 overflow-hidden rounded-lg border border-[var(--border)]">
-      <header className="flex flex-wrap items-center gap-3 px-3 py-2 text-[11px] font-mono bg-[var(--bg-panel)] text-[var(--text-secondary)]">
-        <span className="rounded bg-[var(--bg-elevated)] px-1.5 text-[var(--cyan)]">
+      <header className="flex flex-wrap items-center gap-3 px-3 py-2 text-[11px] font-mono bg-[var(--bg-sidebar)]/80 border-b border-[var(--border)] text-[var(--text-secondary)]">
+        <span className="rounded bg-[var(--bg-elevated)] px-1.5 text-[var(--code-text)]">
           {language || "text"}
         </span>
         {diagram &&
@@ -270,6 +270,13 @@ export function Media({
 
 const Context = createContext({ threadId: "", cwd: "" });
 const components: Components = {
+  table({ children }) {
+    return (
+      <div className="my-2 overflow-x-auto">
+        <table>{children}</table>
+      </div>
+    );
+  },
   pre({ node, children }) {
     const code = node?.children[0];
     if (code?.type !== "element" || code.children[0]?.type !== "text")

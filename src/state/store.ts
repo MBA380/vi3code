@@ -52,6 +52,7 @@ export interface WorkspaceState {
     readonly attachments?: ReadonlyArray<ChatAttachmentInput>;
     readonly nonce: number;
   }>>;
+  readonly focusComposerRequest: { readonly threadId: string; readonly nonce: number } | null;
   readonly connection: ConnectionState;
   readonly serverConfig: ServerConfigSnapshot | null;
   readonly projects: ReadonlyArray<ProjectShell>;
@@ -269,6 +270,7 @@ class WorkspaceStore {
     const route = parseHashRoute();
     this.state = {
       composerInjections: {},
+      focusComposerRequest: null,
       connection: { status: "disconnected" },
       serverConfig: null,
       projects: [],
@@ -852,9 +854,9 @@ class WorkspaceStore {
     this.setState({ sidebarFilter, sidebarCursor: 0 });
   }
 
-  cycleSidebarFilter(): void {
+  cycleSidebarFilter(direction: 1 | -1 = 1): void {
     const order: SidebarFilter[] = ["all", "active", "running", "attention", "archived"];
-    const next = order[(order.indexOf(this.state.sidebarFilter) + 1) % order.length]!;
+    const next = order[(((order.indexOf(this.state.sidebarFilter) + direction) % order.length) + order.length) % order.length]!;
     this.setState({ sidebarFilter: next, sidebarCursor: 0 });
     this.pushToast(`Filter: ${next}`, "info");
   }
@@ -947,9 +949,9 @@ class WorkspaceStore {
     }));
   }
 
-  nextInspectorTab(): void {
+  nextInspectorTab(direction: 1 | -1 = 1): void {
     const tabs: InspectorTab[] = ["diff", "files", "browser", "terminal"];
-    const next = tabs[(tabs.indexOf(this.state.inspectorTab) + 1) % tabs.length]!;
+    const next = tabs[(((tabs.indexOf(this.state.inspectorTab) + direction) % tabs.length) + tabs.length) % tabs.length]!;
     this.setState({ inspectorTab: next, inspectorCursor: 0 });
   }
 
@@ -1147,10 +1149,45 @@ class WorkspaceStore {
     try {
       const id = await backend.launchThread(options);
       this.openThread(id, { focus: true });
+      if (!options.initialPrompt?.trim()) {
+        this.setState({ focusComposerRequest: { threadId: id, nonce: ++this.injectionNonce } });
+      }
       this.pushToast(options.worktree ? "Launched worktree thread" : "Created thread", "success");
     } catch (err) {
       this.pushToast(`Launch failed: ${err instanceof Error ? err.message : String(err)}`, "error");
     }
+  }
+
+  async launchScratchThread(options?: { readonly worktree?: boolean }): Promise<void> {
+    const backend = this.backend;
+    if (!backend) return;
+    try {
+      let projectId: string | undefined;
+      if (backend.ensureScratchProject) {
+        projectId = await backend.ensureScratchProject();
+      } else {
+        const scratch = this.state.projects.find(
+          (p) => p.title.toLowerCase() === "scratch" || p.workspaceRoot.includes("/.t3/scratch"),
+        );
+        projectId = scratch?.id ?? this.state.projects[0]?.id;
+      }
+      if (!projectId) {
+        this.pushToast("No project available to launch a thread", "warning");
+        return;
+      }
+      await this.launchThread({
+        projectId,
+        title: "",
+        worktree: Boolean(options?.worktree),
+      });
+    } catch (err) {
+      this.pushToast(`Launch failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+    }
+  }
+
+  clearFocusComposerRequest(nonce: number): void {
+    if (this.state.focusComposerRequest?.nonce !== nonce) return;
+    this.setState({ focusComposerRequest: null });
   }
 
   async forkThread(

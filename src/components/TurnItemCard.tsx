@@ -23,7 +23,6 @@ import {
   ShieldAlert,
   Sparkles,
   Terminal,
-  User,
   Wrench,
 } from "lucide-react";
 import type {
@@ -459,7 +458,7 @@ export const TurnItemCard: React.FC<TurnItemCardProps> = ({
     }
   }, [confirm]);
   const selectionRing = selected
-    ? "ring-1 ring-[var(--border-focus)] bg-[var(--accent-soft)]/30"
+    ? "ring-1 ring-[var(--border-focus)]/75 bg-[var(--accent-soft)]/15"
     : "hover:bg-[var(--bg-hover)]/40";
 
   if (item.type === "user_message") {
@@ -467,20 +466,13 @@ export const TurnItemCard: React.FC<TurnItemCardProps> = ({
       <div
         onClick={onSelect}
         data-item-id={item.id}
-        className={`group rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] px-3.5 py-2.5 transition-colors cursor-pointer ${selectionRing}`}
+        className="flex justify-end py-1"
       >
-        <div className="flex items-center gap-2 mb-1.5 text-[11px] font-mono text-[var(--text-muted)]">
-          <User className="w-3.5 h-3.5 text-[var(--accent)]" />
-          <span className="text-[var(--accent)] font-semibold uppercase tracking-wider">
-            YOU
-          </span>
-          {selected && (
-            <span className="ml-auto text-[10px] text-[var(--accent)]">
-              yy yank
-            </span>
-          )}
-        </div>
-        <div className="text-sm text-[var(--text-primary)] whitespace-pre-wrap leading-relaxed">
+        <div
+          className={`max-w-[82%] rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border)]/70 px-4 py-2.5 text-[14px] leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap break-words cursor-pointer transition-colors ${
+            selected ? "ring-1 ring-[var(--border-focus)]" : ""
+          }`}
+        >
           {item.text}
           {!!item.attachments?.length && (
             <AttachmentGallery
@@ -498,25 +490,21 @@ export const TurnItemCard: React.FC<TurnItemCardProps> = ({
       <div
         onClick={onSelect}
         data-item-id={item.id}
-        className={`group rounded-lg border border-transparent px-3.5 py-2.5 transition-colors cursor-pointer ${selectionRing}`}
+        className={`px-1 py-1.5 cursor-pointer transition-colors ${
+          selected ? "border-l-2 border-[var(--border-focus)] pl-3 -ml-3" : ""
+        }`}
       >
-        <div className="flex items-center gap-2 mb-1.5 text-[11px] font-mono text-[var(--text-muted)]">
-          <Bot className="w-3.5 h-3.5 text-[var(--green)]" />
-          <span className="text-[var(--green)] font-semibold uppercase tracking-wider">
-            AGENT
-          </span>
-          {item.streaming && (
-            <span className="inline-flex items-center gap-1 text-[10px] text-[var(--amber)]">
-              <span className="w-1.5 h-1.5 rounded-full bg-[var(--amber)] animate-pulse" />
-              streaming
-            </span>
-          )}
-          {selected && (
-            <span className="ml-auto text-[10px] text-[var(--accent)]">
-              yy yank
-            </span>
-          )}
-        </div>
+        {(item.streaming || selected) && (
+          <div className="mb-1 flex items-center justify-end gap-2 text-[10px] font-mono text-[var(--text-muted)]">
+            {item.streaming && (
+              <span className="inline-flex items-center gap-1">
+                <span className="size-1.5 rounded-full bg-current motion-safe:animate-pulse" />
+                streaming
+              </span>
+            )}
+            {selected && <span>yy yank</span>}
+          </div>
+        )}
         <RichMarkdown threadId={threadId} cwd={cwd}>
           {item.text || "…"}
         </RichMarkdown>

@@ -39,6 +39,7 @@ const USED_METHODS = [
   "projects.searchContents",
   "projects.readFile",
   "projects.mutate",
+  "projects.ensureScratch",
   "projects.createNew",
   "shell.openInEditor",
   "preview.list",

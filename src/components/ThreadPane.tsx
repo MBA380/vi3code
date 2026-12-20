@@ -9,6 +9,8 @@ import {
   GitFork,
   Globe,
   Folder,
+  LoaderCircle,
+  Mic,
   PanelRight,
   Paperclip,
   Pin,
@@ -26,6 +28,12 @@ import type {
   ThreadShell,
 } from "../protocol/types";
 import { isThreadRunning, workspaceStore } from "../state/store";
+import {
+  PcmVoiceRecorder,
+  isBrowserSpeechAvailable,
+  startBrowserSpeech,
+  type BrowserSpeechHandle,
+} from "../protocol/voice";
 import type { VimMode } from "../vim/types";
 import { ThreadContextRail } from "./ThreadContextRail";
 import { TurnItemCard } from "./TurnItemCard";
@@ -149,17 +157,16 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
     return () => clearInterval(timer);
   }, [running]);
   const rows = buildTranscriptRows(items, expandedItems, tickNow);
+  const selectedRowId = rows[Math.min(selectedIndex, Math.max(0, rows.length - 1))]?.id ?? null;
 
-  // Keep selected transcript row scrolled smoothly into view during Vim j/k motions
+  // Keep selected transcript row scrolled smoothly into view only when the selection actually changes
   useEffect(() => {
-    if (!active || rows.length === 0) return;
-    const row = rows[Math.min(selectedIndex, rows.length - 1)];
-    if (!row || !scrollContainerRef.current) return;
+    if (!active || !selectedRowId || !scrollContainerRef.current) return;
     const el = scrollContainerRef.current.querySelector<HTMLElement>(
-      `[data-item-id="${CSS.escape(row.id)}"]`,
+      `[data-item-id="${CSS.escape(selectedRowId)}"]`,
     );
     el?.scrollIntoView({ block: "nearest", behavior: "smooth" });
-  }, [active, selectedIndex, rows]);
+  }, [active, selectedRowId]);
 
   const cwd = workspaceStore.getThreadCwd(thread?.id ?? null);
   const picker = useRef<HTMLInputElement>(null);
@@ -272,8 +279,126 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
   };
   const injection = useSyncExternalStore(workspaceStore.subscribe, () =>
     thread ? workspaceStore.getState().composerInjections[thread.id] : undefined);
+  const focusRequest = useSyncExternalStore(workspaceStore.subscribe, () =>
+    workspaceStore.getState().focusComposerRequest);
   const providers = useSyncExternalStore(workspaceStore.subscribe, () => workspaceStore.getState().serverConfig?.providers);
   const threadId = thread?.id;
+
+  // Auto-focus composer in INSERT mode after creating a new blank thread
+  useEffect(() => {
+    if (!threadId || !focusRequest || focusRequest.threadId !== threadId) return;
+    workspaceStore.clearFocusComposerRequest(focusRequest.nonce);
+    const timer = setTimeout(() => {
+      textareaRef.current?.focus();
+      workspaceStore.setVimMode("INSERT");
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [threadId, focusRequest, textareaRef]);
+
+  // Voice dictation state (T3 Code native /api/voice/transcribe + Web Speech fallback)
+  const [voiceState, setVoiceState] = useState<"idle" | "recording" | "transcribing">("idle");
+  const [voiceSecs, setVoiceSecs] = useState(0);
+  const pcmRecorderRef = useRef<PcmVoiceRecorder | null>(null);
+  const browserSpeechRef = useRef<BrowserSpeechHandle | null>(null);
+
+  useEffect(() => {
+    if (voiceState !== "recording") {
+      setVoiceSecs(0);
+      return;
+    }
+    const timer = setInterval(() => setVoiceSecs((s) => s + 1), 1000);
+    return () => clearInterval(timer);
+  }, [voiceState]);
+
+  useEffect(() => {
+    return () => {
+      void pcmRecorderRef.current?.cancel();
+      browserSpeechRef.current?.cancel();
+    };
+  }, []);
+
+  const appendDictatedText = (spoken: string) => {
+    const cleaned = spoken.trim();
+    if (!cleaned) {
+      workspaceStore.pushToast("No speech detected", "info");
+      return;
+    }
+    const current = readDraft();
+    const sep = current.draft && !/\s$/.test(current.draft) ? " " : "";
+    const nextDraft = current.draft + sep + cleaned;
+    saveDraft(draftKey, { ...current, draft: nextDraft });
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(nextDraft.length, nextDraft.length);
+      workspaceStore.setVimMode("INSERT");
+    });
+  };
+
+  const toggleVoiceDictation = async () => {
+    if (voiceState === "transcribing") return;
+    if (voiceState === "recording") {
+      setVoiceState("transcribing");
+      try {
+        if (browserSpeechRef.current) {
+          const handle = browserSpeechRef.current;
+          browserSpeechRef.current = null;
+          const text = await handle.stop();
+          appendDictatedText(text);
+        } else if (pcmRecorderRef.current) {
+          const rec = pcmRecorderRef.current;
+          pcmRecorderRef.current = null;
+          const pcm = await rec.stop();
+          const backend = workspaceStore.getBackend();
+          if (backend?.transcribeVoice && pcm.length > 0) {
+            const text = await backend.transcribeVoice(pcm);
+            appendDictatedText(text);
+          } else {
+            workspaceStore.pushToast("Server speech transcription is not configured", "warning");
+          }
+        }
+      } catch (err) {
+        workspaceStore.pushToast(
+          `Voice error: ${err instanceof Error ? err.message : String(err)}`,
+          "error",
+        );
+      } finally {
+        setVoiceState("idle");
+      }
+      return;
+    }
+
+    const backend = workspaceStore.getBackend();
+    if (backend?.transcribeVoice) {
+      try {
+        const rec = new PcmVoiceRecorder();
+        await rec.start();
+        pcmRecorderRef.current = rec;
+        setVoiceState("recording");
+        return;
+      } catch (err) {
+        if (!isBrowserSpeechAvailable()) {
+          workspaceStore.pushToast(
+            `Microphone unavailable: ${err instanceof Error ? err.message : String(err)}`,
+            "error",
+          );
+          return;
+        }
+      }
+    }
+
+    if (isBrowserSpeechAvailable()) {
+      const handle = startBrowserSpeech();
+      if (handle) {
+        browserSpeechRef.current = handle;
+        setVoiceState("recording");
+        return;
+      }
+    }
+
+    workspaceStore.pushToast("Voice dictation requires a microphone and T3 Code speech backend", "warning");
+  };
   useEffect(() => {
     if (!threadId || !injection || workspaceStore.getState().composerInjections[threadId]?.nonce !== injection.nonce) return;
     const current = drafts.get(draftKey) ?? emptyDraft;
@@ -863,10 +988,41 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
               )}
               <button
                 type="button"
+                title={
+                  voiceState === "recording"
+                    ? "Stop recording & transcribe"
+                    : voiceState === "transcribing"
+                      ? "Transcribing..."
+                      : "Voice dictation"
+                }
+                disabled={voiceState === "transcribing"}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => void toggleVoiceDictation()}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-full border transition-colors cursor-pointer ${
+                  voiceState === "recording"
+                    ? "bg-[var(--red-soft)] border-[var(--red)] text-[var(--red)]"
+                    : voiceState === "transcribing"
+                      ? "bg-[var(--accent-soft)] border-[var(--accent)]/60 text-[var(--accent)]"
+                      : "border-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                }`}
+              >
+                {voiceState === "transcribing" ? (
+                  <LoaderCircle className="w-3 h-3 animate-spin" />
+                ) : voiceState === "recording" ? (
+                  <>
+                    <span className="w-2 h-2 rounded-full bg-[var(--red)] animate-pulse" />
+                    <span>{voiceSecs}s</span>
+                  </>
+                ) : (
+                  <Mic className="w-3.5 h-3.5" />
+                )}
+              </button>
+              <button
+                type="button"
                 disabled={!canSend}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => handleSend()}
-                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded bg-[var(--accent)] text-[#0b0e14] font-semibold disabled:opacity-35 hover:opacity-90 cursor-pointer"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--accent)] text-[var(--bg-status)] font-semibold disabled:opacity-35 hover:opacity-90 cursor-pointer"
               >
                 <Send className="w-3 h-3" />
                 {running ? "Queue" : "Send"}

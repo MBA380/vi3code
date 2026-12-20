@@ -907,7 +907,9 @@ export interface BackendAdapter {
   searchThreads(query: string): Promise<ReadonlyArray<ThreadSearchHit>>;
   addProject(workspaceRoot: string, title?: string): Promise<void>;
   createNewProject(name: string): Promise<void>;
+  ensureScratchProject?(): Promise<string>;
   updateProjectScripts?(projectId: string, scripts: ReadonlyArray<ProjectScript>): Promise<void>;
+  transcribeVoice?(pcm16k: Float32Array): Promise<string>;
   updateThread(
     threadId: string,
     action:

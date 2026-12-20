@@ -1,0 +1,233 @@
+/**
+ * Native T3 Code voice dictation recorder & wire encoder.
+ *
+ * Matches upstream `@t3tools/shared/speech` (`encodeSpeechPcmRequest`) and
+ * `POST /api/voice/transcribe` / `POST /api/voice/cloud/:provider/transcribe`
+ * byte-for-byte, with automatic Web Speech API fallback when no server speech
+ * model is configured.
+ */
+
+export const SPEECH_SAMPLE_RATE = 16_000;
+
+export interface SpeechTranscriptionOptions {
+  readonly speechLanguage: string;
+  readonly speechTranslateToEnglish: boolean;
+  readonly speechCustomWords: ReadonlyArray<{ readonly term: string; readonly aliases: ReadonlyArray<string> }>;
+  readonly speechRemoveFillerWords: boolean;
+  readonly speechSilenceFiltering: boolean;
+}
+
+export const DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS: SpeechTranscriptionOptions = {
+  speechLanguage: "auto",
+  speechTranslateToEnglish: false,
+  speechCustomWords: [],
+  speechRemoveFillerWords: true,
+  speechSilenceFiltering: true,
+};
+
+/** Linearly resamples mono Float32 PCM from `sourceRate` to 16 kHz. */
+export function resampleTo16kHz(input: Float32Array, sourceRate: number): Float32Array {
+  if (input.length === 0 || sourceRate <= 0) return new Float32Array(0);
+  if (sourceRate === SPEECH_SAMPLE_RATE) return input;
+  const ratio = sourceRate / SPEECH_SAMPLE_RATE;
+  const outLength = Math.max(1, Math.round(input.length / ratio));
+  const out = new Float32Array(outLength);
+  for (let i = 0; i < outLength; i++) {
+    const pos = i * ratio;
+    const idx = Math.floor(pos);
+    const frac = pos - idx;
+    const s0 = input[idx] ?? 0;
+    const s1 = input[Math.min(idx + 1, input.length - 1)] ?? s0;
+    out[i] = s0 + (s1 - s0) * frac;
+  }
+  return out;
+}
+
+/**
+ * Encodes 16 kHz mono Float32 PCM + transcription options into T3 Code's
+ * binary upload frame:
+ *   [uint32 LE optionsByteLength][UTF-8 JSON options][Float32 LE PCM bytes]
+ */
+export function encodeSpeechPcmRequest(
+  pcm16k: Float32Array,
+  options: SpeechTranscriptionOptions = DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+): Uint8Array<ArrayBuffer> {
+  const metadata = new TextEncoder().encode(JSON.stringify(options));
+  const audioBytes = new Uint8Array(pcm16k.buffer, pcm16k.byteOffset, pcm16k.byteLength);
+  const body = new Uint8Array(4 + metadata.byteLength + audioBytes.byteLength);
+  new DataView(body.buffer).setUint32(0, metadata.byteLength, true);
+  body.set(metadata, 4);
+  body.set(audioBytes, 4 + metadata.byteLength);
+  return body;
+}
+
+export function concatFloat32Chunks(chunks: ReadonlyArray<Float32Array>): Float32Array {
+  let total = 0;
+  for (const c of chunks) total += c.length;
+  const out = new Float32Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    out.set(c, offset);
+    offset += c.length;
+  }
+  return out;
+}
+
+export interface BrowserSpeechHandle {
+  stop: () => Promise<string>;
+  cancel: () => void;
+}
+
+interface SpeechRecognitionLike {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  onresult: ((ev: { results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
+  onerror: ((ev: { error?: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+  abort: () => void;
+}
+
+export function isBrowserSpeechAvailable(): boolean {
+  if (typeof window === "undefined") return false;
+  const w = window as unknown as Record<string, unknown>;
+  return typeof w.SpeechRecognition === "function" || typeof w.webkitSpeechRecognition === "function";
+}
+
+export function startBrowserSpeech(onInterim?: (text: string) => void): BrowserSpeechHandle | null {
+  if (!isBrowserSpeechAvailable()) return null;
+  const w = window as unknown as Record<string, new () => SpeechRecognitionLike>;
+  const Ctor = w.SpeechRecognition ?? w.webkitSpeechRecognition;
+  if (!Ctor) return null;
+
+  const rec = new Ctor();
+  rec.continuous = true;
+  rec.interimResults = true;
+  rec.lang = typeof navigator !== "undefined" ? navigator.language || "en-US" : "en-US";
+
+  let finalText = "";
+  let interimText = "";
+  let resolveStop: ((text: string) => void) | null = null;
+  let ended = false;
+
+  rec.onresult = (ev) => {
+    let finals = "";
+    let interims = "";
+    for (let i = 0; i < ev.results.length; i++) {
+      const r = ev.results[i];
+      if (!r?.[0]) continue;
+      if (r.isFinal) finals += r[0].transcript;
+      else interims += r[0].transcript;
+    }
+    finalText = finals;
+    interimText = interims;
+    onInterim?.((finals + " " + interims).trim());
+  };
+  rec.onerror = () => {
+    ended = true;
+    resolveStop?.((finalText + " " + interimText).trim());
+  };
+  rec.onend = () => {
+    ended = true;
+    resolveStop?.((finalText + " " + interimText).trim());
+  };
+
+  rec.start();
+  return {
+    stop: () =>
+      new Promise<string>((resolve) => {
+        if (ended) {
+          resolve((finalText + " " + interimText).trim());
+          return;
+        }
+        resolveStop = resolve;
+        try {
+          rec.stop();
+        } catch {
+          resolve((finalText + " " + interimText).trim());
+        }
+      }),
+    cancel: () => {
+      ended = true;
+      resolveStop = null;
+      try {
+        rec.abort();
+      } catch {}
+    },
+  };
+}
+
+export class PcmVoiceRecorder {
+  private stream: MediaStream | null = null;
+  private ctx: AudioContext | null = null;
+  private source: MediaStreamAudioSourceNode | null = null;
+  private processor: ScriptProcessorNode | null = null;
+  private chunks: Float32Array[] = [];
+  private sampleRate = SPEECH_SAMPLE_RATE;
+
+  async start(): Promise<void> {
+    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+      throw new Error("Microphone capture is unavailable in this browser.");
+    }
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        channelCount: 1,
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      },
+    });
+    this.stream = stream;
+    const AudioCtx = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const ctx = new AudioCtx({ sampleRate: SPEECH_SAMPLE_RATE });
+    this.ctx = ctx;
+    this.sampleRate = ctx.sampleRate || SPEECH_SAMPLE_RATE;
+    this.chunks = [];
+
+    const source = ctx.createMediaStreamSource(stream);
+    const processor = ctx.createScriptProcessor(4096, 1, 1);
+    processor.onaudioprocess = (event) => {
+      const channel = event.inputBuffer.getChannelData(0);
+      this.chunks.push(new Float32Array(channel));
+    };
+    source.connect(processor);
+    processor.connect(ctx.destination);
+    this.source = source;
+    this.processor = processor;
+  }
+
+  async stop(): Promise<Float32Array> {
+    const raw = concatFloat32Chunks(this.chunks);
+    const rate = this.sampleRate;
+    await this.cleanup();
+    return resampleTo16kHz(raw, rate);
+  }
+
+  async cancel(): Promise<void> {
+    await this.cleanup();
+  }
+
+  private async cleanup(): Promise<void> {
+    this.chunks = [];
+    try {
+      this.processor?.disconnect();
+    } catch {}
+    try {
+      this.source?.disconnect();
+    } catch {}
+    for (const track of this.stream?.getTracks() ?? []) {
+      try {
+        track.stop();
+      } catch {}
+    }
+    try {
+      await this.ctx?.close();
+    } catch {}
+    this.processor = null;
+    this.source = null;
+    this.stream = null;
+    this.ctx = null;
+  }
+}

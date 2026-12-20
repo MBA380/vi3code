@@ -120,24 +120,38 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
 
     if (!backend) return;
 
+    const readTermTheme = () => {
+      const styles = getComputedStyle(document.documentElement);
+      const v = (name: string, fallback: string) => styles.getPropertyValue(name).trim() || fallback;
+      return {
+        background: v("--bg-status", "#0b0e14"),
+        foreground: v("--text-primary", "#d8dee9"),
+        cursor: v("--accent", "#7aa2f7"),
+        selectionBackground: v("--accent-soft", "rgba(122,162,247,0.3)"),
+        black: v("--bg-sidebar", "#15161e"),
+        red: v("--red", "#f7768e"),
+        green: v("--green", "#9ece6a"),
+        yellow: v("--amber", "#e0af68"),
+        blue: v("--accent", "#7aa2f7"),
+        magenta: v("--purple", "#bb9af7"),
+        cyan: v("--cyan", "#7dcfff"),
+        white: v("--text-secondary", "#a9b1d6"),
+      };
+    };
+
     const term = new XTerm({
       cursorBlink: true,
       fontSize: 12,
       fontFamily: '"JetBrains Mono", "Fira Code", ui-monospace, monospace',
-      theme: {
-        background: "#0b0e14",
-        foreground: "#d8dee9",
-        cursor: "#7aa2f7",
-        selectionBackground: "rgba(122,162,247,0.3)",
-        black: "#15161e",
-        red: "#f7768e",
-        green: "#9ece6a",
-        yellow: "#e0af68",
-        blue: "#7aa2f7",
-        magenta: "#bb9af7",
-        cyan: "#7dcfff",
-        white: "#a9b1d6",
-      },
+      theme: readTermTheme(),
+    });
+    let lastTheme = workspaceStore.getState().theme;
+    const unsubTheme = workspaceStore.subscribe(() => {
+      const nextTheme = workspaceStore.getState().theme;
+      if (nextTheme !== lastTheme) {
+        lastTheme = nextTheme;
+        term.options.theme = readTermTheme();
+      }
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
@@ -208,6 +222,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
     observer.observe(termHostRef.current);
 
     return () => {
+      unsubTheme();
       if (host.contains(document.activeElement)) leave();
       host.removeEventListener("focusin", enter);
       host.removeEventListener("focusout", leave);
@@ -303,7 +318,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
         />
       )}
       {tab === "terminal" && (
-        <div className="flex-1 min-h-0 flex flex-col bg-[#0b0e14]">
+        <div className="flex-1 min-h-0 flex flex-col bg-[var(--bg-status)]">
           <div className="px-3 py-1 border-b border-[var(--border)] bg-[var(--bg-status)] text-[10px] font-mono text-[var(--text-muted)] flex items-center justify-between">
             <span className="truncate">{cwd}</span>
             <span>Ctrl+\ Ctrl+n → NORMAL</span>

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { EX_COMMANDS, filterExCommands, parseExCommand } from "./commands";
 import {
-  CTRL_W_HINTS, G_PREFIX_HINTS, INITIAL_KEY_ENGINE_STATE, LEADER_HINTS, processNormalKey,
+  ALL_KEYBINDINGS_REFERENCE, CTRL_W_HINTS, G_PREFIX_HINTS, INITIAL_KEY_ENGINE_STATE, LEADER_HINTS, processNormalKey,
 } from "./keyEngine";
 import type { PaneId, VimAction } from "./types";
 
@@ -16,7 +16,7 @@ function press(sequence: string, pane: PaneId = "primary") {
       ctrlKey: token.startsWith("Ctrl+"),
       altKey: token.startsWith("Alt+"),
       metaKey: token.startsWith("Meta+"),
-      shiftKey: /^[A-Z?]$/.test(key),
+      shiftKey: token.startsWith("Shift+") || /^[A-Z?]$/.test(key),
     }, pane);
   }
   return result;
@@ -108,9 +108,24 @@ describe("normal mode", () => {
 });
 
 describe("pane bindings", () => {
+  for (const pane of ["sidebar", "inspector"] as const) {
+    it(`${pane} leaves Ctrl+Shift+Tab to the browser`, () => {
+      expect(processNormalKey(INITIAL_KEY_ENGINE_STATE, {
+        key: "Tab", ctrlKey: true, shiftKey: true, altKey: false, metaKey: false,
+      }, pane)).toStrictEqual({ action: null, consumed: false, state: INITIAL_KEY_ENGINE_STATE });
+    });
+
+    it(`${pane} documents both Tab directions`, () => {
+      const section = ALL_KEYBINDINGS_REFERENCE.find(({ category }) => category.toLowerCase() === pane);
+      expect(section?.bindings.map(({ key }) => key)).toEqual(expect.arrayContaining(["Tab", "Shift+Tab"]));
+    });
+  }
+
   bindings("sidebar", {
     n: { type: "thread.new" }, W: { type: "thread.new", worktree: true },
     v: { type: "sidebar.openSelected", split: true }, f: { type: "sidebar.cycleFilter" },
+    Tab: { type: "sidebar.cycleFilter", direction: 1 },
+    "Shift+Tab": { type: "sidebar.cycleFilter", direction: -1 },
     "d d": { type: "thread.archive" }, Enter: { type: "sidebar.openSelected" },
     l: { type: "fold.open" }, h: { type: "fold.close" },
     p: { type: "thread.pinToggle" }, s: { type: "thread.settleToggle" },
@@ -131,6 +146,7 @@ describe("pane bindings", () => {
   }
   bindings("inspector", {
     Tab: { type: "inspector.nextTab" }, q: { type: "inspector.toggle" },
+    "Shift+Tab": { type: "inspector.prevTab" },
     Enter: { type: "fold.toggle" }, n: { type: "search.next", direction: 1 },
     N: { type: "search.next", direction: -1 },
   });

@@ -13,6 +13,9 @@
   --border: #252c3d;
   --border-focus: #7aa2f7;
   --text-primary: #d8dee9;
+  --text-strong: #eef2ff;
+  --code-bg: #1e2433;
+  --code-text: #c8d3f5;
   --text-secondary: #9aa5ce;
   --text-muted: #565f89;
   --accent: #7aa2f7;
@@ -28,18 +31,21 @@
 }
 
 [data-theme="catppuccin"] {
-  --bg-app: #11111b;
+  --bg-app: #14141f;
   --bg-sidebar: #181825;
   --bg-panel: #1e1e2e;
-  --bg-elevated: #262638;
-  --bg-hover: #2d2d42;
-  --bg-active: #313244;
+  --bg-elevated: #28283b;
+  --bg-hover: #313244;
+  --bg-active: #36384d;
   --bg-status: #0d0d16;
   --border: #313244;
   --border-focus: #89b4fa;
   --text-primary: #cdd6f4;
-  --text-secondary: #a6adc8;
-  --text-muted: #6c7086;
+  --text-strong: #e6ecff;
+  --code-bg: #2a2b3d;
+  --code-text: #cdd6f4;
+  --text-secondary: #bac2de;
+  --text-muted: #7f849c;
   --accent: #89b4fa;
   --accent-soft: rgba(137, 180, 250, 0.14);
   --green: #a6e3a1;
@@ -63,6 +69,9 @@
   --border: #3c3836;
   --border-focus: #fabd2f;
   --text-primary: #ebdbb2;
+  --text-strong: #fbf1c7;
+  --code-bg: #32302f;
+  --code-text: #ebdbb2;
   --text-secondary: #d5c4a1;
   --text-muted: #928374;
   --accent: #83a598;
@@ -88,6 +97,9 @@
   --border: #23232c;
   --border-focus: #60a5fa;
   --text-primary: #f4f4f5;
+  --text-strong: #ffffff;
+  --code-bg: #1c1c22;
+  --code-text: #e4e4e7;
   --text-secondary: #a1a1aa;
   --text-muted: #636370;
   --accent: #60a5fa;
@@ -158,8 +170,8 @@ kbd {
 /* Markdown prose styling inside assistant messages */
 .vi-prose {
   color: var(--text-primary);
-  font-size: 0.875rem;
-  line-height: 1.6;
+  font-size: 0.915rem;
+  line-height: 1.65;
 }
 .vi-prose p {
   margin: 0.45rem 0;
@@ -175,14 +187,13 @@ kbd {
 .vi-prose h3 {
   font-weight: 600;
   margin: 0.8rem 0 0.4rem;
-  color: var(--text-primary);
+  color: var(--text-strong);
 }
 .vi-prose h2 {
   font-size: 0.95rem;
 }
 .vi-prose h3 {
   font-size: 0.88rem;
-  color: var(--cyan);
 }
 .vi-prose ul,
 .vi-prose ol {
@@ -199,17 +210,17 @@ kbd {
   margin: 0.2rem 0;
 }
 .vi-prose code {
-  background: var(--bg-elevated);
+  background: var(--code-bg);
   border: 1px solid var(--border);
-  border-radius: 4px;
-  padding: 0.08rem 0.32rem;
-  font-size: 0.8rem;
-  color: var(--cyan);
+  border-radius: 5px;
+  padding: 0.1rem 0.36rem;
+  font-size: 0.82em;
+  color: var(--code-text);
 }
 .vi-prose pre {
-  background: var(--bg-status);
+  background: var(--bg-panel);
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: 8px;
   padding: 0.65rem 0.8rem;
   overflow-x: auto;
   margin: 0.55rem 0;
@@ -221,7 +232,37 @@ kbd {
   color: var(--text-primary);
 }
 .vi-prose strong {
-  color: #ffffff;
+  color: var(--text-strong);
+  font-weight: 600;
+}
+.vi-prose em {
+  color: var(--text-secondary);
+}
+.vi-prose blockquote {
+  border-left: 2px solid var(--border);
+  padding-left: 0.85rem;
+  color: var(--text-secondary);
+  margin: 0.5rem 0;
+}
+.vi-prose hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 0.85rem 0;
+}
+.vi-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  color: var(--text-primary);
+}
+.vi-prose th,
+.vi-prose td {
+  border: 1px solid var(--border);
+  padding: 0.35rem 0.65rem;
+  text-align: left;
+}
+.vi-prose th {
+  background: var(--bg-panel);
+  color: var(--text-strong);
   font-weight: 600;
 }
 .vi-prose a {

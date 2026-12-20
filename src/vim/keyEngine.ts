@@ -91,6 +91,8 @@ const sidebar: Binding[] = [
   ["x", "Archive", { type: "thread.archive" }],
   ["r", "Rename", { type: "thread.rename" }],
   ["f", "Cycle filter", { type: "sidebar.cycleFilter" }],
+  ["Tab", "Next filter", { type: "sidebar.cycleFilter", direction: 1 }],
+  ["Shift+Tab", "Previous filter", { type: "sidebar.cycleFilter", direction: -1 }],
 ];
 const reading: Binding[] = [
   ["Enter", "Toggle fold", { type: "fold.toggle" }],
@@ -111,6 +113,7 @@ const transcript: Binding[] = [
 const inspector: Binding[] = [
   ...reading,
   ["Tab", "Next tab", { type: "inspector.nextTab" }],
+  ["Shift+Tab", "Previous tab", { type: "inspector.prevTab" }],
   ["q", "Close inspector", { type: "inspector.toggle" }],
 ];
 
@@ -166,7 +169,8 @@ export function processNormalKey(
     return finish(index && !event.ctrlKey && !pendingKeys && !countBuffer
       ? { type: "workspace.selectThreadIndex", index: Number(key) } : null);
   }
-  const stroke = event.ctrlKey ? "Ctrl+" + key : key;
+  const stroke = event.ctrlKey ? "Ctrl+" + key
+    : event.shiftKey && key === "Tab" ? "Shift+Tab" : key;
   if (event.ctrlKey) {
     const navigation = lookup(focus, key);
     if (navigation) return finish(navigation);

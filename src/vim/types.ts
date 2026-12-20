@@ -25,7 +25,7 @@ export type VimAction =
   | { type: "fold.closeAll" }
   | { type: "sidebar.openSelected"; split?: boolean }
   | { type: "sidebar.toggle" }
-  | { type: "sidebar.cycleFilter" }
+  | { readonly type: "sidebar.cycleFilter"; readonly direction?: 1 | -1 }
   | { type: "sidebar.toggleViewMode" }
   | { type: "thread.new"; worktree?: boolean }
   | { type: "thread.pinToggle" }
@@ -46,6 +46,7 @@ export type VimAction =
   | { type: "search.next"; direction: 1 | -1 }
   | { type: "inspector.toggle"; tab?: InspectorTab }
   | { type: "inspector.nextTab" }
+  | { readonly type: "inspector.prevTab" }
   | { type: "inspector.grep" }
   | {
       type: "modal.open";

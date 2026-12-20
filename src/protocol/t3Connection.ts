@@ -1,4 +1,5 @@
 import { EffectRpcSocket } from "./rpcClient";
+import { encodeSpeechPcmRequest } from "./voice";
 import {
   ORCHESTRATION_PROTOCOL_VERSION,
   type ApprovalDecision,
@@ -490,6 +491,8 @@ export class T3LiveBackend implements BackendAdapter {
     let stopped = false;
     // Replay moves that arrive while the archive RPC is in flight.
     let pendingMoves: Map<string, ThreadShell | null> | undefined;
+    let archiveRetryTimer: ReturnType<typeof setTimeout> | undefined;
+    let archiveRetries = 0;
     const loadArchive = async () => {
       const moves = new Map<string, ThreadShell | null>();
       pendingMoves = moves;
@@ -497,8 +500,22 @@ export class T3LiveBackend implements BackendAdapter {
         .catch(() => null);
       if (stopped || moves !== pendingMoves || this.socket !== socket) return;
       pendingMoves = undefined;
+      if (result === null) {
+        for (const [id, thread] of moves) {
+          if (thread) onEvent({ kind: "thread.updated", location: "archive", thread });
+          else onEvent({ kind: "thread.removed", location: "archive", threadId: id });
+        }
+        if (archiveRetries < 3) {
+          archiveRetries += 1;
+          archiveRetryTimer = setTimeout(() => {
+            if (!stopped && this.socket === socket) void loadArchive();
+          }, 1000 * archiveRetries);
+        }
+        return;
+      }
+      archiveRetries = 0;
       const threads = new Map<string, ThreadShell>();
-      for (const thread of result?.threads ?? []) threads.set(thread.id, normalizeThread(thread));
+      for (const thread of result.threads ?? []) threads.set(thread.id, normalizeThread(thread));
       for (const [id, thread] of moves) {
         if (thread) threads.set(id, thread);
         else threads.delete(id);
@@ -566,6 +583,7 @@ export class T3LiveBackend implements BackendAdapter {
     );
     return () => {
       stopped = true;
+      clearTimeout(archiveRetryTimer);
       unsubscribe();
     };
   }
@@ -964,6 +982,16 @@ export class T3LiveBackend implements BackendAdapter {
     });
   }
 
+  async ensureScratchProject(): Promise<string> {
+    const res = (await this.requireSocket().call("projects.ensureScratch", {})) as {
+      projectId?: string;
+    };
+    if (!res?.projectId) {
+      throw new Error("Server did not return a scratch projectId");
+    }
+    return res.projectId;
+  }
+
   async updateProjectScripts(projectId: string, scripts: ReadonlyArray<ProjectScript>): Promise<void> {
     await this.requireSocket().call("projects.mutate", {
       type: "project.update",
@@ -971,6 +999,50 @@ export class T3LiveBackend implements BackendAdapter {
       projectId,
       scripts,
     });
+  }
+
+  async transcribeVoice(pcm16k: Float32Array): Promise<string> {
+    const headers: Record<string, string> = {
+      "Content-Type": "application/octet-stream",
+    };
+    if (this.bearerToken) {
+      headers.Authorization = `Bearer ${this.bearerToken}`;
+    }
+    const body = encodeSpeechPcmRequest(pcm16k);
+
+    const postTranscribe = async (path: string) => {
+      const res = await fetch(`${this.httpBaseUrl}${path}`, {
+        method: "POST",
+        headers,
+        body,
+      });
+      if (!res.ok) {
+        const msg = await res.text().catch(() => "");
+        throw new Error(msg || `Voice transcription failed (${res.status})`);
+      }
+      const data = (await res.json()) as { text?: string };
+      return (data.text ?? "").trim();
+    };
+
+    try {
+      return await postTranscribe("/api/voice/transcribe");
+    } catch (localErr) {
+      // Fallback to any configured cloud speech provider on the T3 Code server
+      try {
+        const keysRes = await fetch(`${this.httpBaseUrl}/api/voice/cloud/keys`, {
+          headers: this.bearerToken ? { Authorization: `Bearer ${this.bearerToken}` } : {},
+        });
+        if (keysRes.ok) {
+          const keys = (await keysRes.json()) as Record<string, boolean>;
+          for (const provider of ["openai", "xai", "openrouter", "elevenlabs"] as const) {
+            if (keys[provider]) {
+              return await postTranscribe(`/api/voice/cloud/${provider}/transcribe`);
+            }
+          }
+        }
+      } catch {}
+      throw localErr;
+    }
   }
 
   async updateThread(
