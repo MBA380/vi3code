@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { collectFoldableIds } from "../components/transcriptRows";
 import { DemoBackend } from "../protocol/demoBackend";
 import { T3LiveBackend, detectDesktopBootstrap } from "../protocol/t3Connection";
 import type {
@@ -116,6 +117,7 @@ function saveRemoteConfig(httpBaseUrl: string, token: string): void {
 }
 
 function parseHashRoute(): { primary: string | null; secondary: string | null } {
+  if (typeof window === "undefined") return { primary: null, secondary: null };
   const hash = window.location.hash.replace(/^#\/?/, "");
   if (hash.startsWith("split/")) {
     const parts = hash.slice("split/".length).split("/");
@@ -132,6 +134,7 @@ function parseHashRoute(): { primary: string | null; secondary: string | null } 
 }
 
 function writeHashRoute(primary: string | null, secondary: string | null): void {
+  if (typeof window === "undefined") return;
   try {
     const next =
       primary && secondary
@@ -246,7 +249,9 @@ class WorkspaceStore {
 
   constructor() {
     const theme = loadSavedTheme();
-    document.documentElement.setAttribute("data-theme", theme);
+    if (typeof document !== "undefined") {
+      document.documentElement.setAttribute("data-theme", theme);
+    }
     const route = parseHashRoute();
     this.state = {
       composerInjections: {},
@@ -868,9 +873,10 @@ class WorkspaceStore {
 
   setAllItemsExpanded(threadId: string, expanded: boolean): void {
     const items = this.state.projections[threadId]?.items ?? [];
+    const ids = collectFoldableIds(items);
     this.setState((prev) => {
       const next = { ...prev.expandedItems };
-      for (const item of items) next[item.id] = expanded;
+      for (const id of ids) next[id] = expanded;
       return { ...prev, expandedItems: next };
     });
   }

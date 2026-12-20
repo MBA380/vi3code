@@ -38,6 +38,7 @@ interface TurnItemCardProps {
   readonly item: TurnItem;
   readonly selected: boolean;
   readonly expanded: boolean;
+  readonly compact?: boolean;
   readonly onSelect: () => void;
   readonly onToggleExpand: () => void;
   readonly threadId: string;
@@ -407,6 +408,7 @@ export const TurnItemCard: React.FC<TurnItemCardProps> = ({
   item,
   selected,
   expanded,
+  compact = false,
   onSelect,
   onToggleExpand,
   onApprove,
@@ -529,41 +531,46 @@ export const TurnItemCard: React.FC<TurnItemCardProps> = ({
   }
 
   if (item.type === "reasoning") {
+    const preview = item.text.replace(/\s+/g, " ").trim().slice(0, 100);
     return (
       <div
         onClick={onSelect}
         data-item-id={item.id}
-        className={`rounded-md border border-[var(--border)]/80 bg-[var(--bg-panel)]/70 px-3 py-2 text-xs transition-colors cursor-pointer ${selectionRing}`}
+        className={
+          compact
+            ? `group rounded-md px-2 py-1 text-xs transition-colors cursor-pointer ${selectionRing}`
+            : `rounded-md border border-[var(--border)]/80 bg-[var(--bg-panel)]/70 px-3 py-2 text-xs transition-colors cursor-pointer ${selectionRing}`
+        }
       >
         <button
           type="button"
           onClick={(e) => {
             e.stopPropagation();
+            onSelect();
             onToggleExpand();
           }}
-          className="w-full flex items-center gap-2 text-left text-[var(--text-secondary)]"
+          className="w-full flex items-center gap-2 text-left text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
         >
-          {expanded ? (
-            <ChevronDown className="w-3.5 h-3.5 shrink-0" />
-          ) : (
-            <ChevronRight className="w-3.5 h-3.5 shrink-0" />
-          )}
-          <Brain className="w-3.5 h-3.5 text-[var(--purple)] shrink-0" />
-          <span className="font-mono text-[11px] text-[var(--purple)]">
+          <Brain className="w-3.5 h-3.5 text-[var(--purple)]/80 shrink-0" />
+          <span className="font-mono text-[11px] text-[var(--text-secondary)] shrink-0">
             {item.title || "Reasoning"}
           </span>
-          {!expanded && (
-            <span className="truncate text-[var(--text-muted)] ml-1">
-              {item.text.slice(0, 90)}
+          {!expanded && preview && (
+            <span className="truncate text-[var(--text-muted)] text-[11px]">
+              {preview}
             </span>
           )}
-          <span className="ml-auto font-mono text-[10px] text-[var(--text-muted)]">
-            {expanded ? "zc fold" : "zo unfold"}
+          <span className="ml-auto flex items-center gap-1 text-[var(--text-muted)] shrink-0">
+            {expanded ? (
+              <ChevronDown className="w-3.5 h-3.5" />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5 opacity-60 group-hover:opacity-100" />
+            )}
           </span>
         </button>
         {expanded && (
-          <div className="mt-2 pl-5 text-[12px] text-[var(--text-secondary)] whitespace-pre-wrap font-mono leading-relaxed border-l border-[var(--border)]">
-            {item.text}
+          <div className="mt-1.5 rounded-md border border-[var(--border)] bg-[var(--bg-status)] px-3 py-2 text-[12px] text-[var(--text-secondary)] whitespace-pre-wrap font-mono leading-relaxed">
+            {item.text || (item.textOmitted ? "Loading reasoning…" : "(empty)")}
           </div>
         )}
       </div>
@@ -574,49 +581,62 @@ export const TurnItemCard: React.FC<TurnItemCardProps> = ({
     const failed =
       item.outputIndicatesFailure ||
       (typeof item.exitCode === "number" && item.exitCode !== 0);
+    const body =
+      (running ? live : undefined) ??
+      (item.output ||
+        (item.outputOmitted ? "Loading output…" : "(no output)"));
     return (
       <div
         onClick={onSelect}
         data-item-id={item.id}
-        className={`rounded-md border border-[var(--border)] bg-[var(--bg-panel)] px-3 py-2 text-xs transition-colors cursor-pointer ${selectionRing}`}
+        className={
+          compact
+            ? `group rounded-md px-2 py-1 text-xs transition-colors cursor-pointer ${selectionRing}`
+            : `rounded-md border border-[var(--border)] bg-[var(--bg-panel)] px-3 py-2 text-xs transition-colors cursor-pointer ${selectionRing}`
+        }
       >
         <button
           type="button"
           onClick={(e) => {
             e.stopPropagation();
+            onSelect();
             onToggleExpand();
           }}
-          className="w-full flex items-center gap-2 text-left"
+          className="w-full flex items-center gap-2 text-left text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
         >
-          {expanded ? (
-            <ChevronDown className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]" />
-          ) : (
-            <ChevronRight className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]" />
-          )}
           <Terminal
-            className={`w-3.5 h-3.5 shrink-0 ${failed ? "text-[var(--red)]" : "text-[var(--cyan)]"}`}
+            className={`w-3.5 h-3.5 shrink-0 ${failed ? "text-[var(--red)]" : "text-[var(--text-muted)]"}`}
           />
-          <span className="font-mono text-[12px] text-[var(--text-primary)] truncate">
+          <span className="font-mono text-[12px] text-[var(--text-secondary)] group-hover:text-[var(--text-primary)] truncate">
             {item.input}
           </span>
           <span className="ml-auto flex items-center gap-1.5 font-mono text-[10px] shrink-0">
             {item.status === "running" ? (
               <span className="text-[var(--amber)] animate-pulse">running</span>
-            ) : typeof item.exitCode === "number" ? (
-              <span
-                className={failed ? "text-[var(--red)]" : "text-[var(--green)]"}
-              >
-                exit {item.exitCode}
-              </span>
+            ) : failed && typeof item.exitCode === "number" ? (
+              <span className="text-[var(--red)]">exit {item.exitCode}</span>
+            ) : !compact && typeof item.exitCode === "number" ? (
+              <span className="text-[var(--green)]">exit {item.exitCode}</span>
             ) : null}
+            {expanded ? (
+              <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)] opacity-60 group-hover:opacity-100" />
+            )}
           </span>
         </button>
         {expanded && (
-          <pre className="mt-2 rounded bg-[var(--bg-status)] border border-[var(--border)] p-2.5 text-[11px] text-[var(--text-secondary)] font-mono overflow-x-auto max-h-64 whitespace-pre-wrap">
-            {(running ? live : undefined) ??
-              (item.output ||
-                (item.outputOmitted ? "Loading output…" : "(no output)"))}
-          </pre>
+          <div className="mt-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-status)] overflow-hidden font-mono text-[11px]">
+            <div className="px-3 py-1.5 border-b border-[var(--border)] bg-[var(--bg-elevated)]/50 text-[var(--text-primary)] flex items-center gap-2 overflow-x-auto">
+              <span className="text-[var(--text-muted)] select-none">$</span>
+              <span className="text-[var(--cyan)] whitespace-pre">{item.input}</span>
+            </div>
+            <pre className="p-3 text-[11px] text-[var(--text-secondary)] overflow-x-auto max-h-64 whitespace-pre-wrap leading-relaxed">
+              {typeof item.exitCode === "number"
+                ? `Command exited with code ${item.exitCode}.\n\n${body}`
+                : body}
+            </pre>
+          </div>
         )}
       </div>
     );
@@ -627,16 +647,28 @@ export const TurnItemCard: React.FC<TurnItemCardProps> = ({
       <div
         onClick={onSelect}
         data-item-id={item.id}
-        className={`rounded-md border border-[var(--border)] bg-[var(--bg-panel)] px-3 py-2 text-xs transition-colors cursor-pointer ${selectionRing}`}
+        className={
+          compact
+            ? `group rounded-md px-2 py-1 text-xs transition-colors cursor-pointer ${selectionRing}`
+            : `rounded-md border border-[var(--border)] bg-[var(--bg-panel)] px-3 py-2 text-xs transition-colors cursor-pointer ${selectionRing}`
+        }
       >
-        <div className="flex items-center gap-2">
-          <button title="Toggle diff" onClick={onToggleExpand}>
-            {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-          </button>
-          <FileCode2 size={14} />
+        <div
+          className="flex items-center gap-2"
+          onClick={(e) => {
+            e.stopPropagation();
+            onSelect();
+            onToggleExpand();
+          }}
+        >
+          <FileCode2 size={14} className="text-[var(--text-muted)] shrink-0" />
           <button
-            className="truncate font-mono hover:underline"
-            onClick={() => workspaceStore.openFileInInspector(item.fileName)}
+            type="button"
+            className="truncate font-mono text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline cursor-pointer"
+            onClick={(e) => {
+              e.stopPropagation();
+              workspaceStore.openFileInInspector(item.fileName);
+            }}
           >
             {item.fileName}
           </button>
@@ -651,6 +683,11 @@ export const TurnItemCard: React.FC<TurnItemCardProps> = ({
             )}
             {typeof item.deletions === "number" && (
               <span className="text-[var(--red)]">-{item.deletions}</span>
+            )}
+            {expanded ? (
+              <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)] opacity-60 group-hover:opacity-100" />
             )}
           </span>
         </div>
@@ -847,34 +884,41 @@ export const TurnItemCard: React.FC<TurnItemCardProps> = ({
       <div
         onClick={onSelect}
         data-item-id={item.id}
-        className={`rounded-md border border-[var(--border)] bg-[var(--bg-panel)] px-3 py-2 text-xs cursor-pointer ${selectionRing}`}
+        className={
+          compact
+            ? `group rounded-md px-2 py-1 text-xs transition-colors cursor-pointer ${selectionRing}`
+            : `rounded-md border border-[var(--border)] bg-[var(--bg-panel)] px-3 py-2 text-xs cursor-pointer ${selectionRing}`
+        }
       >
         <button
           type="button"
           onClick={(e) => {
             e.stopPropagation();
+            onSelect();
             onToggleExpand();
           }}
-          className="w-full flex items-center gap-2 text-left"
+          className="w-full flex items-center gap-2 text-left text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
         >
-          {expanded ? (
-            <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-          ) : (
-            <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-          )}
           {isWeb ? (
-            <Globe className="w-3.5 h-3.5 text-[var(--cyan)]" />
+            <Globe className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
           ) : (
-            <FileSearch className="w-3.5 h-3.5 text-[var(--cyan)]" />
+            <FileSearch className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
           )}
-          <span className="font-mono text-[var(--text-primary)] truncate">
+          <span className="font-mono text-[12px] truncate">
             {item.type === "web_search"
               ? `Web search: ${item.patterns?.join(", ") ?? ""}`
               : `Search: ${item.pattern ?? ""}`}
           </span>
+          <span className="ml-auto text-[var(--text-muted)] shrink-0">
+            {expanded ? (
+              <ChevronDown className="w-3.5 h-3.5" />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5 opacity-60 group-hover:opacity-100" />
+            )}
+          </span>
         </button>
         {expanded && (
-          <pre className="mt-2 rounded bg-[var(--bg-status)] p-2 text-[11px] font-mono text-[var(--text-secondary)] overflow-x-auto max-h-48">
+          <pre className="mt-1.5 rounded-md border border-[var(--border)] bg-[var(--bg-status)] p-2.5 text-[11px] font-mono text-[var(--text-secondary)] overflow-x-auto max-h-48">
             {JSON.stringify(item.results ?? [], null, 2)}
           </pre>
         )}
@@ -1062,34 +1106,39 @@ export const TurnItemCard: React.FC<TurnItemCardProps> = ({
     <div
       onClick={onSelect}
       data-item-id={item.id}
-      className={`rounded-md border border-[var(--border)] bg-[var(--bg-panel)] px-3 py-2 text-xs cursor-pointer ${selectionRing}`}
+      className={
+        compact
+          ? `group rounded-md px-2 py-1 text-xs transition-colors cursor-pointer ${selectionRing}`
+          : `rounded-md border border-[var(--border)] bg-[var(--bg-panel)] px-3 py-2 text-xs cursor-pointer ${selectionRing}`
+      }
     >
       <button
         type="button"
         onClick={(e) => {
           e.stopPropagation();
+          onSelect();
           onToggleExpand();
         }}
-        className="w-full flex items-center gap-2 text-left"
+        className="w-full flex items-center gap-2 text-left text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
       >
-        {expanded ? (
-          <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-        ) : (
-          <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-        )}
-        <Wrench className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-        <span className="font-mono text-[var(--text-secondary)] truncate">
+        <Wrench className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+        <span className="font-mono text-[12px] truncate">
           {item.title ||
             ("toolName" in item && typeof item.toolName === "string"
               ? item.toolName
               : item.type)}
         </span>
-        <span className="ml-auto font-mono text-[10px] text-[var(--text-muted)]">
-          {item.status}
+        <span className="ml-auto flex items-center gap-1.5 font-mono text-[10px] text-[var(--text-muted)] shrink-0">
+          {!compact && <span>{item.status}</span>}
+          {expanded ? (
+            <ChevronDown className="w-3.5 h-3.5" />
+          ) : (
+            <ChevronRight className="w-3.5 h-3.5 opacity-60 group-hover:opacity-100" />
+          )}
         </span>
       </button>
       {expanded && (
-        <pre className="mt-2 rounded bg-[var(--bg-status)] p-2 text-[11px] font-mono text-[var(--text-secondary)] overflow-x-auto max-h-56">
+        <pre className="mt-1.5 rounded-md border border-[var(--border)] bg-[var(--bg-status)] p-2.5 text-[11px] font-mono text-[var(--text-secondary)] overflow-x-auto max-h-56">
           {JSON.stringify(
             item.type === "dynamic_tool"
               ? { input: item.input, output: item.output }

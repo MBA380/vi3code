@@ -20,6 +20,7 @@ import { Sidebar, buildSidebarRows } from "./Sidebar";
 import { StatusLine } from "./StatusLine";
 import { ThreadPane } from "./ThreadPane";
 import { WhichKeyOverlay } from "./WhichKeyOverlay";
+import { buildTranscriptRows, summarizeWorkGroupForYank } from "./transcriptRows";
 
 function isEditableElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -305,6 +306,7 @@ export const App: React.FC = () => {
           : focusedThreadId && focusedThreadId === state.secondaryThreadId ? "secondary" : "primary";
       const activeTid = focusedThreadId;
       const activeItems = activeTid ? state.projections[activeTid]?.items ?? [] : [];
+      const activeRows = buildTranscriptRows(activeItems, state.expandedItems);
 
       switch (action.type) {
         case "focus.pane": {
@@ -359,8 +361,8 @@ export const App: React.FC = () => {
             const el = document.querySelector<HTMLElement>('[data-scroll-pane="inspector"]');
             el?.scrollBy({ top: action.delta * 48, behavior: "smooth" });
           } else {
-            const max = Math.max(0, activeItems.length - 1);
-            const curr = state.itemCursorByPane[paneKey];
+            const max = Math.max(0, activeRows.length - 1);
+            const curr = Math.min(max, state.itemCursorByPane[paneKey]);
             workspaceStore.setItemCursor(paneKey, Math.min(max, Math.max(0, curr + action.delta)));
           }
           break;
@@ -380,7 +382,7 @@ export const App: React.FC = () => {
             const el = document.querySelector<HTMLElement>('[data-scroll-pane="inspector"]');
             if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
           } else {
-            workspaceStore.setItemCursor(paneKey, Math.max(0, activeItems.length - 1));
+            workspaceStore.setItemCursor(paneKey, Math.max(0, activeRows.length - 1));
           }
           break;
         case "cursor.halfPage": {
@@ -391,24 +393,40 @@ export const App: React.FC = () => {
             scrollTarget.scrollBy({ top: action.direction * Math.round(scrollTarget.clientHeight * 0.5), behavior: "smooth" });
           }
           if (pane === "primary" || pane === "secondary") {
-            const max = Math.max(0, activeItems.length - 1);
-            const curr = state.itemCursorByPane[paneKey];
+            const max = Math.max(0, activeRows.length - 1);
+            const curr = Math.min(max, state.itemCursorByPane[paneKey]);
             workspaceStore.setItemCursor(paneKey, Math.min(max, Math.max(0, curr + action.direction * 3)));
           }
           break;
         }
         case "cursor.jumpSection": {
           if (pane === "primary" || pane === "secondary") {
-            const matches = activeItems
-              .map((item, idx) => ({ item, idx }))
-              .filter(({ item }) => {
-                if (action.kind === "message") return item.type === "user_message" || item.type === "assistant_message";
-                if (action.kind === "tool") return item.type === "command_execution" || item.type === "file_change" || item.type === "dynamic_tool";
-                if (action.kind === "error") return item.type === "error" || item.type === "approval_request" || item.type === "user_input_request";
+            const matches = activeRows
+              .map((row, idx) => ({ row, idx }))
+              .filter(({ row }) => {
+                if (action.kind === "message") {
+                  return row.kind === "item" && (row.item.type === "user_message" || row.item.type === "assistant_message");
+                }
+                if (action.kind === "tool") {
+                  return (
+                    row.kind === "workgroup" ||
+                    (row.kind === "item" &&
+                      (row.item.type === "command_execution" || row.item.type === "file_change" || row.item.type === "dynamic_tool"))
+                  );
+                }
+                if (action.kind === "error") {
+                  return (
+                    row.kind === "item" &&
+                    (row.item.type === "error" ||
+                      row.item.type === "approval_request" ||
+                      row.item.type === "user_input_request" ||
+                      row.item.type === "secret_request")
+                  );
+                }
                 return true;
               });
             if (matches.length === 0) break;
-            const curr = state.itemCursorByPane[paneKey];
+            const curr = Math.min(Math.max(0, activeRows.length - 1), state.itemCursorByPane[paneKey]);
             const found =
               action.direction > 0
                 ? matches.find((m) => m.idx > curr) ?? matches[0]
@@ -431,10 +449,22 @@ export const App: React.FC = () => {
               workspaceStore.openThread(row.thread.id, { focus: true });
             }
           } else if (pane === "primary" || pane === "secondary") {
-            const item = activeItems[state.itemCursorByPane[paneKey]];
-            if (item) {
+            const clampedIdx = Math.min(Math.max(0, activeRows.length - 1), state.itemCursorByPane[paneKey]);
+            const row = activeRows[clampedIdx];
+            if (!row) break;
+            if (row.kind === "workgroup") {
               workspaceStore.toggleItemExpanded(
-                item.id,
+                row.id,
+                action.type === "fold.open" ? true : action.type === "fold.close" ? false : undefined,
+              );
+            } else if (action.type === "fold.close" && row.nested && !state.expandedItems[row.item.id] && row.parentGroupId) {
+              // Neovim-style nested zc: closing an already-folded child folds its parent workgroup
+              const parentIdx = activeRows.findIndex((r) => r.id === row.parentGroupId);
+              workspaceStore.toggleItemExpanded(row.parentGroupId, false);
+              if (parentIdx >= 0) workspaceStore.setItemCursor(paneKey, parentIdx);
+            } else {
+              workspaceStore.toggleItemExpanded(
+                row.item.id,
                 action.type === "fold.open" ? true : action.type === "fold.close" ? false : undefined,
               );
             }
@@ -516,18 +546,21 @@ export const App: React.FC = () => {
           if (focusedThreadId) void workspaceStore.stopThread(focusedThreadId);
           break;
         case "thread.yank": {
-          const item = activeItems[state.itemCursorByPane[paneKey]];
-          if (!item) break;
+          const clampedIdx = Math.min(Math.max(0, activeRows.length - 1), state.itemCursorByPane[paneKey]);
+          const row = activeRows[clampedIdx];
+          if (!row) break;
           const text =
-            "text" in item && typeof item.text === "string"
-              ? item.text
-              : "markdown" in item && typeof item.markdown === "string"
-                ? item.markdown
-                : "output" in item && typeof item.output === "string"
-                  ? item.output
-                  : "diffStr" in item && typeof item.diffStr === "string"
-                    ? item.diffStr
-                    : JSON.stringify(item, null, 2);
+            row.kind === "workgroup"
+              ? summarizeWorkGroupForYank(row.group)
+              : "text" in row.item && typeof row.item.text === "string"
+                ? row.item.text
+                : "markdown" in row.item && typeof row.item.markdown === "string"
+                  ? row.item.markdown
+                  : "output" in row.item && typeof row.item.output === "string"
+                    ? row.item.output
+                    : "diffStr" in row.item && typeof row.item.diffStr === "string"
+                      ? row.item.diffStr
+                      : JSON.stringify(row.item, null, 2);
           void navigator.clipboard?.writeText(text).catch(() => {});
           workspaceStore.pushToast("Yanked item to clipboard", "success");
           break;
@@ -603,6 +636,7 @@ export const App: React.FC = () => {
       state.sidebarCursor,
       state.inspectorCursor,
       state.itemCursorByPane,
+      state.expandedItems,
       state.threads,
       state.sidebarOpen,
       visiblePaneOrder,

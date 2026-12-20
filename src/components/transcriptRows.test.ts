@@ -1,0 +1,151 @@
+import { describe, expect, it } from "vitest";
+import type { TurnItem } from "../protocol/types";
+import {
+  buildTranscriptRows,
+  collectFoldableIds,
+  formatWorkDuration,
+  isWorkLogItem,
+} from "./transcriptRows";
+
+describe("transcriptRows work-log grouping", () => {
+  const baseItems: TurnItem[] = [
+    {
+      id: "u1",
+      type: "user_message",
+      ordinal: 1,
+      status: "completed",
+      text: "Check the build",
+      updatedAt: "2026-12-20T19:00:00.000Z",
+    },
+    {
+      id: "r1",
+      type: "reasoning",
+      ordinal: 2,
+      status: "completed",
+      text: "Let me check git log and dist/index.html",
+      startedAt: "2026-12-20T19:00:01.000Z",
+      completedAt: "2026-12-20T19:00:08.000Z",
+      updatedAt: "2026-12-20T19:00:08.000Z",
+    },
+    {
+      id: "c1",
+      type: "command_execution",
+      ordinal: 3,
+      status: "completed",
+      input: "git log -1 --oneline && ls -la dist/index.html",
+      exitCode: 0,
+      output: "e4cd10a feat: full T3 Code core parity",
+      startedAt: "2026-12-20T19:00:08.000Z",
+      completedAt: "2026-12-20T19:00:23.000Z",
+      updatedAt: "2026-12-20T19:00:23.000Z",
+    },
+    {
+      id: "a1",
+      type: "assistant_message",
+      ordinal: 4,
+      status: "completed",
+      text: "Yes, freshly built.",
+      updatedAt: "2026-12-20T19:00:23.000Z",
+    },
+  ];
+
+  it("collapses reasoning and CLI commands into a single 'Worked for Xs' row by default", () => {
+    const rows = buildTranscriptRows(baseItems, {});
+    expect(rows).toHaveLength(3);
+    expect(rows[0]).toMatchObject({ kind: "item", id: "u1", nested: false });
+    expect(rows[1]).toMatchObject({
+      kind: "workgroup",
+      id: "workgroup:r1",
+      expanded: false,
+      group: {
+        verb: "Worked",
+        durationSec: 22,
+        label: "Worked for 22s",
+        isRunning: false,
+      },
+    });
+    expect(rows[2]).toMatchObject({ kind: "item", id: "a1", nested: false });
+  });
+
+  it("reveals nested command and reasoning rows when the workgroup is expanded", () => {
+    const rows = buildTranscriptRows(baseItems, { "workgroup:r1": true });
+    expect(rows).toHaveLength(5);
+    expect(rows[1]).toMatchObject({ kind: "workgroup", id: "workgroup:r1", expanded: true });
+    expect(rows[2]).toMatchObject({ kind: "item", id: "r1", nested: true, parentGroupId: "workgroup:r1" });
+    expect(rows[3]).toMatchObject({ kind: "item", id: "c1", nested: true, parentGroupId: "workgroup:r1" });
+    expect(rows[4]).toMatchObject({ kind: "item", id: "a1", nested: false });
+  });
+
+  it("uses 'Thought' for reasoning-only groups and 'Continued' after an assistant message", () => {
+    const items: TurnItem[] = [
+      baseItems[0]!,
+      baseItems[1]!,
+      baseItems[3]!,
+      {
+        id: "c2",
+        type: "command_execution",
+        ordinal: 5,
+        status: "completed",
+        input: "pnpm test",
+        startedAt: "2026-12-20T19:00:30.000Z",
+        completedAt: "2026-12-20T19:00:40.000Z",
+        updatedAt: "2026-12-20T19:00:40.000Z",
+      },
+    ];
+    const rows = buildTranscriptRows(items, {});
+    expect(rows[1]).toMatchObject({
+      kind: "workgroup",
+      group: { verb: "Thought", label: "Thought for 7s" },
+    });
+    expect(rows[3]).toMatchObject({
+      kind: "workgroup",
+      group: { verb: "Continued", label: "Continued for 10s" },
+    });
+  });
+
+  it("keeps html_render charts, pending approvals, and user_input_requests standalone", () => {
+    const chart: TurnItem = {
+      id: "chart1",
+      type: "dynamic_tool",
+      ordinal: 2,
+      status: "completed",
+      toolName: "html_render",
+      output: { htmlRender: { attachmentId: "att-1", title: "Latency", height: 240 } },
+    };
+    const waitingApproval: TurnItem = {
+      id: "app1",
+      type: "approval_request",
+      ordinal: 3,
+      status: "waiting",
+      requestId: "req-1",
+    };
+    const doneApproval: TurnItem = {
+      id: "app2",
+      type: "approval_request",
+      ordinal: 4,
+      status: "completed",
+      requestId: "req-2",
+    };
+    const plainTool: TurnItem = {
+      id: "tool1",
+      type: "dynamic_tool",
+      ordinal: 5,
+      status: "completed",
+      toolName: "read_file",
+      output: { ok: true },
+    };
+
+    expect(isWorkLogItem(chart)).toBe(false);
+    expect(isWorkLogItem(waitingApproval)).toBe(false);
+    expect(isWorkLogItem(doneApproval)).toBe(true);
+    expect(isWorkLogItem(plainTool)).toBe(true);
+  });
+
+  it("formats durations cleanly and collects workgroup + child IDs for zR/zM", () => {
+    expect(formatWorkDuration(22)).toBe("22s");
+    expect(formatWorkDuration(75)).toBe("1m 15s");
+    expect(formatWorkDuration(120)).toBe("2m");
+    expect(formatWorkDuration(3720)).toBe("1h 2m");
+    expect(collectFoldableIds(baseItems)).toEqual(["u1", "workgroup:r1", "r1", "c1", "a1"]);
+  });
+});
