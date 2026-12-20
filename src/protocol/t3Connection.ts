@@ -1,21 +1,39 @@
 import { EffectRpcSocket } from "./rpcClient";
 import {
   ORCHESTRATION_PROTOCOL_VERSION,
+  type ApprovalDecision,
+  type ThreadMessageRecord,
+  type ThreadPlanRecord,
+  type AssetResourceRequest,
   type BackendAdapter,
+  type BranchCommitInfo,
+  type BranchRefInfo,
+  type ChatAttachmentInput,
+  type CommandOutputFrame,
+  type ContentSearchMatch,
   type DesktopEnvironmentBootstrap,
   type DiffFileStat,
   type DiffPreviewData,
   type LaunchThreadOptions,
   type ModelSelection,
+  type PreviewSessionInfo,
+  type DesktopPreviewNavStatus,
+  type PreviewStreamEvent,
+  type TerminalMetadataEvent,
   type ProjectFileEntry,
   type ProjectShell,
+  type ProviderModelInfo,
+  type ProviderModelOption,
+  type RuntimeMode,
   type ServerConfigSnapshot,
   type ServerProviderInfo,
   type ShellEvent,
   type TerminalEvent,
+  type ThreadSearchHit,
   type ThreadShell,
   type ThreadStreamEvent,
   type TurnItem,
+  type VcsStatusInfo,
 } from "./types";
 
 const OAUTH_TOKEN_EXCHANGE_GRANT = "urn:ietf:params:oauth:grant-type:token-exchange";
@@ -98,8 +116,17 @@ async function issueWebSocketTicket(httpBaseUrl: string, bearerToken: string): P
   return data.ticket;
 }
 
+function isMessage(value: unknown): value is ThreadMessageRecord {
+  const record = value as Partial<ThreadMessageRecord> | null;
+  return typeof record?.id === "string" && typeof record.role === "string" && typeof record.text === "string";
+}
+
+function isPlan(value: unknown): value is ThreadPlanRecord {
+  const record = value as Partial<ThreadPlanRecord> | null;
+  return typeof record?.id === "string" && typeof record.markdown === "string";
+}
+
 function normalizeTurnItems(projection: Record<string, unknown>): TurnItem[] {
-  // Build message text lookup in case any user/assistant item uses textOmitted deduplication
   const messageTextById = new Map<string, string>();
   if (Array.isArray(projection.messages)) {
     for (const msg of projection.messages) {
@@ -154,6 +181,112 @@ function normalizeTurnItems(projection: Record<string, unknown>): TurnItem[] {
     .sort((a, b) => (a.ordinal ?? 0) - (b.ordinal ?? 0));
 }
 
+function normalizeModelOptions(raw: unknown): Record<string, string | boolean> | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const entries = Array.isArray(raw)
+    ? raw.map((entry) => [entry?.id, entry?.value])
+    : Object.entries(raw);
+  const options = new Map<string, string | boolean>();
+  for (const [id, value] of entries) {
+    if (typeof id !== "string" || !id.trim()) continue;
+    if (typeof value === "boolean") options.set(id.trim(), value);
+    if (typeof value === "string" && value.trim()) options.set(id.trim(), value.trim());
+  }
+  return options.size ? Object.fromEntries(options) : undefined;
+}
+
+function normalizeThread<T extends Partial<ThreadShell>>(thread: T): T {
+  const sel = thread.modelSelection;
+  return sel ? { ...thread, modelSelection: { ...sel, options: normalizeModelOptions(sel.options) } } : thread;
+}
+
+function encodeModelSelection(sel: ModelSelection) {
+  const options = normalizeModelOptions(sel.options);
+  return { ...sel, options: options && Object.entries(options).map(([id, value]) => ({ id, value })) };
+}
+
+function normalizePreviewSession(s: Record<string, unknown>, threadId = "", url = ""): PreviewSessionInfo {
+  const nav = (s.navStatus ?? {}) as Record<string, unknown>;
+  const kind = nav._tag ?? nav.kind;
+  return {
+    threadId: String(s.threadId ?? threadId),
+    tabId: String(s.tabId ?? "tab-1"),
+    url: String(nav.url ?? s.url ?? url),
+    title: String(nav.title ?? s.title ?? (url || "Browser")),
+    loading: kind === "Loading",
+    canGoBack: Boolean(s.canGoBack),
+    canGoForward: Boolean(s.canGoForward),
+    runtime: s.runtime === "desktop" || s.runtime === "server" ? s.runtime : undefined,
+    headless: typeof s.headless === "boolean" ? s.headless : undefined,
+    profileId: typeof s.profileId === "string" ? s.profileId : undefined,
+    reveal: typeof s.reveal === "boolean" ? s.reveal : undefined,
+    navStatusKind: kind === "Idle" || kind === "Loading" || kind === "Success" || kind === "LoadFailed" ? kind : undefined,
+    errorDescription: typeof nav.description === "string" ? nav.description : undefined,
+  };
+}
+
+function parseModelOptions(raw: unknown): ProviderModelOption[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const parsed: ProviderModelOption[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const id = typeof rec.id === "string" ? rec.id : "";
+    if (!id) continue;
+    const label = typeof rec.label === "string" ? rec.label : undefined;
+    const role = typeof rec.role === "string" ? rec.role : undefined;
+    if (rec.type === "boolean") {
+      const currentValue = typeof rec.currentValue === "boolean" ? rec.currentValue : undefined;
+      parsed.push({ id, label, role, type: "boolean", values: [true, false], currentValue, default: currentValue ?? false });
+      continue;
+    }
+    if (rec.type === "select" && Array.isArray(rec.options)) {
+      const options = rec.options.filter((o) => typeof o?.id === "string" && typeof o.label === "string");
+      const currentValue = typeof rec.currentValue === "string" ? rec.currentValue : undefined;
+      parsed.push({ id, label, role, type: "select", options, values: options.map((o) => o.id),
+        currentValue, default: options.find((o) => o.isDefault)?.id ?? currentValue ?? options[0]?.id });
+      continue;
+    }
+    const values = Array.isArray(rec.values)
+      ? rec.values.filter((v): v is string | boolean => typeof v === "string" || typeof v === "boolean")
+      : [];
+    if (!id || values.length === 0) continue;
+    parsed.push({
+      id,
+      label: typeof rec.label === "string" ? rec.label : undefined,
+      values,
+      default: typeof rec.default === "string" || typeof rec.default === "boolean" ? rec.default : undefined,
+    });
+  }
+  return parsed.length > 0 ? parsed : undefined;
+}
+
+function parseProviderModels(rawModels: unknown, profiles?: Record<string, unknown>): ProviderModelInfo[] {
+  if (!Array.isArray(rawModels)) return [];
+  const models: ProviderModelInfo[] = [];
+  for (const m of rawModels) {
+    if (!m || typeof m !== "object") continue;
+    const rec = m as Record<string, unknown>;
+    const id = String(rec.id ?? rec.slug ?? "");
+    if (!id) continue;
+    const caps = (rec.capabilities ?? {}) as Record<string, unknown>;
+    const profile = typeof caps.optionProfileId === "string" ? profiles?.[caps.optionProfileId] : undefined;
+    const options = parseModelOptions(caps.optionDescriptors ?? profile ?? caps.options ?? rec.options);
+    models.push({
+      id,
+      label:
+        typeof rec.label === "string"
+          ? rec.label
+          : typeof rec.name === "string"
+            ? rec.name
+            : undefined,
+      favorite: Boolean(rec.favorite),
+      ...(options ? { options } : {}),
+    });
+  }
+  return models;
+}
+
 function parseServerConfig(raw: unknown): ServerConfigSnapshot {
   const data = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   const env = (data.environment && typeof data.environment === "object"
@@ -162,51 +295,40 @@ function parseServerConfig(raw: unknown): ServerConfigSnapshot {
   const rawProviders = data.providers;
   const providers: ServerProviderInfo[] = [];
 
+  const pushProvider = (rec: Record<string, unknown>, fallbackKey: string) => {
+    const runtimeModes = Array.isArray(rec.supportedRuntimeModes)
+      ? (rec.supportedRuntimeModes.filter((m): m is RuntimeMode => typeof m === "string"))
+      : undefined;
+    providers.push({
+      instanceId: String(rec.instanceId ?? rec.id ?? rec.provider ?? fallbackKey),
+      driverKind:
+        typeof rec.driver === "string"
+          ? rec.driver
+          : typeof rec.driverKind === "string"
+            ? rec.driverKind
+            : typeof rec.provider === "string"
+              ? rec.provider
+              : fallbackKey,
+      displayName:
+        typeof rec.displayName === "string"
+          ? rec.displayName
+          : typeof rec.label === "string"
+            ? rec.label
+            : fallbackKey,
+      enabled: rec.enabled !== false,
+      status: typeof rec.status === "string" ? rec.status : undefined,
+      ...(runtimeModes ? { supportedRuntimeModes: runtimeModes } : {}),
+      models: parseProviderModels(rec.models, data.modelCapabilityProfiles as Record<string, unknown> | undefined),
+    });
+  };
+
   if (Array.isArray(rawProviders)) {
     for (const p of rawProviders) {
-      if (!p || typeof p !== "object") continue;
-      const rec = p as Record<string, unknown>;
-      const models = Array.isArray(rec.models)
-        ? rec.models
-            .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === "object"))
-            .map((m) => ({
-              id: String(m.id ?? m.slug ?? ""),
-              label: typeof m.label === "string" ? m.label : typeof m.name === "string" ? m.name : undefined,
-              favorite: Boolean(m.favorite),
-            }))
-            .filter((m) => m.id.length > 0)
-        : [];
-      providers.push({
-        instanceId: String(rec.instanceId ?? rec.id ?? rec.provider ?? "default"),
-        driverKind: typeof rec.driverKind === "string" ? rec.driverKind : typeof rec.provider === "string" ? rec.provider : undefined,
-        displayName: typeof rec.displayName === "string" ? rec.displayName : typeof rec.label === "string" ? rec.label : undefined,
-        enabled: rec.enabled !== false,
-        status: typeof rec.status === "string" ? rec.status : undefined,
-        models,
-      });
+      if (p && typeof p === "object") pushProvider(p as Record<string, unknown>, "default");
     }
   } else if (rawProviders && typeof rawProviders === "object") {
     for (const [key, value] of Object.entries(rawProviders as Record<string, unknown>)) {
-      if (!value || typeof value !== "object") continue;
-      const rec = value as Record<string, unknown>;
-      const models = Array.isArray(rec.models)
-        ? rec.models
-            .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === "object"))
-            .map((m) => ({
-              id: String(m.id ?? m.slug ?? ""),
-              label: typeof m.label === "string" ? m.label : typeof m.name === "string" ? m.name : undefined,
-              favorite: Boolean(m.favorite),
-            }))
-            .filter((m) => m.id.length > 0)
-        : [];
-      providers.push({
-        instanceId: String(rec.instanceId ?? key),
-        driverKind: typeof rec.driverKind === "string" ? rec.driverKind : key,
-        displayName: typeof rec.displayName === "string" ? rec.displayName : key,
-        enabled: rec.enabled !== false,
-        status: typeof rec.status === "string" ? rec.status : undefined,
-        models,
-      });
+      if (value && typeof value === "object") pushProvider(value as Record<string, unknown>, key);
     }
   }
 
@@ -215,6 +337,9 @@ function parseServerConfig(raw: unknown): ServerConfigSnapshot {
     label: typeof env.label === "string" ? env.label : undefined,
     cwd: typeof data.cwd === "string" ? data.cwd : undefined,
     hostname: typeof data.hostname === "string" ? data.hostname : undefined,
+    availableEditors: Array.isArray(data.availableEditors)
+      ? data.availableEditors.filter((e): e is string => typeof e === "string")
+      : undefined,
     providers,
   };
 }
@@ -225,7 +350,7 @@ export function detectDesktopBootstrap(): DesktopEnvironmentBootstrap | null {
     if (!bridge?.getLocalEnvironmentBootstraps) return null;
     const list = bridge.getLocalEnvironmentBootstraps();
     if (!Array.isArray(list) || list.length === 0) return null;
-    return list.find((item) => item.id === "local" || item.id === "primary") ?? list[0] ?? null;
+    return list.find((item) => item.id === "primary" || item.id === "local") ?? list[0] ?? null;
   } catch {
     return null;
   }
@@ -247,15 +372,17 @@ export class T3LiveBackend implements BackendAdapter {
   readonly httpBaseUrl: string;
   private socket: EffectRpcSocket | null = null;
   private cachedConfig: ServerConfigSnapshot | null = null;
+  private bearerToken: string | undefined;
 
   constructor(private readonly config: LiveBackendConfig) {
     this.mode = config.mode;
     this.label = config.label;
     this.httpBaseUrl = normalizeHttpBaseUrl(config.httpBaseUrl);
+    this.bearerToken = config.bearerToken;
   }
 
   async connect(): Promise<void> {
-    let bearerToken = this.config.bearerToken;
+    let bearerToken = this.bearerToken;
 
     if (!bearerToken && this.mode === "desktop" && window.desktopBridge?.getLocalEnvironmentBearerToken) {
       try {
@@ -279,27 +406,32 @@ export class T3LiveBackend implements BackendAdapter {
         const ticket = await issueWebSocketTicket(this.httpBaseUrl, bearerToken);
         wsUrl.searchParams.set("wsTicket", ticket);
       } catch (err) {
-        // If bearerToken was actually a one-time pairing/bootstrap token, exchange it once and retry.
         if (!this.config.bootstrapToken) {
-          const exchanged = await exchangeBootstrapToken(this.httpBaseUrl, bearerToken);
-          const ticket = await issueWebSocketTicket(this.httpBaseUrl, exchanged);
+          bearerToken = await exchangeBootstrapToken(this.httpBaseUrl, bearerToken);
+          const ticket = await issueWebSocketTicket(this.httpBaseUrl, bearerToken);
           wsUrl.searchParams.set("wsTicket", ticket);
         } else {
           throw err;
         }
       }
     }
+    this.bearerToken = bearerToken;
 
     const socket = new EffectRpcSocket(wsUrl.toString(), {
-      onDisconnect: this.config.onDisconnect,
+      onDisconnect: (reason) => {
+        if (this.socket !== socket) return;
+        this.socket = null;
+        this.config.onDisconnect?.(reason);
+      },
     });
     await socket.connect();
     this.socket = socket;
   }
 
   disconnect(): void {
-    this.socket?.close();
+    const socket = this.socket;
     this.socket = null;
+    socket?.close();
   }
 
   private requireSocket(): EffectRpcSocket {
@@ -314,28 +446,52 @@ export class T3LiveBackend implements BackendAdapter {
     return this.cachedConfig;
   }
 
+  private subscribeWithRetry(
+    tag: string, payload: Record<string, unknown>, onItem: (item: Record<string, unknown>) => void,
+  ): () => void {
+    const socket = this.requireSocket();
+    const delays = [400, 1200, 3000];
+    let attempts = 0;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let unsubscribe: (() => void) | undefined;
+    const start = () => {
+      if (stopped || this.socket !== socket) return;
+      unsubscribe = socket.subscribe(tag, payload, onItem, () => {
+        const delay = delays[attempts++];
+        if (!stopped && this.socket === socket && delay !== undefined) timer = setTimeout(start, delay);
+      });
+    };
+    start();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      unsubscribe?.();
+    };
+  }
+
   subscribeShell(onEvent: (event: ShellEvent) => void): () => void {
     const socket = this.requireSocket();
-    let archivedLoaded = false;
-
-    const loadArchivedOnce = () => {
-      if (archivedLoaded) return;
-      archivedLoaded = true;
-      socket
-        .call<Record<string, unknown>>("orchestration.getArchivedShellSnapshot", {})
-        .then((res) => {
-          if (res && Array.isArray(res.threads)) {
-            onEvent({
-              kind: "archive.snapshot",
-              threads: res.threads as ThreadShell[],
-            });
-          }
-        })
-        .catch(() => {});
+    let stopped = false;
+    // Replay moves that arrive while the archive RPC is in flight.
+    let pendingMoves: Map<string, ThreadShell | null> | undefined;
+    const loadArchive = async () => {
+      const moves = new Map<string, ThreadShell | null>();
+      pendingMoves = moves;
+      const result = await socket.call<{ threads?: ThreadShell[] }>("orchestration.getArchivedShellSnapshot", {})
+        .catch(() => null);
+      if (stopped || moves !== pendingMoves || this.socket !== socket) return;
+      pendingMoves = undefined;
+      const threads = new Map<string, ThreadShell>();
+      for (const thread of result?.threads ?? []) threads.set(thread.id, normalizeThread(thread));
+      for (const [id, thread] of moves) {
+        if (thread) threads.set(id, thread);
+        else threads.delete(id);
+      }
+      onEvent({ kind: "archive.snapshot", threads: [...threads.values()] });
     };
 
-    // Opt out of compactShell/compactIds so the server delivers plain, uncompacted JSON.
-    return socket.subscribe<Record<string, unknown>>(
+    const unsubscribe = this.subscribeWithRetry(
       "orchestration.subscribeShell",
       {},
       (item) => {
@@ -348,9 +504,6 @@ export class T3LiveBackend implements BackendAdapter {
             : [];
           const snapProjects = Array.isArray(snap.projects) ? (snap.projects as ProjectShell[]) : [];
 
-          // T3 Code emits follow-up enrichment frames with `kind: "snapshot"` and
-          // `resolvedRepositoryIdentityRoots` containing ONLY enriched project metadata and
-          // empty `threads: []`. Never wipe active threads on enrichment frames!
           if (enrichedRoots.length > 0) {
             for (const project of snapProjects) {
               onEvent({ kind: "project.updated", project });
@@ -363,31 +516,31 @@ export class T3LiveBackend implements BackendAdapter {
             snapshot: {
               sequence: Number(snap.snapshotSequence ?? 0),
               projects: snapProjects,
-              threads: Array.isArray(snap.threads) ? (snap.threads as ThreadShell[]) : [],
+              threads: Array.isArray(snap.threads) ? (snap.threads as ThreadShell[]).map(normalizeThread) : [],
               archivedThreads: Array.isArray(snap.archivedThreads)
-                ? (snap.archivedThreads as ThreadShell[])
+                ? (snap.archivedThreads as ThreadShell[]).map(normalizeThread)
                 : [],
             },
           });
-          loadArchivedOnce();
+          void loadArchive();
         } else if (kind === "project.updated" && item.project) {
           onEvent({ kind: "project.updated", project: item.project as ProjectShell });
         } else if (kind === "project.removed" && typeof item.projectId === "string") {
           onEvent({ kind: "project.removed", projectId: item.projectId });
         } else if (kind === "thread.updated" && item.thread) {
-          onEvent({
-            kind: "thread.updated",
-            location: item.location === "archive" ? "archive" : "active",
-            thread: item.thread as ThreadShell,
-          });
+          const thread = normalizeThread(item.thread as ThreadShell);
+          const location = item.location === "archive" ? "archive" : "active";
+          pendingMoves?.set(thread.id, location === "archive" ? thread : null);
+          onEvent({ kind: "thread.updated", location, thread });
         } else if (kind === "thread.patched" && typeof item.threadId === "string") {
           onEvent({
             kind: "thread.patched",
             location: item.location === "archive" ? "archive" : "active",
             threadId: item.threadId,
-            patch: (item.patch ?? {}) as Partial<ThreadShell>,
+            patch: normalizeThread((item.patch ?? {}) as Partial<ThreadShell>),
           });
         } else if (kind === "thread.removed" && typeof item.threadId === "string") {
+          if (item.location === "archive") pendingMoves?.set(item.threadId, null);
           onEvent({
             kind: "thread.removed",
             location: item.location === "archive" ? "archive" : "active",
@@ -396,11 +549,14 @@ export class T3LiveBackend implements BackendAdapter {
         }
       },
     );
+    return () => {
+      stopped = true;
+      unsubscribe();
+    };
   }
 
   subscribeThread(threadId: string, onEvent: (event: ThreadStreamEvent) => void): () => void {
-    const socket = this.requireSocket();
-    return socket.subscribe<Record<string, unknown>>(
+    return this.subscribeWithRetry(
       "orchestration.subscribeThread",
       {
         threadId,
@@ -411,13 +567,15 @@ export class T3LiveBackend implements BackendAdapter {
         const kind = item.kind;
         if (kind === "snapshot" && item.projection && typeof item.projection === "object") {
           const proj = item.projection as Record<string, unknown>;
-          const thread = (proj.thread ?? {}) as ThreadShell;
+          const thread = normalizeThread((proj.thread ?? {}) as ThreadShell);
           const items = normalizeTurnItems(proj);
           onEvent({
             kind: "snapshot",
             projection: {
               thread,
               items,
+              messages: Array.isArray(proj.messages) ? proj.messages.filter(isMessage) : [],
+              plans: Array.isArray(proj.plans) ? proj.plans.filter(isPlan) : [],
               updatedAt: typeof proj.updatedAt === "string" ? proj.updatedAt : undefined,
             },
           });
@@ -434,36 +592,120 @@ export class T3LiveBackend implements BackendAdapter {
                   : "turn-item",
             id: item.id,
             chunk: item.chunk,
+            mirrorItemId: typeof item.mirrorItemId === "string" ? item.mirrorItemId : undefined,
+            updatedAt: typeof item.updatedAt === "string" ? item.updatedAt : undefined,
+            mirrorUpdatedAt: typeof item.mirrorUpdatedAt === "string" ? item.mirrorUpdatedAt : undefined,
             offset: typeof item.offset === "number" ? item.offset : undefined,
             done: item.done === true,
           });
           return;
         }
-        if (kind === "event" && item.event && typeof item.event === "object") {
+        if ((kind === "event" || kind === "domain-event") && item.event && typeof item.event === "object") {
           const ev = item.event as Record<string, unknown>;
           const evType = typeof ev.type === "string" ? ev.type : "";
           const payload = (ev.payload && typeof ev.payload === "object"
             ? ev.payload
-            : ev) as Record<string, unknown>;
-          if (payload.item && typeof payload.item === "object") {
-            onEvent({ kind: "item.upserted", item: payload.item as TurnItem });
+            : {}) as Record<string, unknown>;
+
+          if (evType === "message.updated" && isMessage(payload)) {
+            onEvent({ kind: "message.updated", message: payload });
             return;
           }
-          if (payload.turnItem && typeof payload.turnItem === "object") {
-            onEvent({ kind: "item.upserted", item: payload.turnItem as TurnItem });
+          if (evType === "plan.updated" && isPlan(payload)) {
+            onEvent({ kind: "plan.updated", plan: payload });
             return;
           }
-          if (evType.startsWith("thread.") && payload.thread && typeof payload.thread === "object") {
-            onEvent({ kind: "thread.updated", patch: payload.thread as Partial<ThreadShell> });
-          } else if (evType.includes("run.") && typeof payload.status === "string") {
-            onEvent({
-              kind: "thread.updated",
-              patch: { status: payload.status as ThreadShell["status"] },
-            });
+
+          // OrchestrationV2DomainEvent: `turn-item.updated` carries OrchestrationV2TurnItem directly as payload!
+          if (evType === "turn-item.updated" && typeof payload.id === "string") {
+            onEvent({ kind: "item.upserted", item: payload as unknown as TurnItem });
+            return;
+          }
+          if (evType === "run.created" || evType === "run.updated") {
+            const status = typeof payload.status === "string" ? (payload.status as ThreadShell["status"]) : undefined;
+            const runId = typeof payload.id === "string" ? payload.id : undefined;
+            if (status) {
+              const isActive =
+                status === "running" ||
+                status === "starting" ||
+                status === "preparing" ||
+                status === "queued" ||
+                status === "waiting";
+              onEvent({
+                kind: "thread.updated",
+                patch: {
+                  status,
+                  activeRunId: isActive ? (runId ?? null) : null,
+                  ...(runId ? { latestRunId: runId } : {}),
+                },
+              });
+            }
+          }
+          if (evType.startsWith("run.") || evType.startsWith("attempt.") ||
+              evType === "checkpoint.rollback-requested" || evType === "thread.rolled-back" ||
+              evType === "checkpoint.rolled-back") {
+            onEvent({ kind: "resync" });
+            return;
+          }
+          if (evType === "runtime-request.updated") {
+            const reqStatus = payload.status;
+            const id = typeof payload.id === "string" ? payload.id : undefined;
+            const reqKind = typeof payload.kind === "string" ? payload.kind : "approval";
+            if (reqStatus === "pending" && id) {
+              onEvent({
+                kind: "thread.updated",
+                patch: { pendingRuntimeRequest: { id, kind: reqKind } },
+              });
+            } else if (reqStatus && reqStatus !== "pending") {
+              onEvent({ kind: "thread.updated", patch: { pendingRuntimeRequest: null } });
+            }
+            return;
+          }
+          if (evType.startsWith("thread.") && typeof payload.id === "string") {
+            onEvent({ kind: "thread.updated", patch: normalizeThread(payload as unknown as Partial<ThreadShell>) });
           }
         }
       },
     );
+  }
+
+  async getTurnItem(threadId: string, itemId: string): Promise<TurnItem | null> {
+    const res = (await this.requireSocket().call("orchestration.getTurnItem", {
+      threadId,
+      itemId,
+    })) as { item?: TurnItem | null };
+    return res?.item ?? null;
+  }
+
+  subscribeCommandOutput(
+    threadId: string,
+    itemId: string,
+    onFrame: (frame: CommandOutputFrame) => void,
+  ): () => void {
+    return this.requireSocket().subscribe<CommandOutputFrame>(
+      "orchestration.subscribeCommandOutput",
+      { threadId, itemId },
+      (frame) => {
+        if (frame && typeof frame === "object" && typeof frame.text === "string") {
+          onFrame(frame);
+        }
+      },
+      (error) => {
+        if (error) onFrame({ kind: "append", text: error.message, truncated: false, running: false });
+      },
+    );
+  }
+
+  async createAssetUrl(resource: AssetResourceRequest): Promise<string | null> {
+    try {
+      const res = (await this.requireSocket().call("assets.createUrl", {
+        resource,
+      })) as { relativeUrl?: string };
+      if (!res?.relativeUrl) return null;
+      return `${this.httpBaseUrl}${res.relativeUrl}`;
+    } catch {
+      return null;
+    }
   }
 
   async sendMessage(
@@ -473,8 +715,11 @@ export class T3LiveBackend implements BackendAdapter {
       readonly modelSelection?: ModelSelection;
       readonly activeRunId?: string | null;
       readonly steer?: boolean;
+      readonly attachments?: ReadonlyArray<ChatAttachmentInput>;
     },
   ): Promise<void> {
+    const messageId = randomId("msg");
+    const socket = this.requireSocket();
     const dispatchMode =
       options?.activeRunId && options.steer
         ? { type: "steer_active", targetRunId: options.activeRunId }
@@ -482,14 +727,27 @@ export class T3LiveBackend implements BackendAdapter {
           ? { type: "queue_after_active" }
           : { type: "start_immediately" };
 
-    await this.requireSocket().call("orchestration.dispatchCommand", {
+    const uploads = (options?.attachments ?? []).filter((a) => a.dataUrl)
+      .map(({ id, name, mimeType, sizeBytes, dataUrl }) => ({ id, type: "image", name, mimeType, sizeBytes, dataUrl }));
+    let attachments: unknown[] = [];
+    if (uploads.length) {
+      const result = await socket.call<{ attachments?: unknown[] }>("assets.persistChatAttachments", {
+        threadId, messageId, attachments: uploads,
+      });
+      if (!Array.isArray(result.attachments) || result.attachments.length !== uploads.length ||
+          result.attachments.some((a) => !a || typeof a !== "object" || "dataUrl" in a)) {
+        throw new Error("Failed to persist message attachments");
+      }
+      attachments = result.attachments;
+    }
+    await socket.call("orchestration.dispatchCommand", {
       type: "message.dispatch",
       commandId: randomId("cmd"),
       threadId,
-      messageId: randomId("msg"),
+      messageId,
       text,
-      attachments: [],
-      ...(options?.modelSelection ? { modelSelection: options.modelSelection } : {}),
+      attachments,
+      ...(options?.modelSelection ? { modelSelection: encodeModelSelection(options.modelSelection) } : {}),
       dispatchMode,
     });
   }
@@ -511,10 +769,14 @@ export class T3LiveBackend implements BackendAdapter {
     }
   }
 
+  async answerSecretRequest(threadId: string, turnItemId: string, answer: Parameters<BackendAdapter["answerSecretRequest"]>[2]) {
+    await this.requireSocket().call("secrets.answerRequest", { threadId, turnItemId, answer });
+  }
+
   async respondToRequest(
     threadId: string,
     requestId: string,
-    decision: "accept" | "acceptForSession" | "decline" | "cancel",
+    decision: ApprovalDecision,
     feedback?: string,
     answers?: Record<string, string | ReadonlyArray<string>>,
   ): Promise<void> {
@@ -548,8 +810,8 @@ export class T3LiveBackend implements BackendAdapter {
       projectId: options.projectId,
       title: options.title.trim() || "New thread",
       generateTitle: !options.title.trim(),
-      modelSelection: fallbackModel,
-      runtimeMode: "full-access",
+      modelSelection: encodeModelSelection(fallbackModel),
+      runtimeMode: options.runtimeMode ?? "full-access",
       interactionMode: options.interactionMode ?? "default",
       workspaceStrategy,
       ...(options.initialPrompt?.trim()
@@ -569,14 +831,113 @@ export class T3LiveBackend implements BackendAdapter {
     return result.threadId;
   }
 
+  async forkThread(threadId: string, title?: string): Promise<string | null> {
+    const targetThreadId = randomId("thread");
+    const proj = (await this.requireSocket().call("orchestration.getThreadProjection", {
+      threadId,
+      fields: ["runs"],
+    })) as { runs?: Array<{ id: string }> };
+    const latestRun = proj?.runs?.[proj.runs.length - 1];
+    if (!latestRun) {
+      throw new Error("Cannot fork an empty thread without runs");
+    }
+    await this.requireSocket().call("orchestration.dispatchCommand", {
+      type: "thread.fork",
+      commandId: randomId("cmd"),
+      sourceThreadId: threadId,
+      targetThreadId,
+      sourcePoint: { type: "run", runId: latestRun.id },
+      ...(title ? { title } : {}),
+    });
+    return targetThreadId;
+  }
+
+  async deleteThread(threadId: string): Promise<void> {
+    await this.requireSocket().call("orchestration.dispatchCommand", {
+      type: "thread.delete",
+      commandId: randomId("cmd"),
+      threadId,
+    });
+  }
+
+  async rollbackCheckpoint(
+    threadId: string,
+    scopeId: string,
+    checkpointId: string,
+    restoreFiles = true,
+  ): Promise<void> {
+    await this.requireSocket().call("orchestration.dispatchCommand", {
+      type: "checkpoint.rollback",
+      commandId: randomId("cmd"),
+      threadId,
+      scopeId,
+      checkpointId,
+      restoreFiles,
+    });
+  }
+
+  async searchThreads(query: string): Promise<ReadonlyArray<ThreadSearchHit>> {
+    const trimmed = query.trim().slice(0, 200);
+    if (trimmed.length < 2) return [];
+    const res = (await this.requireSocket().call("orchestration.searchThreads", {
+      query: trimmed,
+      limit: 40,
+    })) as {
+      matches?: Array<Record<string, unknown>>;
+      results?: Array<Record<string, unknown>>;
+      threads?: Array<ThreadShell>;
+    };
+    const byId = new Map((res.threads ?? []).map((t) => [t.id, t]));
+    const matches = res.matches ?? res.results;
+    if (Array.isArray(matches)) {
+      return matches.map((r) => {
+        const tid = String(r.threadId ?? r.id ?? "");
+        const shell = byId.get(tid);
+        return {
+          threadId: tid,
+          projectId: shell?.projectId ?? (typeof r.projectId === "string" ? r.projectId : undefined),
+          title: String(r.title ?? shell?.title ?? ""),
+          snippet: typeof r.snippet === "string" ? r.snippet : typeof r.preview === "string" ? r.preview : undefined,
+          branch: typeof r.branch === "string" ? r.branch : shell?.branch ?? null,
+        };
+      });
+    }
+    return (res.threads ?? []).map((t) => ({
+      threadId: t.id,
+      projectId: t.projectId,
+      title: t.title,
+      branch: t.branch,
+    }));
+  }
+
+  async addProject(workspaceRoot: string, title?: string): Promise<void> {
+    const cleaned = workspaceRoot.trim();
+    const derivedTitle = title?.trim() || cleaned.split(/[\\/]/).filter(Boolean).pop() || cleaned;
+    await this.requireSocket().call("projects.mutate", {
+      type: "project.create",
+      commandId: randomId("cmd"),
+      projectId: randomId("proj"),
+      title: derivedTitle,
+      workspaceRoot: cleaned,
+    });
+  }
+
+  async createNewProject(name: string): Promise<void> {
+    await this.requireSocket().call("projects.createNew", {
+      name: name.trim(),
+    });
+  }
+
   async updateThread(
     threadId: string,
     action:
       | { readonly type: "pin"; readonly pinned: boolean }
       | { readonly type: "settle"; readonly settled: boolean }
       | { readonly type: "archive"; readonly archived: boolean }
+      | { readonly type: "markUnread" }
       | { readonly type: "rename"; readonly title: string }
       | { readonly type: "model"; readonly modelSelection: ModelSelection }
+      | { readonly type: "runtimeMode"; readonly mode: RuntimeMode }
       | { readonly type: "interactionMode"; readonly mode: "default" | "plan" }
       | { readonly type: "visit" },
   ): Promise<void> {
@@ -605,6 +966,13 @@ export class T3LiveBackend implements BackendAdapter {
           threadId,
         });
         break;
+      case "markUnread":
+        await socket.call("orchestration.dispatchCommand", {
+          type: "thread.mark-unread",
+          commandId,
+          threadId,
+        });
+        break;
       case "rename":
         await socket.call("orchestration.dispatchCommand", {
           type: "thread.metadata.update",
@@ -618,7 +986,15 @@ export class T3LiveBackend implements BackendAdapter {
           type: "thread.model-selection.set",
           commandId,
           threadId,
-          modelSelection: action.modelSelection,
+          modelSelection: encodeModelSelection(action.modelSelection),
+        });
+        break;
+      case "runtimeMode":
+        await socket.call("orchestration.dispatchCommand", {
+          type: "thread.runtime-mode.set",
+          commandId,
+          threadId,
+          runtimeMode: action.mode,
         });
         break;
       case "interactionMode":
@@ -641,10 +1017,19 @@ export class T3LiveBackend implements BackendAdapter {
     }
   }
 
-  async getDiffPreview(cwd: string, _threadId?: string): Promise<DiffPreviewData> {
+  async getDiffPreview(
+    cwd: string,
+    options?: {
+      readonly sourceKind?: "working-tree" | "branch-range";
+      readonly commitSha?: string;
+      readonly threadId?: string;
+    },
+  ): Promise<DiffPreviewData> {
     const result = (await this.requireSocket().call("review.getDiffPreview", {
       cwd,
-      sourceKind: "working-tree",
+      ...(options?.commitSha
+        ? { commitSha: options.commitSha }
+        : { sourceKind: options?.sourceKind ?? "working-tree" }),
     })) as Record<string, unknown>;
 
     const sources = Array.isArray(result.sources)
@@ -662,6 +1047,109 @@ export class T3LiveBackend implements BackendAdapter {
       files,
       truncated: Boolean(primary.truncated),
     };
+  }
+
+  async getBranchCommits(cwd: string): Promise<ReadonlyArray<BranchCommitInfo>> {
+    try {
+      const res = (await this.requireSocket().call("review.getBranchCommits", { cwd })) as {
+        commits?: BranchCommitInfo[];
+      };
+      return Array.isArray(res?.commits) ? res.commits : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async getVcsStatus(cwd: string): Promise<VcsStatusInfo> {
+    try {
+      const res = (await this.requireSocket().call("vcs.refreshStatus", {
+        cwd,
+        localOnly: true,
+      })) as Record<string, unknown>;
+      const local = (res.local ?? res) as Record<string, unknown>;
+      const branch = local.refName ?? res.refName ?? local.branch ?? res.branch;
+      const wt = (local.workingTree ?? res.workingTree) as Record<string, unknown> | undefined;
+      const changedFilesCount = typeof wt?.fileCount === "number" ? wt.fileCount : Array.isArray(wt?.files) ? wt.files.length : 0;
+      return {
+        isRepo: (local.isRepo ?? res.isRepo) !== false,
+        branch: typeof branch === "string" ? branch : null,
+        ahead: typeof res.aheadCount === "number" ? res.aheadCount : 0,
+        behind: typeof res.behindCount === "number" ? res.behindCount : 0,
+        hasWorkingTreeChanges: Boolean(local.hasWorkingTreeChanges ?? res.hasWorkingTreeChanges ?? changedFilesCount > 0),
+        changedFilesCount,
+      };
+    } catch {
+      return {
+        isRepo: false,
+        branch: null,
+        ahead: 0,
+        behind: 0,
+        hasWorkingTreeChanges: false,
+        changedFilesCount: 0,
+      };
+    }
+  }
+
+  async listBranches(cwd: string, query?: string): Promise<ReadonlyArray<BranchRefInfo>> {
+    const res = (await this.requireSocket().call("vcs.listRefs", {
+      cwd,
+      ...(query?.trim() ? { query: query.trim() } : {}),
+      limit: 60,
+    })) as { branches?: Array<Record<string, unknown>>; refs?: Array<Record<string, unknown>> };
+    const list = res.branches ?? res.refs ?? [];
+    return list.map((b) => ({
+      name: String(b.name ?? ""),
+      current: Boolean(b.current),
+      isRemote: Boolean(b.isRemote),
+    }));
+  }
+
+  async switchBranch(cwd: string, refName: string): Promise<void> {
+    await this.requireSocket().call("vcs.switchRef", { cwd, refName });
+  }
+
+  async createBranch(cwd: string, refName: string): Promise<void> {
+    await this.requireSocket().call("vcs.createRef", { cwd, refName, switchRef: true });
+  }
+
+  async gitPull(cwd: string): Promise<void> {
+    await this.requireSocket().call("vcs.pull", { cwd });
+  }
+
+  async gitRunAction(
+    cwd: string,
+    action: "commit" | "commit_push" | "commit_push_pr",
+    commitMessage?: string,
+    threadId?: string,
+  ): Promise<string | void> {
+    const socket = this.requireSocket();
+    const payload = {
+      actionId: randomId("git"),
+      cwd,
+      action,
+      ...(commitMessage?.trim() ? { commitMessage: commitMessage.trim() } : {}),
+      ...(threadId ? { threadId } : {}),
+    };
+    let unsubscribe: (() => void) | undefined;
+    return new Promise<string | void>((resolve, reject) => {
+      unsubscribe = socket.subscribe<Record<string, unknown>>(
+        "git.runStackedAction",
+        payload,
+        (event) => {
+          if (event.kind === "action_finished") {
+            const result = event.result as {
+              toast?: { title?: string };
+              pr?: { url?: string };
+              commit?: { subject?: string };
+            } | undefined;
+            resolve(result?.toast?.title || result?.pr?.url || result?.commit?.subject || action);
+          } else if (event.kind === "action_failed") {
+            reject(new Error(String(event.message || "Git action failed")));
+          }
+        },
+        (error) => error ? reject(error) : resolve(),
+      );
+    }).finally(() => unsubscribe?.());
   }
 
   async listFiles(cwd: string, query?: string): Promise<ReadonlyArray<ProjectFileEntry>> {
@@ -683,7 +1171,6 @@ export class T3LiveBackend implements BackendAdapter {
     }
     const res = (await socket.call("projects.listEntries", {
       cwd,
-      limit: 120,
     })) as { entries?: Array<Record<string, unknown>> };
     return (res.entries ?? []).map((e) => {
       const path = String(e.path ?? e.relativePath ?? "");
@@ -691,6 +1178,27 @@ export class T3LiveBackend implements BackendAdapter {
         path,
         name: path.split("/").pop() ?? path,
         kind: e.kind === "directory" ? "directory" : "file",
+      };
+    });
+  }
+
+  async searchContents(cwd: string, query: string): Promise<ReadonlyArray<ContentSearchMatch>> {
+    if (!query.trim()) return [];
+    const res = (await this.requireSocket().call("projects.searchContents", {
+      cwd,
+      query,
+      limit: 80,
+      caseSensitive: false,
+      wholeWord: false,
+      useRegex: false,
+    })) as { matches?: Array<Record<string, unknown>> };
+    return (res.matches ?? []).map((m) => {
+      const start = Array.isArray(m.matchRanges) ? m.matchRanges[0]?.start : undefined;
+      return {
+        path: String(m.path ?? m.relativePath ?? ""),
+        line: Number(m.lineNumber ?? m.line ?? 1),
+        column: typeof start === "number" ? start + 1 : typeof m.column === "number" ? m.column : undefined,
+        text: String(m.lineContent ?? m.text ?? m.lineText ?? m.preview ?? m.line ?? ""),
       };
     });
   }
@@ -703,18 +1211,77 @@ export class T3LiveBackend implements BackendAdapter {
     return res.contents ?? res.content ?? res.text ?? "";
   }
 
+  async openInEditor(targetPath: string, editor?: string): Promise<void> {
+    const config = await this.getServerConfig().catch(() => null);
+    const chosen = editor ?? config?.availableEditors?.[0] ?? "vscode";
+    await this.requireSocket().call("shell.openInEditor", {
+      cwd: targetPath,
+      editor: chosen,
+    });
+  }
+
+  async listPreviewSessions(threadId: string): Promise<ReadonlyArray<PreviewSessionInfo>> {
+    try {
+      const res = (await this.requireSocket().call("preview.list", { threadId })) as {
+        sessions?: Array<Record<string, unknown>>;
+      };
+      return (res.sessions ?? []).map((s) => normalizePreviewSession(s, threadId));
+    } catch {
+      return [];
+    }
+  }
+
+  async openPreviewSession(threadId: string, url?: string): Promise<PreviewSessionInfo | null> {
+    try {
+      const s = (await this.requireSocket().call("preview.open", {
+        threadId,
+        ...(url ? { url } : {}),
+      })) as Record<string, unknown>;
+      return normalizePreviewSession(s, threadId, url);
+    } catch {
+      return null;
+    }
+  }
+
+  async closePreviewSession(threadId: string, tabId: string): Promise<void> {
+    try {
+      await this.requireSocket().call("preview.close", { threadId, tabId });
+    } catch {}
+  }
+
+  async reportPreviewStatus(threadId: string, tabId: string, status: DesktopPreviewNavStatus, canGoBack: boolean, canGoForward: boolean) {
+    const { kind: _tag, ...details } = status;
+    await this.requireSocket().call("preview.reportStatus", {
+      threadId, tabId, navStatus: { _tag, ...details }, canGoBack, canGoForward,
+    });
+  }
+
+  subscribePreviewEvents(onEvent: (event: PreviewStreamEvent) => void) {
+    return this.requireSocket().subscribe<PreviewStreamEvent>("subscribePreviewEvents", {}, (event) => {
+      if ("snapshot" in event) {
+        onEvent({ ...event, snapshot: normalizePreviewSession({ ...event.snapshot }) });
+      } else onEvent(event);
+    }, (error) => { if (error) console.warn("Preview stream ended", error.message); });
+  }
+
+  subscribeTerminalMetadata(onEvent: (event: TerminalMetadataEvent) => void) {
+    return this.requireSocket().subscribe<TerminalMetadataEvent>("subscribeTerminalMetadata", {}, onEvent,
+      (error) => { if (error) console.warn("Terminal metadata stream ended", error.message); });
+  }
+
   attachTerminal(
     threadId: string,
     cwd: string,
     cols: number,
     rows: number,
     onEvent: (event: TerminalEvent) => void,
+    terminalId = "term-1",
   ): () => void {
     return this.requireSocket().subscribe<Record<string, unknown>>(
       "terminal.attach",
       {
         threadId,
-        terminalId: "term-1",
+        terminalId,
         cwd,
         cols,
         rows,
@@ -723,14 +1290,12 @@ export class T3LiveBackend implements BackendAdapter {
       (frame) => {
         if (!frame || typeof frame !== "object") return;
         const type = frame.type;
-        if (type === "snapshot") {
-          const history =
-            typeof frame.history === "string"
-              ? frame.history
-              : typeof frame.data === "string"
-                ? frame.data
-                : "";
-          onEvent({ type: "snapshot", data: history });
+        if (type === "snapshot" || type === "restarted") {
+          const nested = (frame.snapshot as Record<string, unknown> | undefined)?.history;
+          const data = [nested, frame.history, frame.data].find((value) => typeof value === "string");
+          onEvent({ type, data: data ?? "" });
+        } else if (type === "closed") {
+          onEvent({ type });
         } else if (type === "output" && typeof frame.data === "string") {
           onEvent({ type: "output", data: frame.data });
         } else if (type === "exited") {
@@ -747,23 +1312,40 @@ export class T3LiveBackend implements BackendAdapter {
           });
         }
       },
+      (error) => onEvent(error ? { type: "error", message: error.message } : { type: "closed" }),
     );
   }
 
-  async writeTerminal(threadId: string, data: string): Promise<void> {
-    await this.requireSocket().call("terminal.write", {
-      threadId,
-      terminalId: "term-1",
-      data,
-    });
+  async writeTerminal(threadId: string, data: string, terminalId = "term-1"): Promise<void> {
+    const socket = this.requireSocket();
+    for (let start = 0; start < data.length;) {
+      let end = Math.min(start + 60_000, data.length);
+      const code = data.charCodeAt(end - 1);
+      if (end < data.length && code >= 0xd800 && code <= 0xdbff) end--;
+      await socket.call("terminal.write", { threadId, terminalId, data: data.slice(start, end) });
+      start = end;
+    }
   }
 
-  async resizeTerminal(threadId: string, cols: number, rows: number): Promise<void> {
+  async resizeTerminal(
+    threadId: string,
+    cols: number,
+    rows: number,
+    terminalId = "term-1",
+  ): Promise<void> {
     await this.requireSocket().call("terminal.resize", {
       threadId,
-      terminalId: "term-1",
+      terminalId,
       cols,
       rows,
     });
+  }
+
+  async clearTerminal(threadId: string, terminalId = "term-1"): Promise<void> {
+    await this.requireSocket().call("terminal.clear", { threadId, terminalId });
+  }
+
+  async closeTerminal(threadId: string, terminalId = "term-1"): Promise<void> {
+    await this.requireSocket().call("terminal.close", { threadId, terminalId });
   }
 }

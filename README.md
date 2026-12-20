@@ -11,24 +11,32 @@
 ## Highlights
 
 - **True Modal Vim Navigation** — `NORMAL`, `INSERT`, `COMMAND`, and `SEARCH` modes with counted motions (`5j`, `12k`), `gg`/`G`, `Ctrl+d`/`Ctrl+u`, fold controls (`za`/`zo`/`zc`/`zM`/`zR`), section jumps (`]m`/`]t`/`]e`/`]a`), clipboard yank (`yy`), and instant `Esc` / `Ctrl+[` back to `NORMAL`.
+- **Full T3 Code Core Feature Parity** —
+  - **Rich Chat, Graphs & Media** — Inline **Mermaid** diagrams (`flowchart`, `sequenceDiagram`, `erDiagram`, `xychart-beta`, etc. with Diagram/Source toggle, copy, and zoom), sandboxed **`html_render`** interactive charts/visualizations, **MCP Apps**, persisted & tool-output **images/video/audio** with lightbox, live streaming command output, **Proposed Plan** ("Implement Plan"), **Ask-User** questionnaires, **Approval** cards (`accept` / `acceptForSession` / `acceptAlways` / `decline` / `cancel`), masked **Secret Request** forms, **Checkpoint Rollback**, and **Subagent** jump links.
+  - **Native Embedded Browser (`gb` / `Space b`)** — Full Electron `<webview>` inside T3 Code Desktop (`window.desktopBridge.preview`) with multi-tab browsing, `serverTab` session sync, live `subscribePreviewEvents` agent previews, element picker annotations (attach or send directly to composer), screenshot capture, zoom, DevTools, and standalone web iframe fallback.
+  - **Unified 4-Tab Inspector (`gd` / `gf` / `gb` / `gt`)** — **Diff & Git VCS** (working-tree / branch-range / commit log diffs, Pull, Commit, Commit+Push, Commit+Push+PR, Branch switcher/creator), **Files & Ripgrep Search** (`Space g`, file viewer, Open in Editor), **Browser**, and **Multi-Tab PTY Terminal** (`@xterm/xterm` with server metadata rediscovery and chunked large-paste support).
+  - **Upgraded Composer** — `@` workspace file mentions, image paste/attach (persisted via `assets.persistChatAttachments`), **Steer / Queue** controls, provider-aware **Runtime Mode** cycling, and full **Model & Option Descriptor** (`select` + `boolean` reasoning/effort) picker.
+  - **Orca-Inspired Sidebar & Worktree Management** — **Tree vs Activity Feed** (`M`), nested subagent/child threads, Add/Create Project (`Space P`), Search All Threads (`Space /`), Fork/Delete/Pin/Settle/Archive/Rename, PR/Issue badges, and responsive **niri** narrow-tile overlay drawers.
 - **Spatial Pane Switching** — Move effortlessly across **Sidebar**, **Primary Thread**, **Split Thread**, and **Inspector Drawer** using `Ctrl+h/j/k/l` or `Ctrl+w h/j/k/l`.
-- **Which-Key & `:ex` Command Line** — Press `Space` in `NORMAL` mode for an instant bottom-right Which-Key guide, or `:` for Neovim-style commands (`:vsplit`, `:wt`, `:diff`, `:term`, `:theme gruvbox`, `:mode plan`, `:connect`, `:help`) with Tab completion.
-- **Orca-Inspired Parallel Worktree Ergonomics** — Side-by-side vertical split (`Ctrl+w v` / `Space v`), direct `Alt+1..9` / `g1..g9` worktree index jumping, live pulsing status dots, attention inbox triage (`]a`), and a unified **Diff / Files / PTY Terminal** right inspector drawer.
+- **Which-Key & `:ex` Command Line** — Press `Space` in `NORMAL` mode for an instant bottom-right Which-Key guide, or `:` for Neovim-style commands (`:vsplit`, `:wt`, `:diff`, `:files`, `:grep`, `:browser`, `:term`, `:branch`, `:pull`, `:commit`, `:fork`, `:project`, `:search`, `:theme gruvbox`, `:mode plan`, `:connect`, `:help`) with Tab completion.
 - **Telescope-Style Fuzzy Finder** — Press `Space Space` to fuzzy-jump across threads, worktree branches, and `:ex` commands (`Enter` opens, `Ctrl+v` opens in a vertical split).
-- **Zero-Fork Maintenance** — Speaks T3 Code's `/ws?orchestrationProtocol=2` Effect-RPC JSON wire protocol directly, opts out of wire compaction, renders future upstream turn-item types gracefully, and includes `pnpm check:upstream` to verify protocol compatibility against `pingdotgg/t3code`.
+- **Zero-Fork Maintenance** — Speaks T3 Code's `/ws?orchestrationProtocol=2` Effect-RPC JSON wire protocol directly, renders future upstream turn-item types gracefully, and includes `pnpm check:upstream` to verify all **39 RPC methods** against `pingdotgg/t3code`.
 - **4 Built-In Themes** — `tokyo-night` (default), `catppuccin`, `gruvbox`, and `obsidian` (`:theme <name>`).
 
 ---
 
 ## Screenshots
 
-### Workspace + Unified Diff Inspector (`gd` / `Space d`)
+### Workspace + Mermaid Diagrams + Unified Diff & VCS Inspector (`gd` / `Space d`)
 ![vi3code Workspace and Diff Inspector](docs/screenshots/workspace-diff.png)
+
+### Embedded Browser Preview (`gb` / `Space b`) + Interactive Ask-User & Proposed Plan
+![vi3code Embedded Browser Preview](docs/screenshots/browser-preview.png)
 
 ### Telescope-Style Fuzzy Switcher (`Space Space`)
 ![vi3code Fuzzy Finder](docs/screenshots/fuzzy-finder.png)
 
-### Gruvbox Theme + Live Worktree PTY Terminal (`gt`) + `:ex` Autocomplete
+### Gruvbox Theme + Multi-Tab PTY Terminal (`gt`) + `:ex` Autocomplete
 ![vi3code Gruvbox Terminal and Command Bar](docs/screenshots/terminal-gruvbox.png)
 
 ---
@@ -109,13 +117,13 @@ Open `http://127.0.0.1:5173` in any browser:
 | **Sidebar** | `Enter` / `l` | Open thread (or toggle project) |
 | **Sidebar** | `v` | Open selected thread in vertical split |
 | **Sidebar** | `n` / `W` | New thread / New isolated Git worktree thread |
-| **Sidebar** | `p` / `s` / `dd` / `r` | Pin / Settle / Archive / Rename thread |
-| **Sidebar** | `f` / `/` | Cycle filter (`all`/`active`/`running`/`attention`/`archived`) / Live search |
+| **Sidebar** | `p` / `s` / `dd` / `X` / `r` | Pin / Settle / Archive / Delete / Rename thread |
+| **Sidebar** | `M` / `f` / `/` | Toggle Tree vs Activity Feed / Cycle filter / Live filter |
 | **Thread** | `i` / `a` / `o` / `I` | Enter `INSERT` mode in prompt composer |
 | **Thread** | `yy` / `Y` | Yank focused message, diff, or command output to clipboard |
 | **Thread** | `A` / `D` | Approve / Decline pending approval card |
 | **Thread** | `S` | Stop / interrupt active agent run |
-| **Inspector** | `gd` / `gf` / `gt` | Open Diff / Files / Terminal inspector drawer |
+| **Inspector** | `gd` / `gf` / `gb` / `gt` | Open Diff / Files / Browser / Terminal inspector drawer |
 | **Inspector** | `Tab` / `q` | Next inspector tab / Close inspector |
 | **Terminal** | `Ctrl+\ Ctrl+n` | Escape PTY terminal back to `NORMAL` mode |
 
@@ -123,11 +131,16 @@ Open `http://127.0.0.1:5173` in any browser:
 | Leader | `:ex` Command | Action |
 | --- | --- | --- |
 | `Space Space` | — | Open Telescope-style Fuzzy Switcher |
-| `Space n` / `Space w` | `:new [title]` / `:wt [title]` | Launch thread / isolated worktree thread |
+| `Space /` | `:search [query]` | Search across all thread messages |
+| `Space g` | `:grep [query]` | Ripgrep project content search |
+| `Space b` | `:browser [url]` | Toggle Embedded Browser preview |
+| `Space G` | `:branch` / `:pull` / `:commit [msg]` | Git branches, pull, commit/push/PR |
+| `Space P` | `:project` | Add or create project workspace |
+| `Space n` / `Space w` | `:new [title]` / `:wt [title]` / `:fork` | Launch thread / worktree / fork thread |
 | `Space v` | `:vsplit` / `:close` / `:zen` | Split workspace / close split / toggle Zen mode |
 | `Space d` / `Space t` | `:diff` / `:files` / `:term` | Toggle Diff / Files / PTY Terminal inspector |
 | `Space e` | — | Toggle sidebar explorer |
-| `Space m` | `:model` | Open Model & Provider picker |
+| `Space m` | `:model` | Open Model, Provider & Reasoning/Option picker |
 | `Space p` | `:mode plan` / `:mode default` | Toggle Plan vs Default interaction mode |
 | `Space s` | `:settle` / `:archive` / `:pin` | Triage current thread |
 | `Space c` | `:connect [url]` / `:demo` | Connect to T3 Code server or Interactive Sandbox |
@@ -176,8 +189,8 @@ vi3code/
 ```bash
 pnpm dev             # Start dev server (with T3 Code Desktop plugin) on 127.0.0.1:5173
 pnpm build           # Type-check and build production bundle to dist/
-pnpm test            # Run Vitest suite (155 tests covering Vim engine, :ex parser, RPC framing)
-pnpm check:upstream  # Verify protocol & RPC methods against pingdotgg/t3code main
+pnpm test            # Run Vitest suite (213 tests covering Vim engine, :ex parser, RPC & protocol v2)
+pnpm check:upstream  # Verify protocol v2 & all 39 RPC methods against pingdotgg/t3code main
 ```
 
 ## License

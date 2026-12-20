@@ -1,8 +1,9 @@
 export type VimMode = "NORMAL" | "INSERT" | "COMMAND" | "SEARCH";
 export type PaneId = "sidebar" | "primary" | "secondary" | "inspector";
-export type InspectorTab = "diff" | "files" | "terminal";
+export type InspectorTab = "diff" | "files" | "browser" | "terminal";
 export type ThemeId = "tokyo-night" | "catppuccin" | "gruvbox" | "obsidian";
 export type SidebarFilter = "all" | "active" | "running" | "attention" | "archived";
+export type SidebarViewMode = "tree" | "activity";
 
 export type VimAction =
   | { type: "focus.pane"; direction: "left" | "right" | "up" | "down" }
@@ -25,10 +26,14 @@ export type VimAction =
   | { type: "sidebar.openSelected"; split?: boolean }
   | { type: "sidebar.toggle" }
   | { type: "sidebar.cycleFilter" }
+  | { type: "sidebar.toggleViewMode" }
   | { type: "thread.new"; worktree?: boolean }
   | { type: "thread.pinToggle" }
   | { type: "thread.settleToggle" }
   | { type: "thread.archive" }
+  | { type: "thread.delete" }
+  | { type: "thread.fork" }
+  | { type: "thread.markUnread" }
   | { type: "thread.rename" }
   | { type: "thread.stop" }
   | { type: "thread.yank" }
@@ -41,7 +46,20 @@ export type VimAction =
   | { type: "search.next"; direction: 1 | -1 }
   | { type: "inspector.toggle"; tab?: InspectorTab }
   | { type: "inspector.nextTab" }
-  | { type: "modal.open"; modal: "fuzzy" | "models" | "connection" | "help" | "new-thread" | "new-worktree" }
+  | { type: "inspector.grep" }
+  | {
+      type: "modal.open";
+      modal:
+        | "fuzzy"
+        | "models"
+        | "connection"
+        | "help"
+        | "new-thread"
+        | "new-worktree"
+        | "add-project"
+        | "git-branch"
+        | "thread-search";
+    }
   | { type: "thread.toggleInteractionMode" };
 
 export interface WhichKeyHint {

@@ -9,6 +9,121 @@ export interface DesktopEnvironmentBootstrap {
   readonly environmentId?: string;
 }
 
+export type DesktopPreviewNavStatus =
+  | { readonly kind: "Idle" }
+  | { readonly kind: "Loading"; readonly url: string; readonly title: string }
+  | { readonly kind: "Success"; readonly url: string; readonly title: string }
+  | {
+      readonly kind: "LoadFailed";
+      readonly url: string;
+      readonly title: string;
+      readonly code: number;
+      readonly description: string;
+    };
+
+export interface DesktopPreviewWebviewConfig {
+  readonly partition: string;
+  readonly webPreferences?: string;
+  readonly preloadUrl?: string | null;
+  readonly preloadPath?: string;
+  readonly preload?: string;
+}
+
+export interface DesktopPreviewTabState {
+  readonly tabId?: string;
+  readonly navStatus?: DesktopPreviewNavStatus;
+  readonly url?: string;
+  readonly title?: string;
+  readonly isLoading?: boolean;
+  readonly canGoBack?: boolean;
+  readonly canGoForward?: boolean;
+  readonly zoomFactor?: number;
+  readonly webContentsId?: number | null;
+  readonly controller?: "human" | "agent" | "none";
+}
+
+export interface DesktopPreviewOpenLinkEvent {
+  readonly tabId: string;
+  readonly url: string;
+  readonly background?: boolean;
+}
+
+export interface DesktopPreviewScreenshotArtifact {
+  readonly id: string;
+  readonly tabId: string;
+  readonly path: string;
+  readonly mimeType: string;
+  readonly sizeBytes: number;
+  readonly createdAt: string;
+}
+
+export interface PreviewAnnotationElementSummary {
+  readonly id: string;
+  readonly element?: {
+    readonly tagName?: string;
+    readonly selector?: string | null;
+    readonly componentName?: string | null;
+    readonly htmlPreview?: string;
+    readonly source?: {
+      readonly fileName?: string | null;
+      readonly lineNumber?: number | null;
+    } | null;
+  };
+}
+
+export interface PreviewAnnotationSubmissionResult {
+  readonly annotation: {
+    readonly id: string;
+    readonly pageUrl: string;
+    readonly pageTitle: string | null;
+    readonly comment: string;
+    readonly elements?: ReadonlyArray<PreviewAnnotationElementSummary>;
+    readonly screenshot?: { readonly dataUrl: string; readonly width: number; readonly height: number } | null;
+  };
+  readonly submission: "attach" | "send";
+  readonly screenshotFailed?: boolean;
+}
+
+export interface DesktopPreviewBridge {
+  readonly createTab: (
+    tabId: string,
+    defaults?: {
+      zoomFactor?: number;
+      serverTab?: { readonly threadId: string; readonly tabId: string };
+      colorScheme?: "dark" | "light" | "system";
+    },
+  ) => Promise<void>;
+  readonly closeTab: (tabId: string) => Promise<void>;
+  readonly registerWebview: (tabId: string, webContentsId: number) => Promise<void>;
+  readonly navigate: (tabId: string, url: string) => Promise<void>;
+  readonly goBack: (tabId: string) => Promise<void>;
+  readonly goForward: (tabId: string) => Promise<void>;
+  readonly refresh: (tabId: string) => Promise<void>;
+  readonly stopLoading: (tabId: string) => Promise<void>;
+  readonly hardReload?: (tabId: string) => Promise<void>;
+  readonly zoomIn?: (tabId: string) => Promise<void>;
+  readonly zoomOut?: (tabId: string) => Promise<void>;
+  readonly resetZoom?: (tabId: string) => Promise<void>;
+  readonly setZoomFactor?: (tabId: string, factor: number) => Promise<void>;
+  readonly setColorScheme?: (tabId: string, scheme: "dark" | "light" | "system") => Promise<void>;
+  readonly setShown?: (tabId: string, shown: boolean) => Promise<void>;
+  readonly openDevTools?: (tabId: string) => Promise<void>;
+  readonly pickElement?: (tabId: string, voice?: boolean) => Promise<PreviewAnnotationSubmissionResult | null>;
+  readonly cancelPickElement?: (tabId: string) => Promise<void>;
+  readonly captureScreenshot?: (
+    tabId: string,
+  ) => Promise<DesktopPreviewScreenshotArtifact | { readonly error?: string; readonly message?: string; readonly reason?: string } | null>;
+  readonly copyArtifactToClipboard?: (path: string) => Promise<void>;
+  readonly revealArtifact?: (path: string) => Promise<void>;
+  readonly getPreviewConfig?: (
+    environmentId: string,
+    profileId?: string,
+    tunnelLoopback?: boolean,
+  ) => Promise<DesktopPreviewWebviewConfig>;
+  readonly onStateChange?: (listener: (tabId: string, state: DesktopPreviewTabState) => void) => () => void;
+  readonly onOpenLink?: (listener: (event: DesktopPreviewOpenLinkEvent) => void) => () => void;
+}
+
 export interface DesktopBridge {
   readonly isCustomFrontend?: () => boolean;
   readonly restoreBundledFrontend?: () => Promise<void>;
@@ -16,8 +131,11 @@ export interface DesktopBridge {
   readonly getClientPlatform?: () => string;
   readonly getLocalEnvironmentBootstraps?: () => ReadonlyArray<DesktopEnvironmentBootstrap>;
   readonly getLocalEnvironmentBearerToken?: () => Promise<string | null | undefined>;
+  readonly getHostEnvironmentId?: () => Promise<string | null>;
+  readonly pickFolder?: (options?: { initialPath?: string; title?: string }) => Promise<string | null>;
   readonly revealWindow?: () => Promise<void>;
   readonly openExternal?: (url: string) => Promise<void>;
+  readonly preview?: DesktopPreviewBridge;
 }
 
 declare global {
@@ -32,6 +150,15 @@ export type ConnectionState =
   | { status: "connected"; mode: "desktop" | "remote" | "demo"; label: string; httpBaseUrl?: string }
   | { status: "error"; message: string; label?: string };
 
+export type RuntimeMode = "full-access" | "auto" | "auto-accept-edits" | "approval-required";
+
+export type ApprovalDecision =
+  | "accept"
+  | "acceptForSession"
+  | "acceptAlways"
+  | "decline"
+  | "cancel";
+
 export interface ModelSelection {
   readonly instanceId?: string;
   readonly provider?: string;
@@ -39,10 +166,29 @@ export interface ModelSelection {
   readonly options?: Record<string, unknown>;
 }
 
+export interface ProviderModelOptionChoice {
+  readonly id: string;
+  readonly label: string;
+  readonly description?: string;
+  readonly isDefault?: boolean;
+}
+
+export interface ProviderModelOption {
+  readonly id: string;
+  readonly label?: string;
+  readonly type?: "select" | "boolean";
+  readonly role?: string;
+  readonly values: ReadonlyArray<string | boolean>;
+  readonly options?: ReadonlyArray<ProviderModelOptionChoice>;
+  readonly currentValue?: string | boolean;
+  readonly default?: string | boolean;
+}
+
 export interface ProviderModelInfo {
   readonly id: string;
   readonly label?: string;
   readonly favorite?: boolean;
+  readonly options?: ReadonlyArray<ProviderModelOption>;
 }
 
 export interface ServerProviderInfo {
@@ -51,6 +197,7 @@ export interface ServerProviderInfo {
   readonly displayName?: string;
   readonly enabled?: boolean;
   readonly status?: string;
+  readonly supportedRuntimeModes?: ReadonlyArray<RuntimeMode>;
   readonly models: ReadonlyArray<ProviderModelInfo>;
 }
 
@@ -59,6 +206,7 @@ export interface ServerConfigSnapshot {
   readonly label?: string;
   readonly cwd?: string;
   readonly hostname?: string;
+  readonly availableEditors?: ReadonlyArray<string>;
   readonly providers: ReadonlyArray<ServerProviderInfo>;
 }
 
@@ -100,16 +248,39 @@ export interface LatestMessageSummary {
   readonly updatedAt?: string;
 }
 
+export interface ThreadLinkedPullRequest {
+  readonly number?: number;
+  readonly title?: string;
+  readonly url?: string;
+  readonly state?: string;
+}
+
+export interface ThreadIssueLink {
+  readonly displayKey?: string;
+  readonly title?: string;
+  readonly url?: string;
+}
+
+export interface ThreadLineage {
+  readonly rootThreadId?: string;
+  readonly parentThreadId?: string | null;
+  readonly relationshipToParent?: string | null;
+}
+
 export interface ThreadShell {
   readonly id: string;
   readonly projectId: string;
   readonly title: string;
   readonly providerInstanceId?: string;
   readonly modelSelection?: ModelSelection;
-  readonly runtimeMode?: string;
+  readonly runtimeMode?: RuntimeMode | string;
   readonly interactionMode?: "default" | "plan" | string;
   readonly branch?: string | null;
   readonly worktreePath?: string | null;
+  readonly linkedPullRequest?: ThreadLinkedPullRequest | null;
+  readonly branchPullRequest?: ThreadLinkedPullRequest | null;
+  readonly issues?: ReadonlyArray<ThreadIssueLink>;
+  readonly lineage?: ThreadLineage;
   readonly status: ThreadRunStatus;
   readonly activeRunId?: string | null;
   readonly latestRunId?: string | null;
@@ -149,11 +320,29 @@ export interface TurnItemBase {
   readonly updatedAt?: string;
 }
 
+export interface ChatAttachmentInput {
+  readonly id?: string;
+  readonly name: string;
+  readonly mimeType: string;
+  readonly dataUrl?: string;
+  readonly sizeBytes?: number;
+}
+
+export interface TurnItemAttachment {
+  readonly id?: string;
+  readonly type?: string;
+  readonly name?: string;
+  readonly mimeType?: string;
+  readonly sizeBytes?: number;
+  readonly path?: string;
+}
+
 export interface UserMessageTurnItem extends TurnItemBase {
   readonly type: "user_message";
   readonly messageId?: string;
   readonly text: string;
   readonly inputIntent?: string;
+  readonly attachments?: ReadonlyArray<TurnItemAttachment>;
 }
 
 export interface AssistantMessageTurnItem extends TurnItemBase {
@@ -162,11 +351,13 @@ export interface AssistantMessageTurnItem extends TurnItemBase {
   readonly phase?: "commentary" | "partial_answer" | "final_answer" | string;
   readonly text: string;
   readonly streaming?: boolean;
+  readonly attachments?: ReadonlyArray<TurnItemAttachment>;
 }
 
 export interface ReasoningTurnItem extends TurnItemBase {
   readonly type: "reasoning";
   readonly text: string;
+  readonly textOmitted?: boolean;
   readonly streaming?: boolean;
 }
 
@@ -228,8 +419,18 @@ export interface UserInputQuestion {
   readonly id: string;
   readonly header?: string;
   readonly question: string;
-  readonly options?: ReadonlyArray<{ readonly label: string; readonly description?: string }>;
+  readonly options?: ReadonlyArray<{
+    readonly label: string;
+    readonly description?: string;
+    readonly value?: string;
+    readonly preview?: string;
+  }>;
   readonly multiSelect?: boolean;
+  readonly isMultiSelect?: boolean;
+  readonly minSelections?: number;
+  readonly allowCustomAnswer?: boolean;
+  readonly initialAnswer?: string;
+  readonly required?: boolean;
 }
 
 export interface UserInputRequestTurnItem extends TurnItemBase {
@@ -256,21 +457,95 @@ export interface TodoListTurnItem extends TurnItemBase {
   readonly explanation?: string;
 }
 
+export interface CheckpointTurnItem extends TurnItemBase {
+  readonly type: "checkpoint";
+  readonly checkpointId: string;
+  readonly scopeId: string;
+  readonly files?: ReadonlyArray<{
+    readonly path: string;
+    readonly additions?: number;
+    readonly deletions?: number;
+  }>;
+  readonly filesTotal?: {
+    readonly count?: number;
+    readonly additions?: number;
+    readonly deletions?: number;
+  };
+}
+
 export interface SubagentTurnItem extends TurnItemBase {
   readonly type: "subagent";
   readonly subagentId: string;
   readonly driver?: string;
+  readonly providerInstanceId?: string;
   readonly childThreadId?: string | null;
   readonly prompt?: string;
   readonly progress?: string;
   readonly result?: string | null;
+  readonly promptOmitted?: boolean;
+  readonly resultOmitted?: boolean;
+}
+
+export interface HtmlRenderReference {
+  readonly attachmentId: string;
+  readonly title: string;
+  readonly height: number;
+  readonly heights?: ReadonlyArray<readonly [number, number]>;
+  /** Optional inline HTML used by Demo Sandbox when no asset server is backing it. */
+  readonly inlineHtml?: string;
 }
 
 export interface DynamicToolTurnItem extends TurnItemBase {
   readonly type: "dynamic_tool";
   readonly toolName?: string | null;
+  readonly viewedImagePath?: string;
   readonly input?: unknown;
   readonly output?: unknown;
+  readonly outputOmitted?: boolean;
+}
+
+export interface CompactionTurnItem extends TurnItemBase {
+  readonly type: "compaction";
+  readonly summary?: string;
+  readonly beforeTokenCount?: number;
+  readonly afterTokenCount?: number;
+}
+
+export interface McpAppReference {
+  readonly attachmentId: string;
+  readonly server: string;
+  readonly tool: string;
+  readonly resourceUri: string;
+  readonly prefersBorder?: boolean;
+}
+
+export interface SecretRequestField {
+  readonly name: string;
+  readonly label?: string;
+  readonly required?: boolean;
+  readonly placeholder?: string;
+}
+
+export interface SecretRequestTurnItem extends TurnItemBase {
+  readonly type: "secret_request";
+  readonly label: string;
+  readonly reason: string;
+  readonly secretStatus: string;
+  readonly pageUrl?: string;
+  readonly fields?: ReadonlyArray<SecretRequestField>;
+}
+
+export interface LinkRequestTurnItem extends TurnItemBase {
+  readonly type: "link_request";
+  readonly reason: string;
+  readonly url?: string;
+  readonly linkStatus: string;
+}
+
+export interface HandoffRequestTurnItem extends TurnItemBase {
+  readonly type: "handoff_request";
+  readonly label?: string;
+  readonly handoffStatus: string;
 }
 
 export interface ErrorTurnItem extends TurnItemBase {
@@ -306,15 +581,38 @@ export type TurnItem =
   | UserInputRequestTurnItem
   | ProposedPlanTurnItem
   | TodoListTurnItem
+  | CheckpointTurnItem
   | SubagentTurnItem
   | DynamicToolTurnItem
+  | CompactionTurnItem
+  | SecretRequestTurnItem
+  | LinkRequestTurnItem
+  | HandoffRequestTurnItem
   | ErrorTurnItem
   | SystemNoticeTurnItem
   | UnknownTurnItem;
 
+export interface ThreadMessageRecord {
+  readonly id: string;
+  readonly role: string;
+  readonly text: string;
+  readonly streaming?: boolean;
+  readonly updatedAt?: string;
+}
+
+export interface ThreadPlanRecord {
+  readonly id: string;
+  readonly kind?: string;
+  readonly status?: string;
+  readonly markdown: string;
+  readonly updatedAt?: string;
+}
+
 export interface ThreadProjection {
   readonly thread: ThreadShell;
   readonly items: ReadonlyArray<TurnItem>;
+  readonly messages?: ReadonlyArray<ThreadMessageRecord>;
+  readonly plans?: ReadonlyArray<ThreadPlanRecord>;
   readonly updatedAt?: string;
 }
 
@@ -350,15 +648,28 @@ export type ShellEvent =
 export type ThreadStreamEvent =
   | { readonly kind: "snapshot"; readonly projection: ThreadProjection }
   | { readonly kind: "item.upserted"; readonly item: TurnItem }
+  | { readonly kind: "message.updated"; readonly message: ThreadMessageRecord }
+  | { readonly kind: "plan.updated"; readonly plan: ThreadPlanRecord }
   | {
       readonly kind: "text-delta";
       readonly target: "message" | "turn-item" | "plan";
       readonly id: string;
+      readonly mirrorItemId?: string;
       readonly chunk: string;
       readonly offset?: number;
       readonly done?: boolean;
+      readonly updatedAt?: string;
+      readonly mirrorUpdatedAt?: string;
     }
-  | { readonly kind: "thread.updated"; readonly patch: Partial<ThreadShell> };
+  | { readonly kind: "thread.updated"; readonly patch: Partial<ThreadShell> }
+  | { readonly kind: "resync" };
+
+export interface CommandOutputFrame {
+  readonly kind: "replace" | "append";
+  readonly text: string;
+  readonly truncated: boolean;
+  readonly running: boolean;
+}
 
 export interface DiffFileStat {
   readonly path: string;
@@ -377,6 +688,27 @@ export interface DiffPreviewData {
   readonly truncated?: boolean;
 }
 
+export interface BranchCommitInfo {
+  readonly sha: string;
+  readonly subject: string;
+  readonly committedAt: string;
+}
+
+export interface VcsStatusInfo {
+  readonly isRepo: boolean;
+  readonly branch: string | null;
+  readonly ahead: number;
+  readonly behind: number;
+  readonly hasWorkingTreeChanges: boolean;
+  readonly changedFilesCount: number;
+}
+
+export interface BranchRefInfo {
+  readonly name: string;
+  readonly current: boolean;
+  readonly isRemote: boolean;
+}
+
 export interface ProjectFileEntry {
   readonly path: string;
   readonly name: string;
@@ -384,8 +716,68 @@ export interface ProjectFileEntry {
   readonly size?: number;
 }
 
+export interface ContentSearchMatch {
+  readonly path: string;
+  readonly line: number;
+  readonly column?: number;
+  readonly text: string;
+}
+
+export interface ThreadSearchHit {
+  readonly threadId: string;
+  readonly projectId?: string;
+  readonly title: string;
+  readonly snippet?: string;
+  readonly branch?: string | null;
+}
+
+export interface PreviewSessionInfo {
+  readonly threadId: string;
+  readonly tabId: string;
+  readonly url: string;
+  readonly title: string;
+  readonly loading: boolean;
+  readonly canGoBack: boolean;
+  readonly canGoForward: boolean;
+  readonly runtime?: "desktop" | "server";
+  readonly headless?: boolean;
+  readonly profileId?: string;
+  readonly reveal?: boolean;
+  readonly navStatusKind?: "Idle" | "Loading" | "Success" | "LoadFailed";
+  readonly errorDescription?: string;
+}
+
+export type PreviewStreamEvent =
+  | { readonly type: "opened" | "navigated" | "resized"; readonly snapshot: PreviewSessionInfo }
+  | {
+      readonly type: "failed";
+      readonly threadId: string;
+      readonly tabId: string;
+      readonly url: string;
+      readonly title: string;
+      readonly code: number;
+      readonly description: string;
+      readonly canGoBack?: boolean;
+      readonly canGoForward?: boolean;
+    }
+  | { readonly type: "closed"; readonly threadId: string; readonly tabId: string };
+
+export interface TerminalSummaryInfo {
+  readonly threadId: string;
+  readonly terminalId: string;
+  readonly label?: string;
+  readonly status?: string;
+  readonly hasRunningSubprocess?: boolean;
+  readonly updatedAt?: string;
+}
+
+export type TerminalMetadataEvent =
+  | { readonly type: "snapshot"; readonly terminals: ReadonlyArray<TerminalSummaryInfo> }
+  | { readonly type: "upsert"; readonly terminal: TerminalSummaryInfo }
+  | { readonly type: "remove"; readonly threadId: string; readonly terminalId: string };
+
 export interface TerminalEvent {
-  readonly type: "snapshot" | "output" | "exited" | "closed" | "error" | "cleared";
+  readonly type: "snapshot" | "restarted" | "output" | "exited" | "closed" | "error" | "cleared";
   readonly data?: string;
   readonly exitCode?: number;
   readonly message?: string;
@@ -398,8 +790,36 @@ export interface LaunchThreadOptions {
   readonly worktree?: boolean;
   readonly baseRef?: string;
   readonly modelSelection?: ModelSelection;
+  readonly runtimeMode?: RuntimeMode;
   readonly interactionMode?: "default" | "plan";
 }
+
+export type AssetResourceRequest =
+  | {
+      readonly _tag: "attachment";
+      readonly attachmentId: string;
+      readonly fileName?: string;
+      readonly mimeType?: string;
+      readonly disposition?: "inline" | "attachment";
+      readonly renderIntent?: "mcp-app";
+      readonly mcpAppDocumentId?: string;
+    }
+  | {
+      readonly _tag: "media-file";
+      readonly threadId: string;
+      readonly path: string;
+    }
+  | {
+      readonly _tag: "workspace-file";
+      readonly threadId: string;
+      readonly path: string;
+    }
+  | {
+      readonly _tag: "tool-output-image";
+      readonly threadId: string;
+      readonly itemId: string;
+      readonly index: number;
+    };
 
 export interface BackendAdapter {
   readonly mode: "desktop" | "remote" | "demo";
@@ -410,6 +830,13 @@ export interface BackendAdapter {
   getServerConfig(): Promise<ServerConfigSnapshot>;
   subscribeShell(onEvent: (event: ShellEvent) => void): () => void;
   subscribeThread(threadId: string, onEvent: (event: ThreadStreamEvent) => void): () => void;
+  getTurnItem(threadId: string, itemId: string): Promise<TurnItem | null>;
+  subscribeCommandOutput(
+    threadId: string,
+    itemId: string,
+    onFrame: (frame: CommandOutputFrame) => void,
+  ): () => void;
+  createAssetUrl(resource: AssetResourceRequest): Promise<string | null>;
   sendMessage(
     threadId: string,
     text: string,
@@ -417,38 +844,92 @@ export interface BackendAdapter {
       readonly modelSelection?: ModelSelection;
       readonly activeRunId?: string | null;
       readonly steer?: boolean;
+      readonly attachments?: ReadonlyArray<ChatAttachmentInput>;
     },
   ): Promise<void>;
   stopThread(threadId: string, activeRunId?: string | null): Promise<void>;
   respondToRequest(
     threadId: string,
     requestId: string,
-    decision: "accept" | "acceptForSession" | "decline" | "cancel",
+    decision: ApprovalDecision,
     feedback?: string,
     answers?: Record<string, string | ReadonlyArray<string>>,
   ): Promise<void>;
+  answerSecretRequest(
+    threadId: string,
+    turnItemId: string,
+    answer:
+      | { readonly type: "save"; readonly secret: string }
+      | { readonly type: "save"; readonly values: Record<string, string> }
+      | { readonly type: "decline" },
+  ): Promise<void>;
   launchThread(options: LaunchThreadOptions): Promise<string>;
+  forkThread(threadId: string, title?: string): Promise<string | null>;
+  deleteThread(threadId: string): Promise<void>;
+  rollbackCheckpoint(
+    threadId: string,
+    scopeId: string,
+    checkpointId: string,
+    restoreFiles?: boolean,
+  ): Promise<void>;
+  searchThreads(query: string): Promise<ReadonlyArray<ThreadSearchHit>>;
+  addProject(workspaceRoot: string, title?: string): Promise<void>;
+  createNewProject(name: string): Promise<void>;
   updateThread(
     threadId: string,
     action:
       | { readonly type: "pin"; readonly pinned: boolean }
       | { readonly type: "settle"; readonly settled: boolean }
       | { readonly type: "archive"; readonly archived: boolean }
+      | { readonly type: "markUnread" }
       | { readonly type: "rename"; readonly title: string }
       | { readonly type: "model"; readonly modelSelection: ModelSelection }
+      | { readonly type: "runtimeMode"; readonly mode: RuntimeMode }
       | { readonly type: "interactionMode"; readonly mode: "default" | "plan" }
       | { readonly type: "visit" },
   ): Promise<void>;
-  getDiffPreview(cwd: string, threadId?: string): Promise<DiffPreviewData>;
+  getDiffPreview(
+    cwd: string,
+    options?: { readonly sourceKind?: "working-tree" | "branch-range"; readonly commitSha?: string; readonly threadId?: string },
+  ): Promise<DiffPreviewData>;
+  getBranchCommits(cwd: string): Promise<ReadonlyArray<BranchCommitInfo>>;
+  getVcsStatus(cwd: string): Promise<VcsStatusInfo>;
+  listBranches(cwd: string, query?: string): Promise<ReadonlyArray<BranchRefInfo>>;
+  switchBranch(cwd: string, refName: string): Promise<void>;
+  createBranch(cwd: string, refName: string): Promise<void>;
+  gitPull(cwd: string): Promise<void>;
+  gitRunAction(
+    cwd: string,
+    action: "commit" | "commit_push" | "commit_push_pr",
+    commitMessage?: string,
+    threadId?: string,
+  ): Promise<string | void>;
   listFiles(cwd: string, query?: string): Promise<ReadonlyArray<ProjectFileEntry>>;
+  searchContents(cwd: string, query: string): Promise<ReadonlyArray<ContentSearchMatch>>;
   readFile(cwd: string, relativePath: string): Promise<string>;
+  openInEditor(targetPath: string, editor?: string): Promise<void>;
+  listPreviewSessions(threadId: string): Promise<ReadonlyArray<PreviewSessionInfo>>;
+  openPreviewSession(threadId: string, url?: string): Promise<PreviewSessionInfo | null>;
+  closePreviewSession(threadId: string, tabId: string): Promise<void>;
+  reportPreviewStatus?(
+    threadId: string,
+    tabId: string,
+    navStatus: DesktopPreviewNavStatus,
+    canGoBack: boolean,
+    canGoForward: boolean,
+  ): Promise<void>;
+  subscribePreviewEvents?(onEvent: (event: PreviewStreamEvent) => void): () => void;
+  subscribeTerminalMetadata?(onEvent: (event: TerminalMetadataEvent) => void): () => void;
   attachTerminal(
     threadId: string,
     cwd: string,
     cols: number,
     rows: number,
     onEvent: (event: TerminalEvent) => void,
+    terminalId?: string,
   ): () => void;
-  writeTerminal(threadId: string, data: string): Promise<void>;
-  resizeTerminal(threadId: string, cols: number, rows: number): Promise<void>;
+  writeTerminal(threadId: string, data: string, terminalId?: string): Promise<void>;
+  resizeTerminal(threadId: string, cols: number, rows: number, terminalId?: string): Promise<void>;
+  clearTerminal(threadId: string, terminalId?: string): Promise<void>;
+  closeTerminal(threadId: string, terminalId?: string): Promise<void>;
 }

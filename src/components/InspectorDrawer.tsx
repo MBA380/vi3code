@@ -1,91 +1,123 @@
 import React, { useEffect, useRef, useState } from "react";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal as XTerm } from "@xterm/xterm";
-import { FileCode2, FileDiff, FolderTree, RefreshCw, Terminal as TerminalIcon, X } from "lucide-react";
-import type { DiffPreviewData, ProjectFileEntry } from "../protocol/types";
+import { BrowserPane } from "./BrowserPane";
+import { Globe, FileDiff, FolderTree, RefreshCw, Terminal as TerminalIcon, X } from "lucide-react";
+import type { TerminalSummaryInfo, DiffPreviewData, BranchCommitInfo, VcsStatusInfo } from "../protocol/types";
 import { workspaceStore } from "../state/store";
 import type { InspectorTab } from "../vim/types";
 
 interface InspectorDrawerProps {
+  readonly overlay?: boolean;
   readonly open: boolean;
   readonly active: boolean;
   readonly tab: InspectorTab;
   readonly cursor: number;
   readonly threadId: string | null;
   readonly cwd: string;
+  readonly environmentId?: string;
+  readonly fileToOpen: string | null;
+  readonly filesMode: "tree" | "grep";
+  readonly grepQuery: string;
+  readonly browserPendingUrl: string | null;
 }
 
 export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
+  overlay = false,
   open,
   active,
   tab,
   cursor,
   threadId,
   cwd,
+  environmentId,
+  fileToOpen,
+  filesMode,
+  grepQuery,
+  browserPendingUrl,
 }) => {
-  const [diff, setDiff] = useState<DiffPreviewData | null>(null);
-  const [diffLoading, setDiffLoading] = useState(false);
-  const [files, setFiles] = useState<ReadonlyArray<ProjectFileEntry>>([]);
-  const [selectedFile, setSelectedFile] = useState<string | null>(null);
-  const [fileContent, setFileContent] = useState<string>("");
-  const [fileQuery, setFileQuery] = useState("");
-  const termHostRef = useRef<HTMLDivElement | null>(null);
-  const diffScrollRef = useRef<HTMLDivElement | null>(null);
-
-  const loadDiff = () => {
-    const backend = workspaceStore.getBackend();
-    if (!backend) return;
-    setDiffLoading(true);
-    backend
-      .getDiffPreview(cwd, threadId ?? undefined)
-      .then((res) => setDiff(res))
-      .catch(() => setDiff({ title: "Diff unavailable", diff: "", files: [] }))
-      .finally(() => setDiffLoading(false));
-  };
-
-  const loadFiles = (query?: string) => {
-    const backend = workspaceStore.getBackend();
-    if (!backend) return;
-    backend
-      .listFiles(cwd, query)
-      .then((list) => {
-        setFiles(list);
-        if (!selectedFile && list[0]) {
-          openFile(list[0].path);
-        }
-      })
-      .catch(() => setFiles([]));
-  };
-
-  const openFile = (path: string) => {
-    setSelectedFile(path);
-    const backend = workspaceStore.getBackend();
-    if (!backend) return;
-    backend
-      .readFile(cwd, path)
-      .then((content) => setFileContent(content))
-      .catch(() => setFileContent("// Could not read file"));
-  };
-
+  const backend = workspaceStore.getBackend();
+  const [revision, setRevision] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const termHostRef = useRef<HTMLDivElement>(null);
+  const [sessions, setSessions] = useState<Record<string, Session>>({});
+  const [metadataSource, setMetadataSource] = useState<{ backend: typeof backend; environmentId?: string }>();
   useEffect(() => {
-    if (!open) return;
-    if (tab === "diff") loadDiff();
-    if (tab === "files") loadFiles(fileQuery);
-  }, [open, tab, cwd, threadId]);
+    if (!backend?.subscribeTerminalMetadata) return;
+    let live = true;
+    // Older servers may never emit a snapshot.
+    const fallback = window.setTimeout(() => setMetadataSource({ backend, environmentId }), 2000);
+    const unsubscribe = backend.subscribeTerminalMetadata((ev) => {
+      if (!live) return;
+      if (ev.type === "snapshot") {
+        window.clearTimeout(fallback);
+        setSessions((prev) => {
+          const next = { ...prev };
+          const grouped = new Map<string, TerminalSummaryInfo[]>();
+          for (const summary of ev.terminals) {
+            const k = JSON.stringify([environmentId, summary.threadId]);
+            const group = grouped.get(k) ?? [];
+            group.push(summary);
+            grouped.set(k, group);
+          }
+          for (const k of new Set([...Object.keys(prev), ...grouped.keys()])) {
+            if (JSON.parse(k)[0] !== (environmentId ?? null)) continue;
+            const old = prev[k] ?? emptySession;
+            const summaries = new Map((grouped.get(k) ?? []).map((t) => [t.terminalId, t]));
+            const pending = old.ids.filter((id) => !old.summaries.has(id) && !summaries.has(id));
+            const ids = [...summaries.keys(), ...pending];
+            next[k] = { ...old, summaries, ids, active: ids.includes(old.active) ? old.active : ids[0] ?? "" };
+          }
+          return next;
+        });
+        setMetadataSource({ backend, environmentId });
+      } else if (ev.type === "upsert") {
+        const t = ev.terminal;
+        const k = JSON.stringify([environmentId, t.threadId]);
+        setSessions((prev) => {
+          const old = prev[k] ?? emptySession;
+          const ids = old.ids.includes(t.terminalId) ? old.ids : [...old.ids, t.terminalId];
+          const summaries = new Map(old.summaries).set(t.terminalId, t);
+          return { ...prev, [k]: { ...old, ids, summaries, active: old.active || t.terminalId } };
+        });
+      } else {
+        const k = JSON.stringify([environmentId, ev.threadId]);
+        setSessions((prev) => removeTerminal(prev, k, ev.terminalId));
+      }
+    });
+    return () => {
+      live = false;
+      window.clearTimeout(fallback);
+      unsubscribe();
+      setMetadataSource(undefined);
+    };
+  }, [backend, environmentId]);
 
-  // Sync Vim cursor in Files tab
+  const key = JSON.stringify([environmentId, threadId]);
+  const ready = !backend?.subscribeTerminalMetadata || (metadataSource?.backend === backend && metadataSource.environmentId === environmentId);
+  const session = sessions[key] ?? emptySession;
+  const activeTermId = session.active;
   useEffect(() => {
-    if (!open || tab !== "files" || files.length === 0) return;
-    const target = files[Math.min(cursor, files.length - 1)];
-    if (target && target.path !== selectedFile) {
-      openFile(target.path);
+    if (!ready || !threadId || !open || tab !== "terminal") return;
+    setSessions((prev) => prev[key] ? prev : { ...prev, [key]: newTerminal(emptySession) });
+  }, [ready, key, threadId, open, tab]);
+
+  function changeSession(update: (current: Session) => Session) {
+    setSessions((prev) => ({ ...prev, [key]: update(prev[key] ?? emptySession) }));
+  }
+  async function closeTerm(id: string) {
+    if (!backend || !threadId) return;
+    try {
+      await backend.closeTerminal(threadId, id);
+      setSessions((prev) => removeTerminal(prev, key, id));
+    } catch (err) {
+      report(err);
     }
-  }, [cursor, tab, open, files]);
-
+  }
   // Attach real xterm.js PTY when Terminal tab is active
   useEffect(() => {
-    if (!open || tab !== "terminal" || !threadId || !termHostRef.current) return;
-    const backend = workspaceStore.getBackend();
+    if (!ready || !activeTermId || !open || tab !== "terminal" || !threadId || !termHostRef.current) return;
+
     if (!backend) return;
 
     const term = new XTerm({
@@ -109,7 +141,14 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
-    term.open(termHostRef.current);
+    const host = termHostRef.current;
+    term.open(host);
+    const enter = () => workspaceStore.setVimMode("INSERT");
+    const leave = () => {
+      if (workspaceStore.getState().vimMode === "INSERT") workspaceStore.setVimMode("NORMAL");
+    };
+    host.addEventListener("focusin", enter);
+    host.addEventListener("focusout", leave);
     fit.fit();
 
     let ctrlBackslashPending = false;
@@ -117,10 +156,12 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
       if (ev.type !== "keydown") return true;
       // Neovim terminal escape: Ctrl+\ followed by Ctrl+n (or Shift+Esc) returns to NORMAL mode
       if (ev.ctrlKey && ev.key === "\\") {
+        ev.preventDefault();
         ctrlBackslashPending = true;
         return false;
       }
       if (ctrlBackslashPending && ev.ctrlKey && ev.key.toLowerCase() === "n") {
+        ev.preventDefault();
         ctrlBackslashPending = false;
         term.blur();
         workspaceStore.setVimMode("NORMAL");
@@ -136,83 +177,98 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
     });
 
     const onDataSub = term.onData((data) => {
-      void backend.writeTerminal(threadId, data);
+      void backend.writeTerminal(threadId, data, activeTermId).catch(report);
     });
 
-    const unsub = backend.attachTerminal(threadId, cwd, term.cols, term.rows, (ev) => {
-      if (ev.type === "snapshot" && ev.data) term.write(ev.data);
-      else if (ev.type === "output" && ev.data) term.write(ev.data);
-      else if (ev.type === "cleared") term.clear();
-      else if (ev.type === "exited") term.writeln(`\r\n\x1b[90m[process exited ${ev.exitCode ?? 0}]\x1b[0m`);
-      else if (ev.type === "error") term.writeln(`\r\n\x1b[31m[terminal error: ${ev.message}]\x1b[0m`);
-    });
+    const unsub = backend.attachTerminal(
+      threadId,
+      cwd,
+      term.cols,
+      term.rows,
+      (ev) => {
+        if (ev.type === "snapshot" && ev.data) term.write(ev.data);
+        else if (ev.type === "output" && ev.data) term.write(ev.data);
+        else if (ev.type === "restarted") {
+          term.reset();
+          if (ev.data) term.write(ev.data);
+        } else if (ev.type === "closed") term.writeln("\r\n\x1b[90m[terminal closed]\x1b[0m");
+        else if (ev.type === "cleared") term.clear();
+        else if (ev.type === "exited") term.writeln(`\r\n\x1b[90m[process exited ${ev.exitCode ?? 0}]\x1b[0m`);
+        else if (ev.type === "error") term.writeln(`\r\n\x1b[31m[terminal error: ${ev.message}]\x1b[0m`);
+      },
+      activeTermId,
+    );
 
     const observer = new ResizeObserver(() => {
       try {
         fit.fit();
-        void backend.resizeTerminal(threadId, term.cols, term.rows);
+        void backend.resizeTerminal(threadId, term.cols, term.rows, activeTermId).catch(report);
       } catch {}
     });
     observer.observe(termHostRef.current);
 
     return () => {
+      if (host.contains(document.activeElement)) leave();
+      host.removeEventListener("focusin", enter);
+      host.removeEventListener("focusout", leave);
       observer.disconnect();
       onDataSub.dispose();
       unsub();
       term.dispose();
     };
-  }, [open, tab, threadId, cwd]);
+  }, [ready, open, tab, threadId, cwd, activeTermId, backend]);
 
   if (!open) return null;
-
-  const diffLines = (diff?.diff ?? "").split("\n");
-
   return (
     <aside
       onClick={() => workspaceStore.setActivePane("inspector")}
-      className={`w-[320px] xl:w-[440px] max-w-[48vw] shrink-0 flex flex-col bg-[var(--bg-panel)] border-l transition-colors ${
+      className={`${overlay ? "absolute inset-y-0 z-30 shadow-2xl right-0 w-[min(92vw,440px)]" : "w-[320px] xl:w-[440px] max-w-[48vw]"} shrink-0 flex flex-col bg-[var(--bg-panel)] border-l transition-colors ${
         active ? "border-l-[var(--border-focus)]" : "border-l-[var(--border)]"
       }`}
     >
       {/* Inspector Tab Bar */}
       <div className="h-10 px-2 flex items-center gap-1 border-b border-[var(--border)] bg-[var(--bg-sidebar)] shrink-0">
-        {(
-          [
-            { id: "diff", label: "Diff", icon: FileDiff },
-            { id: "files", label: "Files", icon: FolderTree },
-            { id: "terminal", label: "Terminal", icon: TerminalIcon },
-          ] as const
-        ).map(({ id, label, icon: Icon }) => (
-          <button
-            key={id}
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              workspaceStore.setInspectorTab(id);
-            }}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded font-mono text-[11px] cursor-pointer transition-colors ${
-              tab === id
-                ? "bg-[var(--accent-soft)] text-[var(--accent)] font-semibold"
-                : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-            }`}
-          >
-            <Icon className="w-3.5 h-3.5" />
-            {label}
-          </button>
-        ))}
+        <div className="flex items-center gap-1 min-w-0 overflow-x-auto">
+          {(
+            [
+              { id: "diff", label: "Diff", icon: FileDiff },
+              { id: "files", label: "Files", icon: FolderTree },
+              { id: "browser", label: "Browser", icon: Globe },
+              { id: "terminal", label: "Terminal", icon: TerminalIcon },
+            ] as const
+          ).map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                workspaceStore.setActivePane("inspector");
+                workspaceStore.setInspectorTab(id);
+              }}
+              className={`inline-flex items-center gap-1 shrink-0 whitespace-nowrap px-1.5 xl:px-2 py-1 rounded font-mono text-[11px] cursor-pointer transition-colors ${
+                tab === id
+                  ? "bg-[var(--accent-soft)] text-[var(--accent)] font-semibold"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              }`}
+            >
+              <Icon className="hidden xl:block w-3.5 h-3.5" />
+              {label}
+            </button>
+          ))}
+        </div>
 
-        <div className="ml-auto flex items-center gap-1">
+        <div className="ml-auto shrink-0 flex items-center gap-1">
           {tab === "diff" && (
             <button
               type="button"
               title="Refresh Diff"
               onClick={(e) => {
                 e.stopPropagation();
-                loadDiff();
+                setRevision((r) => r + 1);
               }}
-              className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+              className="shrink-0 p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${diffLoading ? "animate-spin" : ""}`} />
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
             </button>
           )}
           <button
@@ -222,138 +278,70 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
               e.stopPropagation();
               workspaceStore.toggleInspector();
             }}
-            className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--red)] cursor-pointer"
+            className="shrink-0 p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--red)] cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
           </button>
         </div>
       </div>
 
-      {/* Tab Body */}
       {tab === "diff" && (
-        <div className="flex-1 min-h-0 flex flex-col">
-          <div className="px-3 py-2 border-b border-[var(--border)] bg-[var(--bg-elevated)]/60">
-            <div className="flex items-center justify-between text-[11px] font-mono">
-              <span className="text-[var(--text-primary)] font-semibold truncate">
-                {diff?.title ?? "Working Tree"}
-              </span>
-              <span className="text-[var(--text-muted)]">{diff?.files.length ?? 0} files</span>
-            </div>
-            {diff && diff.files.length > 0 && (
-              <div className="mt-2 space-y-0.5 max-h-32 overflow-y-auto">
-                {diff.files.map((f, idx) => (
-                  <div
-                    key={f.path}
-                    onClick={() => workspaceStore.setInspectorCursor(idx)}
-                    className={`flex items-center gap-2 px-2 py-0.5 rounded font-mono text-[11px] cursor-pointer ${
-                      active && idx === cursor
-                        ? "bg-[var(--bg-active)] text-[var(--text-primary)] ring-1 ring-[var(--border-focus)]"
-                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-                    }`}
-                  >
-                    <FileCode2 className="w-3 h-3 text-[var(--amber)] shrink-0" />
-                    <span className="truncate">{f.path}</span>
-                    <span className="ml-auto shrink-0 flex gap-1.5 text-[10px]">
-                      <span className="text-[var(--green)]">+{f.additions}</span>
-                      <span className="text-[var(--red)]">-{f.deletions}</span>
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-          <div
-            ref={diffScrollRef}
-            data-scroll-pane="inspector"
-            className="flex-1 overflow-auto bg-[var(--bg-status)] p-2.5 font-mono text-[11px] leading-relaxed"
-          >
-            {diffLines.filter(Boolean).length === 0 ? (
-              <div className="py-10 text-center text-[var(--text-muted)]">
-                Working tree is clean.
-              </div>
-            ) : (
-              diffLines.map((line, i) => {
-                const cls = line.startsWith("diff --git")
-                  ? "text-[var(--accent)] font-semibold mt-3 first:mt-0 border-t border-[var(--border)] pt-2 block"
-                  : line.startsWith("+") && !line.startsWith("+++")
-                    ? "text-[var(--green)] bg-[var(--green-soft)] block -mx-2.5 px-2.5"
-                    : line.startsWith("-") && !line.startsWith("---")
-                      ? "text-[var(--red)] bg-[var(--red-soft)] block -mx-2.5 px-2.5"
-                      : line.startsWith("@@")
-                        ? "text-[var(--purple)] block mt-1"
-                        : "text-[var(--text-secondary)] block";
-                return (
-                  <span key={i} className={cls}>
-                    {line || " "}
-                  </span>
-                );
-              })
-            )}
-          </div>
-        </div>
+        <DiffPanel
+          key={key + cwd}
+          {...{ cwd, threadId, cursor, revision, setLoading }}
+          refresh={() => setRevision((r) => r + 1)}
+        />
       )}
-
-      {tab === "files" && (
-        <div className="flex-1 min-h-0 flex flex-col">
-          <div className="p-2 border-b border-[var(--border)]">
-            <input
-              type="text"
-              value={fileQuery}
-              onFocus={() => workspaceStore.setVimMode("INSERT")}
-              onBlur={() => workspaceStore.setVimMode("NORMAL")}
-              onChange={(e) => {
-                setFileQuery(e.target.value);
-                loadFiles(e.target.value);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Escape") {
-                  e.currentTarget.blur();
-                  workspaceStore.setVimMode("NORMAL");
-                }
-              }}
-              placeholder="Filter workspace files..."
-              className="w-full px-2.5 py-1 rounded bg-[var(--bg-elevated)] border border-[var(--border)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-focus)]"
-            />
-          </div>
-          <div className="max-h-44 overflow-y-auto border-b border-[var(--border)] p-1.5 space-y-0.5">
-            {files.map((f, idx) => (
-              <div
-                key={f.path}
-                onClick={() => {
-                  workspaceStore.setInspectorCursor(idx);
-                  openFile(f.path);
-                }}
-                className={`flex items-center gap-2 px-2 py-1 rounded font-mono text-[11px] cursor-pointer ${
-                  f.path === selectedFile
-                    ? "bg-[var(--bg-active)] text-[var(--accent)]"
-                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-                }`}
-              >
-                <FileCode2 className="w-3 h-3 shrink-0" />
-                <span className="truncate">{f.path}</span>
-              </div>
-            ))}
-          </div>
-          <pre
-            data-scroll-pane="inspector"
-            className="flex-1 overflow-auto bg-[var(--bg-status)] p-3 font-mono text-[11px] leading-relaxed text-[var(--text-primary)] whitespace-pre"
-          >
-            {fileContent || "// Select a file with j/k"}
-          </pre>
-        </div>
+      {tab === "files" && <FilesPanel key={key + cwd} {...{ cwd, cursor, fileToOpen, filesMode, grepQuery }} />}
+      {tab === "browser" && (
+        <BrowserPane
+          threadId={threadId}
+          environmentId={environmentId}
+          pendingUrl={browserPendingUrl}
+          onConsumePendingUrl={() => workspaceStore.consumeBrowserPendingUrl()}
+          active={active && tab === "browser"}
+        />
       )}
-
       {tab === "terminal" && (
         <div className="flex-1 min-h-0 flex flex-col bg-[#0b0e14]">
           <div className="px-3 py-1 border-b border-[var(--border)] bg-[var(--bg-status)] text-[10px] font-mono text-[var(--text-muted)] flex items-center justify-between">
             <span className="truncate">{cwd}</span>
             <span>Ctrl+\ Ctrl+n → NORMAL</span>
           </div>
-          <div
-            ref={termHostRef}
-            onClick={() => workspaceStore.setVimMode("INSERT")}
-            className="flex-1 min-h-0 w-full overflow-hidden"
-          />
+          <div className="flex items-center gap-1 px-2 py-1 text-xs font-mono">
+            <div className="flex gap-1 overflow-x-auto">
+              {session.ids.map((id) => (
+                <div key={id} className="flex shrink-0">
+                  <button
+                    className={pill}
+                    aria-pressed={activeTermId === id}
+                    onClick={() => changeSession((current) => current.ids.includes(id) ? { ...current, active: id } : current)}
+                  >
+                    {session.summaries.get(id)?.label || id}
+                  </button>
+                  <button title={`Close ${id}`} onClick={() => void closeTerm(id)}>
+                    ×
+                  </button>
+                </div>
+              ))}
+            </div>
+            <button
+              className={pill}
+              disabled={!threadId || !ready}
+              title="New terminal"
+              onClick={() => changeSession(newTerminal)}
+            >
+              +
+            </button>
+            <button
+              className={pill}
+              disabled={!threadId || !activeTermId}
+              onClick={() => threadId && void backend?.clearTerminal(threadId, activeTermId).catch(report)}
+            >
+              Clear
+            </button>
+          </div>
+          <div ref={termHostRef} className="flex-1 min-h-0 w-full overflow-hidden" />
         </div>
       )}
 
@@ -364,3 +352,489 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
     </aside>
   );
 };
+
+interface Session {
+  ids: string[];
+  active: string;
+  next: number;
+  summaries: Map<string, TerminalSummaryInfo>;
+}
+const emptySession: Session = { ids: [], active: "", next: 1, summaries: new Map() };
+
+function newTerminal(session: Session): Session {
+  let next = session.next;
+  while (session.ids.includes(`term-${next}`)) next++;
+  const active = `term-${next}`;
+  return { ...session, ids: [...session.ids, active], active, next: next + 1 };
+}
+
+function removeTerminal(prev: Record<string, Session>, key: string, id: string) {
+  const current = prev[key];
+  if (!current?.ids.includes(id)) return prev;
+  const ids = current.ids.filter((t) => t !== id);
+  const summaries = new Map(current.summaries);
+  summaries.delete(id);
+  const active = current.active === id ? ids.at(-1) ?? "" : current.active;
+  return { ...prev, [key]: { ...current, ids, summaries, active } };
+}
+const pill =
+  "rounded py-1 px-1.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] aria-pressed:bg-[var(--accent-soft)] aria-pressed:text-[var(--accent)] disabled:opacity-40 cursor-pointer";
+const field =
+  "w-full px-2 py-1.5 rounded bg-[var(--bg-elevated)] border border-[var(--border)] focus:border-[var(--border-focus)] outline-none";
+const inputProps = {
+  onFocus: () => workspaceStore.setVimMode("INSERT"),
+  onBlur: () => workspaceStore.setVimMode("NORMAL"),
+  onKeyDown: (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "Escape") {
+      e.stopPropagation();
+      e.currentTarget.blur();
+    }
+  },
+  className: field,
+};
+function report(error: unknown) {
+  workspaceStore.pushToast(String(error), "error");
+}
+
+function DiffPanel({
+  cwd,
+  threadId,
+  cursor,
+  revision,
+  setLoading,
+  refresh,
+}: Pick<InspectorDrawerProps, "cwd" | "threadId" | "cursor"> & {
+  revision: number;
+  setLoading: (v: boolean) => void;
+  refresh: () => void;
+}) {
+  const backend = workspaceStore.getBackend();
+  const [status, setStatus] = useState<VcsStatusInfo | null>(null);
+  const [diff, setDiff] = useState<DiffPreviewData | null>(null);
+  const [source, setSource] = useState<"working-tree" | "branch-range" | "commits">("working-tree");
+  const [commits, setCommits] = useState<readonly BranchCommitInfo[]>([]);
+  const [sha, setSha] = useState("");
+  const [message, setMessage] = useState("");
+  const [expanded, setExpanded] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const stats = useRef<HTMLDivElement>(null);
+  const viewer = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!backend) return;
+    let alive = true;
+    async function poll() {
+      try {
+        const result = await backend!.getVcsStatus(cwd);
+        if (alive) setStatus(result);
+      } catch {
+        if (alive) setStatus(null);
+      }
+    }
+    void poll();
+    const timer = setInterval(poll, 5000);
+    const unsubscribe = workspaceStore.subscribe(() => {
+      const next = workspaceStore.getState().activeModal;
+      if (previous === "git-branch" && next === null) refresh();
+      previous = next;
+    });
+    let previous = workspaceStore.getState().activeModal;
+    return () => {
+      alive = false;
+      clearInterval(timer);
+      unsubscribe();
+    };
+  }, [cwd, backend, revision]);
+  useEffect(() => {
+    if (!backend || source !== "commits") return;
+    let alive = true;
+    setCommits([]);
+    backend
+      .getBranchCommits(cwd)
+      .then((items) => {
+        if (alive) {
+          setCommits(items);
+          setSha((prev) => (items.some((c) => c.sha === prev) ? prev : (items[0]?.sha ?? "")));
+        }
+      })
+      .catch((err) => {
+        if (alive) report(err);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [source, cwd, backend, revision]);
+  useEffect(() => {
+    setError("");
+    setDiff(null);
+    if (!backend || (source === "commits" && !sha)) return;
+    let alive = true;
+    setLoading(true);
+    backend
+      .getDiffPreview(cwd, {
+        threadId: threadId ?? undefined,
+        ...(source === "commits" ? { commitSha: sha } : { sourceKind: source }),
+      })
+      .then((data) => {
+        if (alive) setDiff(data);
+      })
+      .catch((err) => {
+        if (alive) setError(String(err));
+      })
+      .finally(() => {
+        if (alive) setLoading(false);
+      });
+    return () => {
+      alive = false;
+      setLoading(false);
+    };
+  }, [source, sha, threadId, backend, cwd, revision, setLoading]);
+  async function run(action: "pull" | "commit" | "commit_push" | "commit_push_pr") {
+    if (!backend || busy) return;
+    setBusy(true);
+    try {
+      if (action === "pull") {
+        await backend.gitPull(cwd);
+        workspaceStore.pushToast("Pulled latest changes", "success");
+      } else {
+        const summary = await backend.gitRunAction(cwd, action, message.trim() || undefined, threadId ?? undefined);
+        setMessage("");
+        setExpanded(false);
+        workspaceStore.pushToast(summary || `Completed ${action.replaceAll("_", " + ")}`, "success");
+      }
+      refresh();
+    } catch (err) {
+      report(err);
+    } finally {
+      setBusy(false);
+    }
+  }
+  function jump(i: number) {
+    stats.current?.children[i]?.scrollIntoView({ block: "nearest" });
+    viewer.current?.querySelector<HTMLElement>(`[data-stat="${i}"]`)?.scrollIntoView({ block: "start" });
+  }
+  useEffect(() => {
+    if (diff) jump(cursor);
+  }, [diff, cursor]);
+  let header = -1;
+  return (
+    <div className="flex-1 min-h-0 flex flex-col font-mono text-[11px]">
+      <div className="p-2 border-b border-[var(--border)] space-y-1">
+        <div className="flex items-center gap-1">
+          <button
+            className={pill + " truncate"}
+            title="Switch branch"
+            onClick={() => workspaceStore.setActiveModal("git-branch")}
+          >
+            {status?.branch ?? "Branch"}
+          </button>
+          {status && (
+            <span className="shrink-0 text-[var(--text-muted)]">
+              ↑{status.ahead} ↓{status.behind} · {status.changedFilesCount} dirty
+            </span>
+          )}
+        </div>
+        <button className={pill} disabled={busy} onClick={() => void run("pull")}>
+          Pull
+        </button>
+        <button className={pill} aria-pressed={expanded} onClick={() => setExpanded(!expanded)}>
+          Commit / Push {expanded ? "▴" : "▾"}
+        </button>
+        {expanded && (
+          <div>
+            <input
+              {...inputProps}
+              autoFocus
+              placeholder="Commit message"
+              value={message}
+              onChange={(e) => setMessage(e.target.value)}
+            />
+            {(["commit", "commit_push", "commit_push_pr"] as const).map((action, i) => (
+              <button key={action} disabled={busy} className={pill} onClick={() => void run(action)}>
+                {["Commit", "Commit + Push", "Commit + Push + PR"][i]}
+              </button>
+            ))}
+          </div>
+        )}
+        <div>
+          {(["working-tree", "branch-range", "commits"] as const).map((kind, i) => (
+            <button
+              key={kind}
+              className={pill}
+              aria-pressed={kind === source}
+              onClick={() => {
+                if (kind !== source) {
+                  setSource(kind);
+                  setSha("");
+                  workspaceStore.setInspectorCursor(0);
+                }
+              }}
+            >
+              {["Working Tree", "Branch Range", "Commits"][i]}
+            </button>
+          ))}
+        </div>
+        {source === "commits" && (
+          <div className="max-h-24 overflow-auto">
+            {commits.map((c) => (
+              <button
+                className={pill + " block truncate w-full text-left"}
+                key={c.sha}
+                title={c.sha}
+                aria-pressed={sha === c.sha}
+                onClick={() => {
+                  setSha(c.sha);
+                  workspaceStore.setInspectorCursor(0);
+                }}
+              >
+                {c.sha.slice(0, 8)} {c.subject}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+      <div ref={stats} className="max-h-32 overflow-auto p-1">
+        {diff?.files.map((f, i) => (
+          <button
+            key={f.path}
+            aria-pressed={cursor === i}
+            className={pill + " flex w-full gap-2"}
+            onClick={() => {
+              workspaceStore.setInspectorCursor(i);
+              jump(i);
+            }}
+          >
+            <span className="truncate">{f.path}</span>
+            <span className="ml-auto text-[var(--green)]">+{f.additions}</span>
+            <span className="text-[var(--red)]">-{f.deletions}</span>
+          </button>
+        ))}
+      </div>
+      <div
+        ref={viewer}
+        data-scroll-pane="inspector"
+        className="flex-1 overflow-auto bg-[var(--bg-status)] p-2 whitespace-pre leading-relaxed"
+      >
+        {error ||
+          (diff
+            ? diff.diff
+              ? diff.diff.split("\n").map((line, i) => {
+                  if (line.startsWith("diff --git")) {
+                    const fallback = ++header;
+                    const found = diff.files.findIndex((f) => line.endsWith(" b/" + f.path));
+                    const index = found < 0 ? fallback : found;
+                    return (
+                      <button
+                        key={i}
+                        data-stat={index}
+                        className="block font-bold text-[var(--accent)] hover:underline"
+                        onClick={() => {
+                          workspaceStore.setInspectorCursor(index);
+                          jump(index);
+                        }}
+                      >
+                        {line}
+                      </button>
+                    );
+                  }
+                  return (
+                    <div
+                      key={i}
+                      className={
+                        line.startsWith("@@")
+                          ? "text-[var(--purple)]"
+                          : line.startsWith("+")
+                            ? "text-[var(--green)] bg-[var(--green-soft)]"
+                            : line.startsWith("-")
+                              ? "text-[var(--red)] bg-[var(--red-soft)]"
+                              : "text-[var(--text-secondary)]"
+                      }
+                    >
+                      {line || " "}
+                    </div>
+                  );
+                })
+              : "No changes"
+            : source === "commits" && !sha
+              ? "Select a commit"
+              : "Loading…")}
+        {diff?.truncated && <div>Diff truncated</div>}
+      </div>
+    </div>
+  );
+}
+
+type FileRow = { path: string; line?: number; text?: string; directory?: boolean };
+function FilesPanel({
+  cwd,
+  cursor,
+  fileToOpen,
+  filesMode,
+  grepQuery,
+}: Pick<InspectorDrawerProps, "cwd" | "cursor" | "fileToOpen" | "filesMode" | "grepQuery">) {
+  const backend = workspaceStore.getBackend();
+  const grep = filesMode === "grep";
+  const [filter, setFilter] = useState("");
+  const [folder, setFolder] = useState("");
+  const query = grep ? grepQuery : filter;
+  const [rows, setRows] = useState<readonly FileRow[]>([]);
+  const [linked, setLinked] = useState<string | null>(grep ? null : fileToOpen);
+  const [content, setContent] = useState<string | null>(null);
+  const match = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const code = useRef<HTMLDivElement>(null);
+  const selected = linked ? { path: linked, line: undefined } : rows[cursor];
+  const path = selected && !selected.directory ? selected.path : null;
+  const line = selected?.line;
+  const lastCursor = useRef(cursor);
+  useEffect(() => {
+    lastCursor.current = 0;
+    setLinked(null);
+    workspaceStore.setInspectorCursor(0);
+  }, [query, folder, grep]);
+  useEffect(() => {
+    if (!grep && fileToOpen) setLinked(fileToOpen);
+  }, [fileToOpen, grep]);
+  useEffect(() => {
+    list.current?.children[cursor]?.scrollIntoView({ block: "nearest" });
+  }, [cursor, rows]);
+  useEffect(() => {
+    if (lastCursor.current !== cursor && workspaceStore.getState().inspectorCursor === cursor) setLinked(null);
+    lastCursor.current = cursor;
+  }, [cursor]);
+  useEffect(() => {
+    if (!backend) return;
+    let alive = true;
+    setRows([]);
+    const timer = setTimeout(
+      async () => {
+        try {
+          const prefix = !query && folder ? folder + "/" : "";
+          const results = grep
+            ? await backend.searchContents(cwd, query)
+            : (await backend.listFiles(prefix ? cwd + "/" + folder : cwd, query)).map((f) => ({
+                path: prefix + f.path,
+                directory: f.kind === "directory",
+              }));
+          if (alive) setRows(results);
+        } catch (err) {
+          if (alive) report(err);
+        }
+      },
+      query ? 200 : 0,
+    );
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [backend, query, folder, grep, cwd]);
+  useEffect(() => {
+    setContent(null);
+    if (!backend || !path) return;
+    let alive = true;
+    backend
+      .readFile(cwd, path)
+      .then((data) => {
+        if (alive) setContent(data);
+      })
+      .catch((err) => {
+        if (alive) setContent(String(err));
+      });
+    return () => {
+      alive = false;
+    };
+  }, [cwd, path, backend]);
+  useEffect(() => {
+    if (match.current) match.current.scrollIntoView({ block: "center" });
+    else code.current?.scrollTo(0, 0);
+  }, [content, line, path]);
+  return (
+    <div className="flex-1 min-h-0 flex flex-col font-mono text-[11px]">
+      <div className="p-2 space-y-1">
+        {(["tree", "grep"] as const).map((mode) => (
+          <button
+            key={mode}
+            className={pill}
+            aria-pressed={mode === filesMode}
+            onClick={() => workspaceStore.setInspectorFilesMode(mode)}
+          >
+            {mode === "tree" ? "Files" : "Grep"}
+          </button>
+        ))}
+        <input
+          key={filesMode}
+          {...inputProps}
+          autoFocus={grep}
+          value={query}
+          placeholder={grep ? "Search file contents…" : "Filter workspace files…"}
+          onChange={(e) =>
+            grep ? workspaceStore.setInspectorGrepQuery(e.target.value) : setFilter(e.target.value)
+          }
+        />
+        {!grep && !filter && folder && (
+          <button className={pill} onClick={() => setFolder(folder.split("/").slice(0, -1).join("/"))}>
+            ↑ {folder}
+          </button>
+        )}
+      </div>
+      <div ref={list} className="max-h-44 overflow-auto border-b border-[var(--border)] px-1">
+        {rows.map((row, i) => (
+          <button
+            key={i}
+            className={pill + " block text-left w-full truncate"}
+            aria-pressed={!linked && cursor === i}
+            onClick={() => {
+              setLinked(null);
+              if (row.directory) {
+                setFilter("");
+                setFolder(row.path);
+              } else workspaceStore.setInspectorCursor(i);
+            }}
+          >
+            {row.directory ? "▸ " : ""}
+            {row.path}
+            {row.line && <span className="text-[var(--cyan)]">:{row.line}</span>}
+            {row.text && <div className="truncate text-[var(--text-muted)]">{row.text.trim()}</div>}
+          </button>
+        ))}
+      </div>
+      {path && (
+        <div className="flex items-center px-2 py-1">
+          <span className="truncate" title={path}>
+            {path}
+          </span>
+          <button
+            className={pill + " ml-auto shrink-0"}
+            onClick={() =>
+              void backend?.openInEditor(path.startsWith("/") ? path : cwd + "/" + path).catch(report)
+            }
+          >
+            Open in Editor
+          </button>
+        </div>
+      )}
+      <div
+        ref={code}
+        data-scroll-pane="inspector"
+        className="flex-1 overflow-auto whitespace-pre leading-relaxed bg-[var(--bg-status)] p-2"
+      >
+        {content === null
+          ? path
+            ? "Loading…"
+            : "Select a file"
+          : content.split("\n").map((text, i) => (
+              <div
+                key={i}
+                ref={line === i + 1 ? match : null}
+                className={line === i + 1 ? "bg-[var(--accent-soft)] text-[var(--accent)] w-max min-w-full" : ""}
+              >
+                <span className="select-none inline-block text-right w-10 mr-3 text-[var(--text-muted)]">
+                  {i + 1}
+                </span>
+                {text}
+              </div>
+            ))}
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,384 @@
+import {
+  createContext,
+  memo,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { createPortal } from "react-dom";
+import Markdown, { defaultUrlTransform, type Components } from "react-markdown";
+import remarkGfm from "remark-gfm";
+import { Check, Copy, ExternalLink, Maximize2, X } from "lucide-react";
+import { workspaceStore } from "../state/store";
+
+export function Viewer({
+  title,
+  children,
+  close,
+}: {
+  title: string;
+  children: ReactNode;
+  close: () => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = ref.current!;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+  return createPortal(
+    <dialog
+      ref={ref}
+      aria-label={title}
+      onKeyDown={(e) => e.stopPropagation()}
+      onCancel={(e) => {
+        e.preventDefault();
+        close();
+      }}
+      onClick={(e) => e.stopPropagation()}
+      className="m-auto w-[96vw] h-[94vh] rounded-xl border border-slate-700 bg-[#10141c] text-white backdrop:bg-black/80"
+    >
+      <div className="flex h-full flex-col">
+        <header className="flex items-center gap-2 p-3 border-b border-slate-700 text-sm">
+          <span className="truncate">{title}</span>
+          <button className="ml-auto" aria-label="Close viewer" onClick={close}>
+            <X size={18} />
+          </button>
+        </header>
+        <div className="flex-1 min-h-0 overflow-auto grid place-items-center">
+          {children}
+        </div>
+      </div>
+    </dialog>,
+    document.body,
+  );
+}
+
+function loadMermaid() {
+  return import("mermaid").then(({ default: mermaid }) => {
+    mermaid.initialize({
+      startOnLoad: false,
+      theme: "dark",
+      securityLevel: "strict",
+    });
+    return mermaid;
+  });
+}
+let engine: ReturnType<typeof loadMermaid> | undefined;
+let diagramId = 0;
+function Block({ code, language }: { code: string; language: string }) {
+  const diagram = language.toLowerCase() === "mermaid";
+  const [source, setSource] = useState(false),
+    [wrap, setWrap] = useState(false),
+    [copied, setCopied] = useState(false),
+    [full, setFull] = useState(false);
+  const [svg, setSvg] = useState<string | null>(null);
+  useEffect(() => {
+    if (!diagram) return;
+    let active = true;
+    setSvg(null);
+    const timer = setTimeout(async () => {
+      try {
+        const mermaid = await (engine ??= loadMermaid());
+        if (!active) return;
+        const result = await mermaid.render("viDiagram" + ++diagramId, code);
+        if (active)
+          setSvg(
+            "data:image/svg+xml;charset=utf-8," +
+              encodeURIComponent(result.svg),
+          );
+      } catch {
+        if (active) setSvg("");
+      }
+    }, 180);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [code, diagram]);
+  useEffect(() => {
+    if (copied) {
+      const timer = setTimeout(() => setCopied(false), 1600);
+      return () => clearTimeout(timer);
+    }
+  }, [copied]);
+  const showCode = !diagram || source || !svg;
+  const content = showCode ? (
+    <pre
+      style={{
+        whiteSpace: wrap ? "pre-wrap" : "pre",
+        overflowWrap: wrap ? "anywhere" : "normal",
+        margin: 0,
+        border: 0,
+      }}
+      className="w-full p-3 overflow-auto"
+    >
+      <code>{code}</code>
+    </pre>
+  ) : (
+    <img
+      className="w-full object-contain bg-[#131820] p-3"
+      src={svg}
+      alt="Mermaid diagram"
+    />
+  );
+  return (
+    <section className="my-3 overflow-hidden rounded-lg border border-[var(--border)]">
+      <header className="flex flex-wrap items-center gap-3 px-3 py-2 text-[11px] font-mono bg-[var(--bg-panel)] text-[var(--text-secondary)]">
+        <span className="rounded bg-[var(--bg-elevated)] px-1.5 text-[var(--cyan)]">
+          {language || "text"}
+        </span>
+        {diagram &&
+          ["Diagram", "Source"].map((label, i) => (
+            <button
+              key={label}
+              aria-pressed={source === !!i}
+              className="aria-pressed:text-[var(--accent)]"
+              onClick={() => setSource(!!i)}
+            >
+              {label}
+            </button>
+          ))}
+        <span className="flex-1" />
+        {showCode && (
+          <button
+            aria-pressed={wrap}
+            className="aria-pressed:text-[var(--accent)]"
+            onClick={() => setWrap(!wrap)}
+          >
+            Wrap
+          </button>
+        )}
+        <button
+          className="flex gap-1 items-center"
+          onClick={async () => {
+            try {
+              await navigator.clipboard.writeText(code);
+              setCopied(true);
+            } catch {
+              workspaceStore.pushToast("Copy failed", "error");
+            }
+          }}
+        >
+          {copied ? <Check size={13} /> : <Copy size={13} />}{" "}
+          {copied ? "Copied" : diagram ? "Copy Mermaid" : "Copy"}
+        </button>
+        {diagram && (
+          <button title="Expand fullscreen" onClick={() => setFull(true)}>
+            <Maximize2 size={14} />
+          </button>
+        )}
+      </header>
+      {content}
+      {diagram && !source && !svg && (
+        <div className="px-3 py-1 text-xs text-[var(--text-muted)]">
+          {svg === null
+            ? "Rendering diagram…"
+            : "Waiting for valid Mermaid syntax"}
+        </div>
+      )}
+      {full && (
+        <Viewer title="Mermaid" close={() => setFull(false)}>
+          {content}
+        </Viewer>
+      )}
+    </section>
+  );
+}
+
+function decode(value: string) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+export function Media({
+  threadId,
+  src,
+  alt = "",
+}: {
+  threadId: string;
+  src: string;
+  alt?: string;
+}) {
+  const direct = /^(https?:|data:)/i.test(src);
+  const [asset, setAsset] = useState<string | null>();
+  const [full, setFull] = useState(false);
+  useEffect(() => {
+    if (direct || !src) return;
+    let active = true;
+    setAsset(undefined);
+    const path = decode(src.replace(/^file:\/\//i, ""));
+    void workspaceStore
+      .getBackend()
+      ?.createAssetUrl({ _tag: "media-file", threadId, path })
+      .then((url) => {
+        if (active) setAsset(url);
+      })
+      .catch(() => {
+        if (active) setAsset(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [direct, threadId, src]);
+  const url = direct ? src : asset;
+  if (!url)
+    return (
+      <span className="text-xs opacity-70">
+        {alt || "Media"} · {asset === null ? "unavailable" : "loading…"}
+      </span>
+    );
+  if (/\.(mp4|webm|mov)(?:[?#]|$)|^data:video\//i.test(src))
+    return (
+      <video
+        src={url}
+        controls
+        className="max-h-96 rounded-lg border border-[var(--border)]"
+      />
+    );
+  if (/\.(mp3|wav|ogg|m4a|flac)(?:[?#]|$)|^data:audio\//i.test(src))
+    return <audio src={url} controls />;
+  return (
+    <>
+      <button
+        className="cursor-zoom-in max-w-full"
+        aria-label={"Expand " + (alt || "image")}
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setFull(true);
+        }}
+      >
+        <img
+          src={url}
+          alt={alt}
+          className="max-h-96 rounded-lg border border-[var(--border)]"
+        />
+      </button>
+      {full && (
+        <Viewer title={alt || "Image"} close={() => setFull(false)}>
+          <img src={url} alt={alt} className="max-h-[85vh] object-contain" />
+        </Viewer>
+      )}
+    </>
+  );
+}
+
+const Context = createContext({ threadId: "", cwd: "" });
+const components: Components = {
+  pre({ node, children }) {
+    const code = node?.children[0];
+    if (code?.type !== "element" || code.children[0]?.type !== "text")
+      return <pre>{children}</pre>;
+    const language = String(code.properties.className ?? "").replace(
+      /^language-/,
+      "",
+    );
+    return (
+      <Block
+        code={code.children[0].value.replace(/\n$/, "")}
+        language={language}
+      />
+    );
+  },
+  img: function InlineMedia({ src, alt }) {
+    const { threadId } = useContext(Context);
+    return typeof src === "string" && src ? (
+      <Media key={src} src={src} threadId={threadId} alt={alt} />
+    ) : (
+      alt
+    );
+  },
+  a: function Link({ href = "", children }) {
+    const { cwd } = useContext(Context);
+    if (/^file:\/\/|^\//i.test(href)) {
+      const path = decode(href.replace(/^file:\/\//i, "")).replace(
+        /(:\d+(:\d+)?|#L\d+)$/,
+        "",
+      );
+      const relative = path.startsWith(cwd + "/")
+        ? path.slice(cwd.length + 1)
+        : path;
+      return (
+        <span className="group/file">
+          <a
+            href={href}
+            onClick={(e) => {
+              e.preventDefault();
+              workspaceStore.openFileInInspector(relative);
+            }}
+          >
+            {children}
+          </a>
+          <button
+            title="Open in external editor"
+            className="ml-1 opacity-0 group-hover/file:opacity-100 focus:opacity-100"
+            onClick={() =>
+              void workspaceStore
+                .getBackend()
+                ?.openInEditor(path)
+                .catch(() =>
+                  workspaceStore.pushToast("Could not open editor", "error"),
+                )
+            }
+          >
+            <ExternalLink size={12} />
+          </button>
+        </span>
+      );
+    }
+    return (
+      <a
+        href={href || undefined}
+        onClick={(e) => {
+          if (/^t3-thread:\/\//i.test(href)) {
+            e.preventDefault();
+            const id = href.split(/[?#]/)[0].split("/").filter(Boolean).at(-1);
+            if (id) workspaceStore.openThread(decode(id), { focus: true });
+          } else if (/^https?:\/\//i.test(href)) {
+            e.preventDefault();
+            if (e.ctrlKey || e.metaKey) {
+              if (window.desktopBridge?.openExternal)
+                void window.desktopBridge.openExternal(href);
+              else window.open(href, "_blank", "noopener,noreferrer");
+            } else workspaceStore.openBrowserUrl(href);
+          }
+        }}
+      >
+        {children}
+      </a>
+    );
+  },
+};
+export const RichMarkdown = memo(function RichMarkdown({
+  threadId,
+  cwd,
+  children,
+}: {
+  threadId: string;
+  cwd: string;
+  children: string;
+}) {
+  return (
+    <Context.Provider value={{ threadId, cwd }}>
+      <div className="vi-prose min-w-0 break-words">
+        <Markdown
+          remarkPlugins={[remarkGfm]}
+          components={components}
+          urlTransform={(url, key) =>
+            /^(file|t3-thread):\/\//i.test(url) ||
+            (key === "src" && /^data:(image|video|audio)\//i.test(url))
+              ? url
+              : defaultUrlTransform(url)
+          }
+        >
+          {children}
+        </Markdown>
+      </div>
+    </Context.Provider>
+  );
+});

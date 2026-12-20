@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { ApprovalDecision } from "../protocol/types";
 import { parseExCommand } from "../vim/commands";
 import { INITIAL_KEY_ENGINE_STATE, processNormalKey } from "../vim/keyEngine";
 import type { KeyEngineState, PaneId, VimAction } from "../vim/types";
@@ -6,11 +7,14 @@ import { isThreadAttention, useWorkspaceState, workspaceStore } from "../state/s
 import { FuzzyFinder } from "./FuzzyFinder";
 import { InspectorDrawer } from "./InspectorDrawer";
 import {
+  AddProjectModal,
   ConnectionModal,
+  GitBranchModal,
   HelpModal,
   ModelPickerModal,
   NewThreadModal,
   RenameThreadModal,
+  ThreadSearchModal,
 } from "./Modals";
 import { Sidebar, buildSidebarRows } from "./Sidebar";
 import { StatusLine } from "./StatusLine";
@@ -21,13 +25,53 @@ function isEditableElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   if (target.isContentEditable) return true;
   const tag = target.tagName;
-  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tag === "WEBVIEW";
 }
 
 export const App: React.FC = () => {
   const state = useWorkspaceState();
+  const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
+  const overlay = viewportWidth < 960;
+  useEffect(() => {
+    const resize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener("resize", resize);
+    resize();
+    return () => window.removeEventListener("resize", resize);
+  }, []);
+
+  const { sidebarOpen, inspectorOpen, activePane } = state;
+  const previous = useRef({ sidebarOpen, inspectorOpen, activePane, overlay: false });
+  React.useLayoutEffect(() => {
+    const prev = previous.current;
+    previous.current = { sidebarOpen, inspectorOpen, activePane, overlay };
+    if (!overlay || workspaceStore.getState() !== state) return;
+    if (sidebarOpen && inspectorOpen) {
+      if (!prev.sidebarOpen || (prev.inspectorOpen && activePane === "sidebar")) {
+        workspaceStore.toggleInspector();
+        workspaceStore.setActivePane("sidebar");
+      } else {
+        workspaceStore.toggleSidebar();
+        workspaceStore.setActivePane("inspector");
+      }
+    } else if (sidebarOpen || inspectorOpen) {
+      const drawer = sidebarOpen ? "sidebar" : "inspector";
+      if (!prev.overlay || !(sidebarOpen ? prev.sidebarOpen : prev.inspectorOpen)) {
+        workspaceStore.setActivePane(drawer);
+      } else if (prev.activePane === drawer && (activePane === "primary" || activePane === "secondary")) {
+        if (sidebarOpen) workspaceStore.toggleSidebar();
+        else workspaceStore.toggleInspector();
+      }
+    }
+  }, [overlay, sidebarOpen, inspectorOpen, activePane, state]);
+
+  const closeOverlay = useCallback(() => {
+    if (sidebarOpen) workspaceStore.toggleSidebar();
+    else if (inspectorOpen) workspaceStore.toggleInspector();
+  }, [sidebarOpen, inspectorOpen]);
+
   const [keyState, setKeyState] = useState<KeyEngineState>(INITIAL_KEY_ENGINE_STATE);
   const [commandText, setCommandText] = useState("");
+  const [renameThreadId, setRenameThreadId] = useState<string | null>(null);
   const primaryComposerRef = useRef<HTMLTextAreaElement | null>(null);
   const secondaryComposerRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -50,6 +94,7 @@ export const App: React.FC = () => {
         state.sidebarFilter,
         state.sidebarSearch,
         state.collapsedProjects,
+        state.sidebarViewMode,
       ),
     [
       state.projects,
@@ -58,6 +103,7 @@ export const App: React.FC = () => {
       state.sidebarFilter,
       state.sidebarSearch,
       state.collapsedProjects,
+      state.sidebarViewMode,
     ],
   );
 
@@ -66,6 +112,32 @@ export const App: React.FC = () => {
   const focusedThreadId = workspaceStore.getFocusedThreadId();
   const focusedThread = workspaceStore.getThreadById(focusedThreadId);
   const focusedCwd = workspaceStore.getThreadCwd(focusedThreadId);
+
+  const renameThread = renameThreadId === null ? focusedThread : workspaceStore.getThreadById(renameThreadId);
+
+  const sidebarCursor = Math.min(state.sidebarCursor, Math.max(0, sidebarRows.length - 1));
+  const targetThreadFromContext = useCallback(() => {
+    const row = state.activePane === "sidebar" ? sidebarRows[sidebarCursor] : null;
+    return row?.kind === "thread" ? row.thread : focusedThread;
+  }, [state.activePane, sidebarRows, sidebarCursor, focusedThread]);
+
+  const renameFromContext = useCallback((title?: string) => {
+    const target = targetThreadFromContext();
+    if (!target) return;
+    if (title) {
+      void workspaceStore.updateThread(target.id, { type: "rename", title });
+      workspaceStore.pushToast(`Renamed → ${title}`, "success");
+    } else {
+      setRenameThreadId(target.id);
+      workspaceStore.setActiveModal("rename");
+    }
+  }, [targetThreadFromContext]);
+
+  useEffect(() => {
+    if (state.activeModal !== "rename") setRenameThreadId(null);
+    else if (renameThreadId === null) setRenameThreadId(targetThreadFromContext()?.id ?? null);
+    else if (!renameThread) workspaceStore.setActiveModal(null);
+  }, [state.activeModal, renameThreadId, renameThread, targetThreadFromContext]);
 
   const visiblePaneOrder = useMemo<PaneId[]>(() => {
     const order: PaneId[] = [];
@@ -79,7 +151,12 @@ export const App: React.FC = () => {
   const executeExCommand = useCallback(
     (raw: string) => {
       const parsed = parseExCommand(raw);
+      if (parsed.kind === "thread" && parsed.action === "rename") return renameFromContext(parsed.arg);
+      if (/^:?rename$/i.test(raw.trim())) return renameFromContext();
       const activeTid = workspaceStore.getFocusedThreadId();
+      const cwd = workspaceStore.getThreadCwd(activeTid);
+      const backend = workspaceStore.getBackend();
+
       switch (parsed.kind) {
         case "new":
           if (parsed.title && state.projects[0]) {
@@ -105,6 +182,44 @@ export const App: React.FC = () => {
             workspaceStore.setActivePane("inspector");
           }
           break;
+        case "browser":
+          workspaceStore.openBrowserUrl(parsed.url);
+          break;
+        case "grep":
+          workspaceStore.openGrepInInspector(parsed.query);
+          break;
+        case "project":
+          if (parsed.path) {
+            void workspaceStore.addProject(parsed.path);
+          } else {
+            workspaceStore.setActiveModal("add-project");
+          }
+          break;
+        case "git":
+          if (parsed.action === "branches") {
+            workspaceStore.setActiveModal("git-branch");
+          } else if (parsed.action === "pull" && backend) {
+            void backend
+              .gitPull(cwd)
+              .then(() => workspaceStore.pushToast("Pulled latest changes", "success"))
+              .catch((err) =>
+                workspaceStore.pushToast(
+                  `Pull failed: ${err instanceof Error ? err.message : String(err)}`,
+                  "error",
+                ),
+              );
+          } else if (parsed.action === "commit" && backend) {
+            void backend
+              .gitRunAction(cwd, "commit", parsed.message, activeTid ?? undefined)
+              .then((summary) => workspaceStore.pushToast(summary || "Committed changes", "success"))
+              .catch((err) =>
+                workspaceStore.pushToast(
+                  `Commit failed: ${err instanceof Error ? err.message : String(err)}`,
+                  "error",
+                ),
+              );
+          }
+          break;
         case "thread":
           if (!activeTid) break;
           if (parsed.action === "archive") {
@@ -120,9 +235,15 @@ export const App: React.FC = () => {
             void workspaceStore.updateThread(activeTid, { type: "pin", pinned: !t?.pinnedAt });
           } else if (parsed.action === "stop") {
             void workspaceStore.stopThread(activeTid);
-          } else if (parsed.action === "rename" && parsed.arg) {
-            void workspaceStore.updateThread(activeTid, { type: "rename", title: parsed.arg });
-            workspaceStore.pushToast(`Renamed → ${parsed.arg}`, "success");
+          } else if (parsed.action === "fork") {
+            void workspaceStore.forkThread(activeTid);
+          } else if (parsed.action === "delete") {
+            if (window.confirm("Delete this thread permanently?")) {
+              void workspaceStore.deleteThread(activeTid);
+            }
+          } else if (parsed.action === "unread") {
+            void workspaceStore.updateThread(activeTid, { type: "markUnread" });
+            workspaceStore.pushToast("Marked unread", "info");
           }
           break;
         case "model":
@@ -172,14 +293,17 @@ export const App: React.FC = () => {
           break;
       }
     },
-    [state.projects, state.inspectorOpen, state.theme],
+    [state.projects, state.inspectorOpen, state.theme, renameFromContext],
   );
 
   const dispatchVimAction = useCallback(
     (action: VimAction) => {
       const pane = state.activePane;
-      const paneKey = pane === "secondary" ? "secondary" : "primary";
-      const activeTid = pane === "secondary" ? state.secondaryThreadId : state.primaryThreadId;
+      const paneKey =
+        pane === "primary" || pane === "secondary"
+          ? pane
+          : focusedThreadId && focusedThreadId === state.secondaryThreadId ? "secondary" : "primary";
+      const activeTid = focusedThreadId;
       const activeItems = activeTid ? state.projections[activeTid]?.items ?? [] : [];
 
       switch (action.type) {
@@ -280,7 +404,7 @@ export const App: React.FC = () => {
               .filter(({ item }) => {
                 if (action.kind === "message") return item.type === "user_message" || item.type === "assistant_message";
                 if (action.kind === "tool") return item.type === "command_execution" || item.type === "file_change" || item.type === "dynamic_tool";
-                if (action.kind === "error") return item.type === "error" || item.type === "approval_request";
+                if (action.kind === "error") return item.type === "error" || item.type === "approval_request" || item.type === "user_input_request";
                 return true;
               });
             if (matches.length === 0) break;
@@ -338,18 +462,19 @@ export const App: React.FC = () => {
         case "sidebar.cycleFilter":
           workspaceStore.cycleSidebarFilter();
           break;
+        case "sidebar.toggleViewMode":
+          workspaceStore.toggleSidebarViewMode();
+          break;
         case "thread.new":
           workspaceStore.setActiveModal(action.worktree ? "new-worktree" : "new-thread");
           break;
         case "thread.pinToggle": {
-          const row = pane === "sidebar" ? sidebarRows[state.sidebarCursor] : null;
-          const t = row?.kind === "thread" ? row.thread : focusedThread;
+          const t = targetThreadFromContext();
           if (t) void workspaceStore.updateThread(t.id, { type: "pin", pinned: !t.pinnedAt });
           break;
         }
         case "thread.settleToggle": {
-          const row = pane === "sidebar" ? sidebarRows[state.sidebarCursor] : null;
-          const t = row?.kind === "thread" ? row.thread : focusedThread;
+          const t = targetThreadFromContext();
           if (t) {
             void workspaceStore.updateThread(t.id, { type: "settle", settled: !t.settledAt });
             workspaceStore.pushToast(t.settledAt ? "Thread unsettled" : "Thread settled", "success");
@@ -357,16 +482,35 @@ export const App: React.FC = () => {
           break;
         }
         case "thread.archive": {
-          const row = pane === "sidebar" ? sidebarRows[state.sidebarCursor] : null;
-          const t = row?.kind === "thread" ? row.thread : focusedThread;
+          const t = targetThreadFromContext();
           if (t) {
             void workspaceStore.updateThread(t.id, { type: "archive", archived: !t.archivedAt });
             workspaceStore.pushToast(t.archivedAt ? "Thread restored" : "Thread archived", "info");
           }
           break;
         }
+        case "thread.fork": {
+          const t = targetThreadFromContext();
+          if (t) void workspaceStore.forkThread(t.id);
+          break;
+        }
+        case "thread.delete": {
+          const t = targetThreadFromContext();
+          if (t && window.confirm(`Delete thread "${t.title}"?`)) {
+            void workspaceStore.deleteThread(t.id);
+          }
+          break;
+        }
+        case "thread.markUnread": {
+          const t = targetThreadFromContext();
+          if (t) {
+            void workspaceStore.updateThread(t.id, { type: "markUnread" });
+            workspaceStore.pushToast("Marked unread", "info");
+          }
+          break;
+        }
         case "thread.rename":
-          workspaceStore.setActiveModal("rename");
+          renameFromContext();
           break;
         case "thread.stop":
           if (focusedThreadId) void workspaceStore.stopThread(focusedThreadId);
@@ -395,16 +539,13 @@ export const App: React.FC = () => {
             (i) => i.type === "approval_request" && (i.status === "waiting" || i.status === "running"),
           );
           if (pendingApproval && pendingApproval.type === "approval_request") {
-            void workspaceStore.respondToApproval(
-              focusedThreadId,
-              pendingApproval.requestId,
-              action.type === "thread.approve" ? "accept" : "decline",
-            );
+            const decision: ApprovalDecision = action.type === "thread.approve" ? "accept" : "decline";
+            void workspaceStore.respondToRequest(focusedThreadId, pendingApproval.requestId, decision);
           }
           break;
         }
         case "mode.insert": {
-          const ref = pane === "secondary" ? secondaryComposerRef : primaryComposerRef;
+          const ref = paneKey === "secondary" ? secondaryComposerRef : primaryComposerRef;
           workspaceStore.setVimMode("INSERT");
           setTimeout(() => {
             const el = ref.current;
@@ -433,6 +574,9 @@ export const App: React.FC = () => {
         case "inspector.nextTab":
           workspaceStore.nextInspectorTab();
           break;
+        case "inspector.grep":
+          workspaceStore.openGrepInInspector();
+          break;
         case "modal.open":
           workspaceStore.setActiveModal(action.modal);
           break;
@@ -452,7 +596,8 @@ export const App: React.FC = () => {
     },
     [
       state.activePane,
-      state.primaryThreadId,
+      targetThreadFromContext,
+      renameFromContext,
       state.secondaryThreadId,
       state.projections,
       state.sidebarCursor,
@@ -471,11 +616,24 @@ export const App: React.FC = () => {
   // Global Vim key listener
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      // Allow modals & inline inputs to own keys when active
-      if (state.activeModal !== null) return;
+      if (state.activeModal !== null) {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          workspaceStore.setActiveModal(null);
+        }
+        return;
+      }
       if (state.vimMode === "COMMAND" || state.vimMode === "SEARCH") return;
 
-      // Global Escape from any focused input back to NORMAL mode
+      if (overlay && (sidebarOpen || inspectorOpen) && state.vimMode === "NORMAL" && event.key === "Escape") {
+        event.preventDefault();
+        (document.activeElement as HTMLElement | null)?.blur?.();
+        closeOverlay();
+        setKeyState(INITIAL_KEY_ENGINE_STATE);
+        return;
+      }
+
       if (state.vimMode === "INSERT" || isEditableElement(event.target)) {
         if (event.key === "Escape" || (event.ctrlKey && event.key === "[")) {
           event.preventDefault();
@@ -510,14 +668,23 @@ export const App: React.FC = () => {
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [keyState, state.vimMode, state.activePane, state.activeModal, dispatchVimAction]);
+  }, [keyState, state.vimMode, state.activePane, state.activeModal, dispatchVimAction, overlay, sidebarOpen, inspectorOpen, closeOverlay]);
 
   return (
     <div className="h-dvh w-dvw flex flex-col overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
       {/* Main Orca-inspired Split Workspace */}
-      <main className="flex-1 min-h-0 flex overflow-hidden">
+      <main className="relative flex-1 min-h-0 flex overflow-hidden">
+        {overlay && (sidebarOpen || inspectorOpen) && (
+          <button
+            aria-label="Close drawer"
+            className="absolute inset-0 bg-black/40 z-20"
+            onClick={closeOverlay}
+          />
+        )}
         {state.sidebarOpen && (
           <Sidebar
+            overlay={overlay}
+            viewMode={state.sidebarViewMode}
             projects={state.projects}
             threads={state.threads}
             archivedThreads={state.archivedThreads}
@@ -526,7 +693,7 @@ export const App: React.FC = () => {
             active={state.activePane === "sidebar"}
             filter={state.sidebarFilter}
             search={state.sidebarSearch}
-            cursor={Math.min(state.sidebarCursor, Math.max(0, sidebarRows.length - 1))}
+            cursor={sidebarCursor}
             collapsedProjects={state.collapsedProjects}
             rows={sidebarRows}
           />
@@ -561,12 +728,18 @@ export const App: React.FC = () => {
         </div>
 
         <InspectorDrawer
+          overlay={overlay}
           open={state.inspectorOpen}
           active={state.activePane === "inspector"}
           tab={state.inspectorTab}
           cursor={state.inspectorCursor}
           threadId={focusedThreadId}
           cwd={focusedCwd}
+          environmentId={state.serverConfig?.environmentId}
+          fileToOpen={state.inspectorFileToOpen}
+          filesMode={state.inspectorFilesMode}
+          grepQuery={state.inspectorGrepQuery}
+          browserPendingUrl={state.browserPendingUrl}
         />
       </main>
 
@@ -654,7 +827,23 @@ export const App: React.FC = () => {
 
       <RenameThreadModal
         open={state.activeModal === "rename"}
-        thread={focusedThread}
+        thread={renameThread}
+        onClose={() => workspaceStore.setActiveModal(null)}
+      />
+
+      <AddProjectModal
+        open={state.activeModal === "add-project"}
+        onClose={() => workspaceStore.setActiveModal(null)}
+      />
+
+      <GitBranchModal
+        open={state.activeModal === "git-branch"}
+        cwd={focusedCwd}
+        onClose={() => workspaceStore.setActiveModal(null)}
+      />
+
+      <ThreadSearchModal
+        open={state.activeModal === "thread-search"}
         onClose={() => workspaceStore.setActiveModal(null)}
       />
 

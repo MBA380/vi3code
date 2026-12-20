@@ -44,9 +44,7 @@ class MockWebSocket {
   }
 }
 
-describe("T3LiveBackend subscribeShell enrichment handling", () => {
-  const originalWs = globalThis.WebSocket;
-  const originalFetch = globalThis.fetch;
+describe("T3LiveBackend", () => {
 
   beforeEach(() => {
     MockWebSocket.instances = [];
@@ -62,11 +60,11 @@ describe("T3LiveBackend subscribeShell enrichment handling", () => {
   });
 
   afterEach(() => {
-    vi.stubGlobal("WebSocket", originalWs);
-    vi.stubGlobal("fetch", originalFetch);
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
   });
 
-  it("emits project.updated instead of wiping threads on resolvedRepositoryIdentityRoots enrichment snapshots", async () => {
+  async function connect() {
     const backend = new T3LiveBackend({
       mode: "remote",
       label: "local",
@@ -80,6 +78,11 @@ describe("T3LiveBackend subscribeShell enrichment handling", () => {
     ws.open();
     await connectPromise;
 
+    return { backend, ws };
+  }
+
+  it("emits project.updated instead of wiping threads on resolvedRepositoryIdentityRoots enrichment snapshots", async () => {
+    const { backend, ws } = await connect();
     const events: ShellEvent[] = [];
     backend.subscribeShell((ev) => events.push(ev));
 
@@ -127,5 +130,354 @@ describe("T3LiveBackend subscribeShell enrichment handling", () => {
     }
     expect(events[1]?.kind).toBe("project.updated");
     backend.disconnect();
+  });
+  it("settles Git streams on success, failure, or early exit and releases subscriptions", async () => {
+    const { backend, ws } = await connect();
+    const success = backend.gitRunAction("/repo", "commit");
+    ws.receive({ _tag: "Chunk", requestId: "1", values: [
+      { kind: "action_started" },
+      { kind: "action_finished", result: { toast: { title: "Committed changes" } } },
+    ] });
+    await expect(success).resolves.toBe("Committed changes");
+    const failure = backend.gitRunAction("/repo", "commit_push");
+    ws.receive({ _tag: "Chunk", requestId: "2", values: [{ kind: "action_failed", message: "Push failed" }] });
+    await expect(failure).rejects.toThrow("Push failed");
+    for (const requestId of ["1", "2"]) {
+      expect(ws.sent.map((frame) => JSON.parse(frame))).toEqual(expect.arrayContaining([
+        { _tag: "Ack", requestId },
+        { _tag: "Interrupt", requestId },
+      ]));
+    }
+    const early = backend.gitRunAction("/repo", "commit");
+    ws.receive({ _tag: "Exit", requestId: "3", exit: { _tag: "Success" } });
+    await expect(early).resolves.toBeUndefined();
+    const error = backend.gitRunAction("/repo", "commit");
+    ws.receive({ _tag: "Exit", requestId: "4", exit: { _tag: "Failure", cause: "offline" } });
+    await expect(error).rejects.toThrow("offline");
+    backend.disconnect();
+  });
+
+  it("reads nested terminal history and forwards restart and close", async () => {
+    const { backend, ws } = await connect();
+    const receive = vi.fn();
+    backend.attachTerminal("t", "/repo", 80, 24, receive);
+    ws.receive({ _tag: "Chunk", requestId: "1", values: [
+      { type: "snapshot", snapshot: { history: "first" }, history: "stale" },
+      { type: "restarted", snapshot: { history: "second" } },
+      { type: "closed" },
+    ] });
+    expect(receive.mock.calls.flat()).toEqual([
+      { type: "snapshot", data: "first" },
+      { type: "restarted", data: "second" },
+      { type: "closed" },
+    ]);
+    backend.disconnect();
+  });
+
+  it("maps content search lines and converts match starts to one-based columns", async () => {
+    const { backend, ws } = await connect();
+    const result = backend.searchContents("/repo", "abc");
+    ws.receive({ _tag: "Exit", requestId: "1", exit: { _tag: "Success", value: {
+      matches: [{ path: "a", lineNumber: 7, lineContent: "  abc", matchRanges: [{ start: 2 }] }],
+    } } });
+    await expect(result).resolves.toEqual([{ path: "a", line: 7, column: 3, text: "  abc" }]);
+    backend.disconnect();
+  });
+
+  it("decodes thread records, updates, and mirrored deltas", async () => {
+    const { backend, ws } = await connect();
+    const receive = vi.fn();
+    backend.subscribeThread("t", receive);
+    const message = { id: "m", role: "assistant", text: "a", streaming: true };
+    const plan = { id: "p", markdown: "b" };
+    const delta = { kind: "text-delta", target: "message", id: "m", mirrorItemId: "i",
+      offset: 1, chunk: "c", updatedAt: "now", mirrorUpdatedAt: "later", done: true };
+    ws.receive({ _tag: "Chunk", requestId: "1", values: [
+      { kind: "snapshot", projection: { messages: [message], plans: [plan] } },
+      { kind: "event", event: { type: "message.updated", payload: message } },
+      { kind: "event", event: { type: "plan.updated", payload: plan } },
+      delta,
+    ] });
+    expect(receive.mock.calls.flat()).toEqual([
+      { kind: "snapshot", projection: expect.objectContaining({ messages: [message], plans: [plan] }) },
+      { kind: "message.updated", message },
+      { kind: "plan.updated", plan },
+      delta,
+    ]);
+    backend.disconnect();
+  });
+
+  function complete(ws: MockWebSocket, requestId: string, value?: unknown) {
+    ws.receive({ _tag: "Exit", requestId, exit: { _tag: "Success", value } });
+  }
+
+  function requestsFor(ws: MockWebSocket, tag: string) {
+    return ws.sent.map((frame) => JSON.parse(frame)).filter((frame) => frame.tag === tag);
+  }
+
+  it("persists image bytes before dispatch and encodes model options", async () => {
+    const { backend, ws } = await connect();
+    const image = { id: "i", name: "photo.png", mimeType: "image/png", sizeBytes: 3, type: "image" };
+    const upload = { ...image, dataUrl: "data:image/png;base64,YWJj" };
+    const sending = backend.sendMessage("t", "hello", {
+      attachments: [upload],
+      modelSelection: { model: "m", options: { effort: "high", fast: false, blank: " ", bad: 2 } },
+    });
+    const [persist] = requestsFor(ws, "assets.persistChatAttachments");
+    expect(persist.payload).toEqual({ threadId: "t", messageId: expect.any(String), attachments: [upload] });
+    expect(requestsFor(ws, "orchestration.dispatchCommand")).toHaveLength(0);
+    complete(ws, persist.id, { attachments: [image] });
+    await Promise.resolve();
+    const [dispatch] = requestsFor(ws, "orchestration.dispatchCommand");
+    expect(dispatch.payload).toMatchObject({ type: "message.dispatch", messageId: persist.payload.messageId,
+      modelSelection: { options: [{ id: "effort", value: "high" }, { id: "fast", value: false }] } });
+    expect(dispatch.payload.attachments).toEqual([image]);
+    complete(ws, dispatch.id);
+    await sending;
+    backend.disconnect();
+  });
+
+  it("bounds global search and decodes matches without inventing titles", async () => {
+    const { backend, ws } = await connect();
+    await expect(backend.searchThreads(" a ")).resolves.toEqual([]);
+    expect(ws.sent).toEqual([]);
+    const result = backend.searchThreads("  " + "x".repeat(201));
+    const [request] = requestsFor(ws, "orchestration.searchThreads");
+    expect(request.payload.query).toBe("x".repeat(200));
+    const match = { threadId: "t", projectId: "p", snippet: "hello", branch: "main" };
+    complete(ws, request.id, { matches: [match] });
+    await expect(result).resolves.toEqual([{ ...match, title: "" }]);
+    backend.disconnect();
+  });
+
+  it("decodes shared and inline provider option descriptors", async () => {
+    const { backend, ws } = await connect();
+    const result = backend.getServerConfig();
+    const options = [{ id: "low", label: "Low" }, { id: "high", label: "High", isDefault: true }];
+    complete(ws, "1", { modelCapabilityProfiles: { p: [{ type: "select", id: "effort", role: "reasoning", options }] },
+      providers: [{ models: [
+        { id: "one", capabilities: { optionProfileId: "p" } },
+        { id: "two", capabilities: { optionDescriptors: [{ type: "boolean", id: "fast", currentValue: true }] } },
+      ] }] });
+    expect((await result).providers[0]?.models).toMatchObject([
+      { options: [{ type: "select", role: "reasoning", default: "high", values: ["low", "high"], options }] },
+      { options: [{ type: "boolean", default: true, values: [true, false], currentValue: true }] },
+    ]);
+    backend.disconnect();
+  });
+
+  it("uses local refName and fileCount even with partial files", async () => {
+    const { backend, ws } = await connect();
+    const result = backend.getVcsStatus("/repo");
+    complete(ws, "1", { local: { refName: "topic", workingTree: { files: [], fileCount: 7 } } });
+    await expect(result).resolves.toMatchObject({ branch: "topic", changedFilesCount: 7, hasWorkingTreeChanges: true });
+    backend.disconnect();
+  });
+
+  it("serializes large terminal writes without splitting surrogate pairs", async () => {
+    const { backend, ws } = await connect();
+    const data = "a".repeat(59999) + "🚀" + "b".repeat(8000);
+    const result = backend.writeTerminal("t", data, "term");
+    const writes = () => requestsFor(ws, "terminal.write");
+    expect(writes()).toHaveLength(1);
+    expect(writes()[0].payload.data).toHaveLength(59999);
+    complete(ws, writes()[0].id);
+    await Promise.resolve();
+    expect(writes()[1].payload.data.startsWith("🚀")).toBe(true);
+    expect(writes().map((w) => w.payload.data).join("")).toBe(data);
+    complete(ws, writes()[1].id);
+    await result;
+    backend.disconnect();
+  });
+
+  it("preserves rich turn items and normalizes model selections in snapshots", async () => {
+    const { backend, ws } = await connect();
+    const receive = vi.fn();
+    backend.subscribeThread("t", receive);
+    const attachments = [{ id: "a", type: "image", name: "test", path: "/img", mimeType: "image/png", sizeBytes: 8 }];
+    const items = [
+      { id: "1", type: "user_message", attachments },
+      { id: "2", type: "assistant_message", attachments },
+      { id: "3", type: "secret_request", label: "Key", reason: "Login", pageUrl: "https://example.org",
+        secretStatus: "pending", fields: [{ name: "key" }] },
+      { id: "4", type: "user_input_request", questions: [{ multiSelect: true, required: false,
+        minSelections: 1, allowCustomAnswer: true, initialAnswer: "x",
+        options: [{ label: "X", value: "x", description: "Choose X", preview: "x" }] }] },
+    ];
+    ws.receive({ _tag: "Chunk", requestId: "1", values: [{ kind: "snapshot", projection: {
+      thread: { modelSelection: { model: "m", options: [{ id: "fast", value: false }] } }, turnItems: items,
+    } }] });
+    expect(receive.mock.calls[0]?.[0].projection).toMatchObject({
+      items, thread: { modelSelection: { model: "m", options: { fast: false } } },
+    });
+    backend.disconnect();
+  });
+
+  it("bounds shell retries and cancels pending thread retries on unsubscribe", async () => {
+    const { backend, ws } = await connect();
+    vi.useFakeTimers();
+    backend.subscribeShell(vi.fn());
+    const stop = backend.subscribeThread("t", vi.fn());
+    complete(ws, "2");
+    stop();
+    const shell = () => requestsFor(ws, "orchestration.subscribeShell");
+    for (const delay of [400, 1200, 3000]) {
+      const count = shell().length;
+      complete(ws, shell().at(-1).id);
+      vi.advanceTimersByTime(delay - 1);
+      expect(shell()).toHaveLength(count);
+      vi.advanceTimersByTime(1);
+      expect(shell()).toHaveLength(count + 1);
+    }
+    complete(ws, shell().at(-1).id);
+    vi.advanceTimersByTime(10000);
+    expect(shell()).toHaveLength(4);
+    expect(requestsFor(ws, "orchestration.subscribeThread")).toHaveLength(1);
+    backend.disconnect();
+  });
+
+  async function connectStore(hash = "#/split/a/b") {
+    const replaceState = vi.fn();
+    vi.stubGlobal("localStorage", { getItem: vi.fn(), setItem: vi.fn() });
+    vi.stubGlobal("document", { documentElement: { setAttribute: vi.fn() } });
+    vi.stubGlobal("window", { location: { hash }, history: { replaceState } });
+    const { workspaceStore: store } = await import("../state/store");
+    const connecting = store.connectRemote("http://localhost:3773", "tok");
+    await vi.waitFor(() => expect(MockWebSocket.instances).toHaveLength(1));
+    const ws = MockWebSocket.instances[0]!;
+    ws.open();
+    await connecting;
+    const requests = (tag: string) => ws.sent.map((frame) => JSON.parse(frame)).filter((f) => f.tag === tag);
+    const chunk = (requestId: string, ...values: unknown[]) => ws.receive({ _tag: "Chunk", requestId, values });
+    const shell = requests("orchestration.subscribeShell")[0].id;
+    return { store, ws, requests, chunk, shell, replaceState };
+  }
+
+  it("reports send success only after dispatch and forwards persistent approval", async () => {
+    const { store, ws, requests } = await connectStore();
+    const command = () => requests("orchestration.dispatchCommand").at(-1);
+    await expect(store.sendMessage("a", " ")).resolves.toBe(false);
+    expect(command()).toBeUndefined();
+    const failed = store.sendMessage("a", "draft");
+    ws.receive({ _tag: "Exit", requestId: command().id, exit: { _tag: "Failure", cause: "offline" } });
+    await expect(failed).resolves.toBe(false);
+    expect(store.getState().toasts.at(-1)?.text).toContain("offline");
+    const sent = store.sendMessage("a", "draft");
+    ws.receive({ _tag: "Exit", requestId: command().id, exit: { _tag: "Success" } });
+    await expect(sent).resolves.toBe(true);
+    const approval = store.respondToRequest("a", "req", "acceptAlways");
+    expect(command().payload).toMatchObject({ type: "runtime-request.respond", decision: "acceptAlways" });
+    ws.receive({ _tag: "Exit", requestId: command().id, exit: { _tag: "Success" } });
+    await approval;
+    store.getBackend()?.disconnect();
+  });
+
+  it("disconnects a superseded connection that finishes after switching to demo", async () => {
+    const { store } = await connectStore();
+    const pending = store.connectRemote("http://localhost:3774", "tok");
+    await vi.waitFor(() => expect(MockWebSocket.instances).toHaveLength(2));
+    const stale = MockWebSocket.instances[1]!;
+    await store.connectDemo();
+    stale.open();
+    await pending;
+    expect(stale.readyState).toBe(MockWebSocket.CLOSED);
+    expect(store.getState().connection).toMatchObject({ status: "connected", mode: "demo" });
+    store.disconnect();
+  });
+
+  it("keeps live moves when a stale archive snapshot arrives", async () => {
+    const { store, ws, requests, chunk, shell } = await connectStore("#/thread/a");
+    const thread = { id: "a" };
+    chunk(shell, { kind: "snapshot", snapshot: { threads: [thread] } },
+      { kind: "thread.updated", location: "archive", thread });
+    complete(ws, requests("orchestration.getArchivedShellSnapshot")[0].id, { threads: [{ id: "b" }] });
+    await vi.waitFor(() => expect(store.getState().archivedThreads).toHaveLength(2));
+    expect(store.getState().primaryThreadId).toBe("a");
+    chunk(shell, { kind: "thread.updated", location: "active", thread });
+    expect(store.getState().threads).toEqual([thread]);
+    expect(store.getState().archivedThreads).toEqual([{ id: "b" }]);
+    store.disconnect();
+  });
+
+  it("translates tagged preview status in both directions", async () => {
+    const { backend, ws } = await connect();
+    const receive = vi.fn();
+    const stop = backend.subscribePreviewEvents(receive);
+    const tab = { threadId: "t", tabId: "tab", runtime: "server", profileId: "p", headless: true, reveal: false };
+    const navStatus = { _tag: "LoadFailed", url: "https://example.org", title: "Page", code: 1, description: "offline" };
+    ws.receive({ _tag: "Chunk", requestId: "1", values: [{ type: "opened", snapshot: { ...tab, navStatus } }] });
+    expect(receive.mock.calls[0]?.[0].snapshot).toMatchObject({ ...tab, navStatusKind: "LoadFailed", errorDescription: "offline" });
+    const { _tag, ...details } = navStatus;
+    const reporting = backend.reportPreviewStatus("t", "tab", { kind: "LoadFailed", ...details }, false, true);
+    const [request] = requestsFor(ws, "preview.reportStatus");
+    expect(request.payload.navStatus).toEqual(navStatus);
+    complete(ws, request.id);
+    await reporting;
+    stop();
+    backend.disconnect();
+  });
+
+  it("holds an archived deep link and coalesces visibility changes", async () => {
+    const { store, ws, requests, chunk, shell } = await connectStore("#/thread/old");
+    chunk(shell, { kind: "snapshot", snapshot: { threads: [{ id: "new" }] } });
+    expect(store.getState().primaryThreadId).toBe("old");
+    const streams = () => requests("orchestration.subscribeThread");
+    expect(streams()[0].payload.threadId).toBe("old");
+    complete(ws, requests("orchestration.getArchivedShellSnapshot")[0].id, { threads: [{ id: "old" }] });
+    await vi.waitFor(() => expect(store.getState().archivedThreads).toHaveLength(1));
+    expect(store.getState().primaryThreadId).toBe("old");
+    vi.useFakeTimers();
+    chunk(streams()[0].id, ...["run.updated", "attempt.started", "checkpoint.rollback-requested"].map((type) =>
+      ({ kind: "domain-event", event: { type, payload: {} } })));
+    vi.advanceTimersByTime(250);
+    expect(streams()).toHaveLength(2);
+    store.disconnect();
+  });
+
+  it("updates mirrors atomically, resubscribes on gaps, and reconciles split removal", async () => {
+    const { store, ws, requests, chunk, shell, replaceState } = await connectStore();
+    const thread = { id: "b", projectId: "repo" };
+    chunk(shell, { kind: "snapshot", snapshot: { threads: [{ id: "a" }, thread] } });
+    store.setActivePane("secondary");
+    store.setActivePane("inspector");
+    expect(store.getFocusedThreadId()).toBe("b");
+    const subscriptions = () => requests("orchestration.subscribeThread").filter((f) => f.payload.threadId === "b");
+    const stream = subscriptions()[0].id;
+    const running = { status: "running", streaming: true };
+    const snapshot = { kind: "snapshot", projection: { thread, turnItems: [
+      { ...running, id: "i", type: "assistant_message", messageId: "m", text: "a" },
+      { ...running, id: "j", type: "proposed_plan", planId: "p", markdown: "" },
+    ] } };
+    const delta = { kind: "text-delta", target: "message", id: "m", offset: 1, chunk: "b" };
+    chunk(stream, snapshot,
+      { kind: "event", event: { type: "message.updated", payload: { id: "m", role: "assistant", text: "a", streaming: true } } },
+      { kind: "event", event: { type: "plan.updated", payload: { id: "p", markdown: "" } } },
+      { ...delta, mirrorItemId: "i" },
+      { ...delta, target: "plan", id: "p", offset: 0, mirrorItemId: "j" },
+      { ...delta, target: "turn-item", id: "j", done: true },
+    );
+    chunk(stream, { ...delta, offset: 2, chunk: "c" });
+    const before = store.getState().projections.b;
+    expect(before).toMatchObject({
+      messages: [{ text: "abc" }], plans: [{ markdown: "b" }],
+      items: [{ text: "ab" }, { markdown: "bb", streaming: false, status: "completed" }],
+    });
+    chunk(stream, { ...delta, offset: 3, mirrorItemId: "j" });
+    expect(store.getState().projections.b).toBe(before);
+    expect(subscriptions()).toHaveLength(2);
+    expect(ws.sent.map((frame) => JSON.parse(frame))).toContainEqual({ _tag: "Interrupt", requestId: stream });
+    chunk(subscriptions()[1].id, delta, { ...delta, target: "turn-item", id: "missing" });
+    expect(store.getState().projections.b).toBe(before);
+    expect(subscriptions()).toHaveLength(2);
+    chunk(shell, { kind: "thread.updated", location: "archive", thread });
+    expect(store.getState().threads.map((t) => t.id)).toEqual(["a"]);
+    expect(store.getState().archivedThreads).toEqual([thread]);
+    chunk(shell, { kind: "thread.removed", location: "active", threadId: "b" });
+    expect(store.getFocusedThreadId()).toBe("b");
+    chunk(shell, { kind: "thread.removed", location: "archive", threadId: "b" });
+    expect(store.getFocusedThreadId()).toBe("a");
+    expect(store.getState().projections.b).toBeUndefined();
+    expect(replaceState).toHaveBeenLastCalledWith(null, "", "#/thread/a");
+    store.getBackend()?.disconnect();
   });
 });

@@ -4,7 +4,11 @@ export type ParsedCommand =
   | { kind: "new"; title?: string; worktree: boolean }
   | { kind: "split"; action: "vsplit" | "close" | "zen" }
   | { kind: "inspector"; tab: InspectorTab | "close" }
-  | { kind: "thread"; action: "archive" | "settle" | "unsettle" | "pin" | "stop" | "rename"; arg?: string }
+  | { kind: "thread"; action: "archive" | "settle" | "unsettle" | "pin" | "stop" | "rename" | "fork" | "delete" | "unread"; arg?: string }
+  | { kind: "browser"; url?: string }
+  | { kind: "grep"; query?: string }
+  | { kind: "project"; action: "add"; path?: string }
+  | { kind: "git"; action: "branches" | "pull" | "commit"; message?: string }
   | { kind: "model"; query?: string }
   | { kind: "mode"; mode: "plan" | "default" }
   | { kind: "theme"; theme?: ThemeId }
@@ -30,6 +34,15 @@ const definitions: [string, string, string][] = [
   ["files", "", "Show files"],
   ["terminal term", "", "Show terminal"],
   ["close-inspector noclose", "", "Close inspector"],
+  ["browser b url", "[url]", "Open browser preview"],
+  ["grep rg", "[query]", "Search project files"],
+  ["add-project project", "[path]", "Add a project"],
+  ["git branch branches", "", "Browse Git branches"],
+  ["pull", "", "Pull from upstream"],
+  ["commit", "[msg]", "Commit changes"],
+  ["fork", "", "Fork thread"],
+  ["delete", "", "Delete thread"],
+  ["unread", "", "Mark thread unread"],
   ["archive", "", "Archive thread"],
   ["settle", "", "Mark thread settled"],
   ["unsettle", "", "Mark thread unsettled"],
@@ -76,6 +89,14 @@ export function parseExCommand(raw: string): ParsedCommand {
     case "new":
     case "worktree":
       return { kind: "new", worktree: command === "worktree", ...(arg && { title: arg }) };
+    case "browser":
+      return { kind: "browser", ...(arg && { url: arg }) };
+    case "grep":
+      return { kind: "grep", ...(arg && { query: arg }) };
+    case "add-project":
+      return { kind: "project", action: "add", ...(arg && { path: arg }) };
+    case "commit":
+      return { kind: "git", action: "commit", ...(arg && { message: arg }) };
     case "rename":
       return arg ? { kind: "thread", action: "rename", arg } : unknown;
     case "model":
@@ -103,6 +124,13 @@ export function parseExCommand(raw: string): ParsedCommand {
       return { kind: "inspector", tab: command };
     case "close-inspector":
       return { kind: "inspector", tab: "close" };
+    case "git":
+      return { kind: "git", action: "branches" };
+    case "pull":
+      return { kind: "git", action: "pull" };
+    case "fork":
+    case "delete":
+    case "unread":
     case "archive":
     case "settle":
     case "unsettle":

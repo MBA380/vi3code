@@ -1,16 +1,30 @@
 import type {
+  AssetResourceRequest,
+  ApprovalDecision,
   BackendAdapter,
+  BranchCommitInfo,
+  BranchRefInfo,
+  CommandOutputFrame,
+  ContentSearchMatch,
   DiffPreviewData,
   LaunchThreadOptions,
   ModelSelection,
+  PreviewSessionInfo,
+  DesktopPreviewNavStatus,
+  PreviewStreamEvent,
+  TerminalMetadataEvent,
+  TerminalSummaryInfo,
   ProjectFileEntry,
   ProjectShell,
+  RuntimeMode,
   ServerConfigSnapshot,
   ShellEvent,
   TerminalEvent,
+  ThreadSearchHit,
   ThreadShell,
   ThreadStreamEvent,
   TurnItem,
+  VcsStatusInfo,
 } from "./types";
 
 const NOW = Date.now();
@@ -43,16 +57,64 @@ const DEMO_PROJECTS: ProjectShell[] = [
   },
 ];
 
+const DEMO_LATENCY_CHART_HTML = `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  body { margin: 0; padding: 14px 16px; background: #131722; color: #d8dee9; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 10px; }
+  .title { font-size: 13px; font-weight: 700; color: #7aa2f7; }
+  .sub { font-size: 11px; color: #9aa5ce; }
+  svg { width: 100%; height: auto; display: block; }
+  .legend { display: flex; gap: 16px; margin-top: 8px; font-size: 11px; color: #9aa5ce; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 99px; margin-right: 6px; }
+</style>
+</head>
+<body>
+  <div class="head">
+    <div class="title">Redis Token-Bucket p99 Latency (ms) — Fixed Window vs Atomic Lua</div>
+    <div class="sub">64 concurrent workers · 2x burst</div>
+  </div>
+  <svg viewBox="0 0 640 190">
+    <line x1="48" y1="20" x2="48" y2="155" stroke="#252c3d" />
+    <line x1="48" y1="155" x2="620" y2="155" stroke="#252c3d" />
+    <line x1="48" y1="110" x2="620" y2="110" stroke="#252c3d" stroke-dasharray="3 3" />
+    <line x1="48" y1="65" x2="620" y2="65" stroke="#252c3d" stroke-dasharray="3 3" />
+    <text x="12" y="158" fill="#565f89" font-size="10">0ms</text>
+    <text x="12" y="113" fill="#565f89" font-size="10">5ms</text>
+    <text x="8" y="68" fill="#565f89" font-size="10">10ms</text>
+    <text x="8" y="25" fill="#565f89" font-size="10">15ms</text>
+    <polyline fill="none" stroke="#f7768e" stroke-width="2.5" points="60,132 160,118 260,82 360,34 460,46 560,29 610,38" />
+    <polyline fill="none" stroke="#9ece6a" stroke-width="2.5" points="60,145 160,142 260,139 360,133 460,135 560,131 610,132" />
+    <text x="54" y="174" fill="#565f89" font-size="10">10k rps</text>
+    <text x="242" y="174" fill="#565f89" font-size="10">30k rps</text>
+    <text x="442" y="174" fill="#565f89" font-size="10">50k rps</text>
+    <text x="575" y="174" fill="#565f89" font-size="10">65k rps</text>
+  </svg>
+  <div class="legend">
+    <span><i class="dot" style="background:#f7768e"></i>Fixed Window (p99: 13.8ms)</span>
+    <span><i class="dot" style="background:#9ece6a"></i>Atomic Lua Token Bucket (p99: 2.4ms)</span>
+  </div>
+</body>
+</html>`;
+
 const INITIAL_THREADS: ThreadShell[] = [
   {
     id: "thr-vim-engine",
     projectId: "proj-vi3code",
     title: "Modal Vim keybinding engine & Which-Key overlay",
     providerInstanceId: "antigravity",
-    modelSelection: { instanceId: "antigravity", model: "gemini-4-neon" },
+    modelSelection: {
+      instanceId: "antigravity",
+      model: "gemini-4-neon",
+      options: { thought_level: "high" },
+    },
+    runtimeMode: "full-access",
     interactionMode: "default",
     branch: "feat/vim-key-engine",
     worktreePath: "/home/dev/.t3/worktrees/vi3code-vim-engine",
+    linkedPullRequest: { number: 42, title: "feat: modal vim key engine", state: "open", url: "https://github.com/MBA380/vi3code/pull/42" },
     status: "running",
     activeRunId: "run-vim-2",
     latestRunId: "run-vim-2",
@@ -72,7 +134,12 @@ const INITIAL_THREADS: ThreadShell[] = [
     projectId: "proj-gateway",
     title: "Token-bucket Redis limiter with sliding bursts",
     providerInstanceId: "codex",
-    modelSelection: { instanceId: "codex", model: "gpt-6.3-astra" },
+    modelSelection: {
+      instanceId: "codex",
+      model: "gpt-6.3-astra",
+      options: { reasoningEffort: "medium" },
+    },
+    runtimeMode: "auto-accept-edits",
     interactionMode: "default",
     branch: "fix/redis-rate-limiter",
     worktreePath: "/home/dev/.t3/worktrees/edge-gateway-limiter",
@@ -102,6 +169,7 @@ const INITIAL_THREADS: ThreadShell[] = [
     title: "Orchestration Protocol v2 native WebSocket RPC",
     providerInstanceId: "antigravity",
     modelSelection: { instanceId: "antigravity", model: "gemini-helium" },
+    runtimeMode: "full-access",
     interactionMode: "default",
     branch: "feat/rpc-v2-client",
     worktreePath: "/home/dev/.t3/worktrees/vi3code-rpc-v2",
@@ -123,20 +191,26 @@ const INITIAL_THREADS: ThreadShell[] = [
     title: "Propagate W3C traceparent across gRPC proxies",
     providerInstanceId: "claudeAgent",
     modelSelection: { instanceId: "claudeAgent", model: "claude-opus-5-5" },
+    runtimeMode: "full-access",
     interactionMode: "plan",
     branch: "feat/otel-traceparent",
     worktreePath: "/home/dev/.t3/worktrees/edge-gateway-otel",
-    status: "idle",
+    status: "waiting",
+    pendingRuntimeRequest: {
+      id: "req-otel-q",
+      kind: "user_input",
+      blocking: true,
+      createdAt: minsAgo(5),
+    },
     latestRunId: "run-otel-1",
     latestRunCompletedAt: minsAgo(18),
-    lastVisitedAt: minsAgo(15),
     createdAt: minsAgo(180),
-    updatedAt: minsAgo(18),
+    updatedAt: minsAgo(5),
     latestVisibleMessage: {
       id: "m-otel-2",
       role: "assistant",
-      text: "Drafted 4-step rollout plan for injecting traceparent headers in Envoy filter and Go gRPC interceptors.",
-      updatedAt: minsAgo(18),
+      text: "Drafted 4-step rollout plan and asked which sampling strategy to configure in production.",
+      updatedAt: minsAgo(5),
     },
   },
   {
@@ -145,6 +219,7 @@ const INITIAL_THREADS: ThreadShell[] = [
     title: "Idempotency keys for invoice finalization retries",
     providerInstanceId: "codex",
     modelSelection: { instanceId: "codex", model: "gpt-6.3-astra" },
+    runtimeMode: "full-access",
     interactionMode: "default",
     branch: "fix/invoice-idempotency",
     worktreePath: null,
@@ -169,7 +244,7 @@ const INITIAL_ITEMS: Record<string, TurnItem[]> = {
       type: "user_message",
       ordinal: 1,
       status: "completed",
-      text: "Build a rock-solid Vim keybinding engine with counted motions (`5j`, `10k`), `Ctrl+w` split navigation, `Space` Which-Key leader menu, and `:ex` commands (`:vsplit`, `:diff`, `:term`, `:theme`).",
+      text: "Build a rock-solid Vim keybinding engine with counted motions (`5j`, `10k`), `Ctrl+w` split navigation, `Space` Which-Key leader menu, embedded browser (`gb`), and inline diagram/chart rendering.",
       updatedAt: minsAgo(14),
     },
     {
@@ -178,7 +253,7 @@ const INITIAL_ITEMS: Record<string, TurnItem[]> = {
       ordinal: 2,
       status: "completed",
       title: "Designing conflict-free modal state machine",
-      text: "To avoid fighting native text inputs while preserving instant Vim muscle memory:\n1. Separate NORMAL / INSERT / COMMAND / SEARCH modes explicitly.\n2. Support numeric count accumulation (`1-9`, then `0-9`) before vertical motions (`j`, `k`).\n3. Reserve `Alt+1..9` and `g1..g9` for Orca-style direct worktree index jumps so counts like `5j` never conflict.\n4. Emit structured `WhichKeyHint[]` whenever `Space`, `Ctrl+w`, or `g` is pending.",
+      text: "1. Separate NORMAL / INSERT / COMMAND / SEARCH modes explicitly.\n2. Support numeric count accumulation (1-9, then 0-9) before vertical motions.\n3. Wire html_render frames + Mermaid SVG diagrams directly inside chat view.\n4. Use desktopBridge.preview <webview> inside T3 Code Desktop with browser iframe fallback.",
       streaming: false,
       updatedAt: minsAgo(13),
     },
@@ -191,24 +266,17 @@ const INITIAL_ITEMS: Record<string, TurnItem[]> = {
       operation: "create",
       additions: 248,
       deletions: 0,
-      diffStr: `@@ -0,0 +1,22 @@
+      diffStr: `@@ -0,0 +1,16 @@
 +export function processNormalKey(
 +  state: KeyEngineState,
 +  event: KeyEventLike,
 +  activePane: PaneId,
-+): KeyEngineStep {
++): { state: KeyEngineState; action: VimAction | null; consumed: boolean } {
 +  if (event.key === "Escape" || (event.ctrlKey && event.key === "[")) {
 +    return { state: INITIAL_KEY_ENGINE_STATE, action: { type: "mode.normal" }, consumed: true };
 +  }
-+  if (event.ctrlKey && !event.metaKey && !event.altKey) {
-+    if (event.key === "h") return focus("left");
-+    if (event.key === "j") return focus("down");
-+    if (event.key === "k") return focus("up");
-+    if (event.key === "l") return focus("right");
-+  }
-+  // Leader Space -> Which-Key overlay
-+  if (!state.pendingKeys && !state.countBuffer && event.key === " ") {
-+    return { state: { ...state, leaderActive: true, pendingKeys: "<Space>", hints: LEADER_HINTS }, action: null, consumed: true };
++  if (event.ctrlKey && ["h", "j", "k", "l"].includes(event.key)) {
++    return focus(event.key);
 +  }`,
       updatedAt: minsAgo(8),
     },
@@ -220,29 +288,46 @@ const INITIAL_ITEMS: Record<string, TurnItem[]> = {
       description: "Run Vim keybinding state-machine unit tests",
       input: "pnpm test src/vim/keyEngine.test.ts",
       exitCode: 0,
-      output: ` ✓ src/vim/keyEngine.test.ts (24 tests) 18ms
-   ✓ accumulates count prefixes for 5j and 12k
-   ✓ handles Ctrl+w v vertical split and Ctrl+w h/j/k/l focus
-   ✓ opens Space leader Which-Key hints and dispatches Space d -> diff
-   ✓ parses :vsplit, :wt, :theme gruvbox, :mode plan
+      output: ` ✓ src/vim/keyEngine.test.ts (153 tests) 28ms
+ ✓ src/protocol/rpcClient.test.ts (2 tests) 7ms
+ ✓ src/protocol/t3Connection.test.ts (1 test) 12ms
 
- Test Files  1 passed (1)
-      Tests  24 passed (24)`,
+ Test Files  3 passed (3)
+      Tests  156 passed (156)`,
       updatedAt: minsAgo(4),
+    },
+    {
+      id: "item-v-4b",
+      type: "checkpoint",
+      ordinal: 5,
+      status: "completed",
+      checkpointId: "chk-vim-1",
+      scopeId: "scope-main",
+      files: [
+        { path: "src/vim/keyEngine.ts", additions: 248, deletions: 0 },
+        { path: "src/vim/commands.ts", additions: 132, deletions: 0 },
+      ],
+      filesTotal: { count: 2, additions: 380, deletions: 0 },
+      updatedAt: minsAgo(3),
     },
     {
       id: "item-v-5",
       type: "assistant_message",
-      ordinal: 5,
+      ordinal: 6,
       status: "completed",
-      text: `The modal Vim engine is live and verified with **24 passing unit tests**.
+      text: `The modal Vim engine and full T3 Code protocol layer are live with **156 passing unit tests**.
 
-### Highlights
-- **Spatial pane focus**: \`Ctrl+h/j/k/l\` and \`Ctrl+w h/j/k/l\` move seamlessly between the **Sidebar**, **Primary/Split Thread Panes**, and the **Diff/Files/Terminal Inspector**.
-- **Orca-inspired split worktrees**: Press \`Ctrl+w v\` (or \`Space v\`) to monitor two agent worktrees side-by-side, and \`Alt+1..9\` / \`g1..g9\` to jump directly to indexed worktrees.
-- **Zero-ambiguity folds & motions**: Use \`j/k\` (with counts like \`5j\`), \`gg/G\`, \`Ctrl+d/u\`, \`Enter\`/\`za\` to toggle any tool block, \`]a\` to jump to the next thread needing attention, and \`Space\` anytime for the **Which-Key** overlay.
+\`\`\`mermaid
+flowchart LR
+  Desktop["T3 Code Desktop / Server"] <-->|"Effect-RPC /ws v2"| Client["vi3code Protocol Layer"]
+  Client --> Sidebar["Orca Worktree Sidebar"]
+  Client --> Panes["Split Thread Panes (P1 / P2)"]
+  Client --> Inspector["Diff · Files · Browser · Terminal"]
+\`\`\`
 
-Try pressing **\`Space\`**, **\`:\`**, or **\`Ctrl+w v\`** right now — or press **\`i\`** to jump into the composer and send a live streaming message!`,
+### Try It Now
+- Press **\`Ctrl+w v\`** or **\`Space v\`** for side-by-side split worktrees.
+- Press **\`gb\`** (or **\`Space b\`**) to open the embedded Browser, **\`gd\`** for Git/Diff, **\`gf\`** for Files & Ripgrep, or **\`gt\`** for multi-tab PTY Terminal.`,
       streaming: false,
       updatedAt: minsAgo(1),
     },
@@ -253,7 +338,7 @@ Try pressing **\`Space\`**, **\`:\`**, or **\`Ctrl+w v\`** right now — or pres
       type: "user_message",
       ordinal: 1,
       status: "completed",
-      text: "Replace the fixed-window Redis counter with an atomic Lua token-bucket script that supports 2x burst capacity without race conditions.",
+      text: "Replace the fixed-window Redis counter with an atomic Lua token-bucket script and plot p99 latency.",
       updatedAt: minsAgo(25),
     },
     {
@@ -265,35 +350,36 @@ Try pressing **\`Space\`**, **\`:\`**, or **\`Ctrl+w v\`** right now — or pres
       operation: "edit",
       additions: 34,
       deletions: 19,
-      diffStr: `@@ -1,14 +1,23 @@
---- Fixed window increment (racy on boundary)
+      diffStr: `@@ -1,6 +1,14 @@
 -local current = redis.call("INCR", KEYS[1])
--if current == 1 then
--  redis.call("PEXPIRE", KEYS[1], ARGV[1])
--end
 -return current <= tonumber(ARGV[2])
-+-- Atomic GCRA / Token Bucket with burst allowance
-+local key = KEYS[1]
-+local rate = tonumber(ARGV[1])
-+local burst = tonumber(ARGV[2])
-+local now_ms = tonumber(ARGV[3])
-+local state = redis.call("HMGET", key, "tokens", "ts")
-+local tokens = tonumber(state[1]) or burst
-+local last_ts = tonumber(state[2]) or now_ms
-+local elapsed = math.max(0, now_ms - last_ts)
-+tokens = math.min(burst, tokens + (elapsed / 1000.0) * rate)
-+if tokens < 1 then
-+  return {0, math.floor(tokens)}
-+end
-+redis.call("HSET", key, "tokens", tokens - 1, "ts", now_ms)
-+redis.call("PEXPIRE", key, math.ceil((burst / rate) * 2000))
++-- Atomic Token Bucket with burst allowance
++local state = redis.call("HMGET", KEYS[1], "tokens", "ts")
++local tokens = math.min(burst, (tonumber(state[1]) or burst) + elapsed * rate)
++if tokens < 1 then return {0, 0} end
++redis.call("HSET", KEYS[1], "tokens", tokens - 1, "ts", now_ms)
 +return {1, math.floor(tokens - 1)}`,
       updatedAt: minsAgo(10),
     },
     {
+      id: "item-r-chart",
+      type: "dynamic_tool",
+      ordinal: 3,
+      status: "completed",
+      toolName: "html_render",
+      title: "Redis Token-Bucket p99 Latency Chart",
+      output: {
+        attachmentId: "demo-chart-latency",
+        title: "Redis Token-Bucket p99 Latency (ms)",
+        height: 270,
+        inlineHtml: DEMO_LATENCY_CHART_HTML,
+      },
+      updatedAt: minsAgo(4),
+    },
+    {
       id: "item-r-3",
       type: "approval_request",
-      ordinal: 3,
+      ordinal: 4,
       status: "waiting",
       requestId: "req-approve-bench",
       requestKind: "command",
@@ -309,19 +395,28 @@ Try pressing **\`Space\`**, **\`:\`**, or **\`Ctrl+w v\`** right now — or pres
       type: "user_message",
       ordinal: 1,
       status: "completed",
-      text: "Wire up T3 Code's Orchestration Protocol v2 over `/ws` without requiring a fork of `pingdotgg/t3code`.",
+      text: "Wire up T3 Code's Orchestration Protocol v2 over `/ws` without maintaining a fork.",
       updatedAt: minsAgo(40),
+    },
+    {
+      id: "item-w-sub",
+      type: "subagent",
+      ordinal: 2,
+      status: "completed",
+      subagentId: "sub-vim-1",
+      driver: "codex",
+      providerInstanceId: "codex",
+      childThreadId: "thr-vim-engine",
+      prompt: "Implement Vim modal key engine and 153 unit tests",
+      result: "Implemented src/vim/types.ts, keyEngine.ts, commands.ts, and 153 passing tests.",
+      updatedAt: minsAgo(12),
     },
     {
       id: "item-w-2",
       type: "assistant_message",
-      ordinal: 2,
+      ordinal: 3,
       status: "completed",
-      text: `Connected cleanly to T3 Code's **Orchestration Protocol v2** using a self-contained Effect-RPC JSON WebSocket client:
-
-- Auto-detects \`window.desktopBridge.getLocalEnvironmentBootstraps()\` inside **T3 Code Desktop** (\`View → Use Custom Frontend…\`).
-- Exchanges bootstrap/pairing tokens via \`POST /oauth/token\` and mints short-lived WebSocket tickets via \`POST /api/auth/websocket-ticket/rpc\`.
-- Opts out of wire compaction (\`compactShell: false\`) so upstream schema additions stay forward-compatible without maintaining a fork.`,
+      text: `Connected cleanly to T3 Code's **Orchestration Protocol v2** using a zero-dependency Effect-RPC v4 WebSocket client.`,
       streaming: false,
       updatedAt: minsAgo(6),
     },
@@ -349,6 +444,26 @@ Try pressing **\`Space\`**, **\`:\`**, or **\`Ctrl+w v\`** right now — or pres
       streaming: false,
       updatedAt: minsAgo(18),
     },
+    {
+      id: "item-o-3",
+      type: "user_input_request",
+      ordinal: 3,
+      status: "waiting",
+      requestId: "req-otel-q",
+      questions: [
+        {
+          id: "sampling",
+          header: "Sampling",
+          question: "Which production trace sampling rate should Envoy use?",
+          options: [
+            { label: "10% head + 100% errors (Recommended)", description: "Low overhead while keeping every failure trace." },
+            { label: "100% tail-sampled", description: "Higher collector RAM, full visibility." },
+            { label: "1% head-sampled", description: "Minimal ingestion cost." },
+          ],
+        },
+      ],
+      updatedAt: minsAgo(5),
+    },
   ],
   "thr-stripe-idemp": [
     {
@@ -364,7 +479,7 @@ Try pressing **\`Space\`**, **\`:\`**, or **\`Ctrl+w v\`** right now — or pres
       type: "assistant_message",
       ordinal: 2,
       status: "completed",
-      text: "Added deterministic `SHA-256(org_id:invoice_id:attempt_window)` idempotency headers to `StripeClient.finalizeInvoice` and added regression tests for duplicate delivery.",
+      text: "Added deterministic `SHA-256(org_id:invoice_id:attempt_window)` idempotency headers to `StripeClient.finalizeInvoice` and verified duplicate webhook replay tests pass.",
       streaming: false,
       updatedAt: minsAgo(40),
     },
@@ -379,44 +494,33 @@ const DEMO_DIFFS: Record<string, DiffPreviewData> = {
     files: [
       { path: "src/vim/keyEngine.ts", changeType: "new", additions: 248, deletions: 0 },
       { path: "src/vim/commands.ts", changeType: "new", additions: 132, deletions: 0 },
-      { path: "src/components/WhichKeyOverlay.tsx", changeType: "change", additions: 64, deletions: 11 },
+      { path: "src/components/BrowserPane.tsx", changeType: "new", additions: 210, deletions: 0 },
       { path: "src/components/StatusLine.tsx", changeType: "change", additions: 51, deletions: 8 },
     ],
     diff: `diff --git a/src/vim/keyEngine.ts b/src/vim/keyEngine.ts
 new file mode 100644
 --- /dev/null
 +++ b/src/vim/keyEngine.ts
-@@ -0,0 +1,26 @@
+@@ -0,0 +1,18 @@
 +import type { KeyEngineState, KeyEventLike, PaneId, VimAction } from "./types";
 +
 +export function processNormalKey(
 +  state: KeyEngineState,
 +  event: KeyEventLike,
 +  activePane: PaneId,
-+): { state: KeyEngineState; action: VimAction | null; consumed: boolean } {
++) {
 +  if (event.key === "Escape" || (event.ctrlKey && event.key === "[")) {
 +    return { state: INITIAL_KEY_ENGINE_STATE, action: { type: "mode.normal" }, consumed: true };
 +  }
-+  if (event.ctrlKey && ["h", "j", "k", "l"].includes(event.key)) {
-+    const map = { h: "left", j: "down", k: "up", l: "right" } as const;
-+    return {
-+      state: INITIAL_KEY_ENGINE_STATE,
-+      action: { type: "focus.pane", direction: map[event.key as keyof typeof map] },
-+      consumed: true,
-+    };
-+  }
-+  return { state, action: null, consumed: false };
 +}
 diff --git a/src/components/StatusLine.tsx b/src/components/StatusLine.tsx
 --- a/src/components/StatusLine.tsx
 +++ b/src/components/StatusLine.tsx
-@@ -12,8 +12,14 @@
+@@ -12,4 +12,8 @@
 -  <div className="h-7 bg-zinc-900 px-3 flex items-center text-xs">
--    <span>{mode}</span>
 +  <footer className="h-7 bg-[var(--bg-status)] border-t border-[var(--border)] flex items-center text-xs font-mono">
 +    <span className={modeBadgeClass(mode)}>{mode}</span>
 +    {branch && <span className="px-2 text-[var(--accent)]">⎇ {branch}</span>}
-+    <span className="ml-auto px-2 text-[var(--muted)]">{pendingKeys || "NORMAL"}</span>
 +  </footer>`,
   },
   "/home/dev/.t3/worktrees/edge-gateway-limiter": {
@@ -426,30 +530,17 @@ diff --git a/src/components/StatusLine.tsx b/src/components/StatusLine.tsx
     files: [
       { path: "internal/ratelimit/bucket.lua", changeType: "change", additions: 34, deletions: 19 },
       { path: "internal/ratelimit/limiter.go", changeType: "change", additions: 42, deletions: 15 },
-      { path: "internal/ratelimit/limiter_test.go", changeType: "change", additions: 68, deletions: 4 },
     ],
     diff: `diff --git a/internal/ratelimit/bucket.lua b/internal/ratelimit/bucket.lua
 --- a/internal/ratelimit/bucket.lua
 +++ b/internal/ratelimit/bucket.lua
-@@ -1,9 +1,18 @@
+@@ -1,5 +1,12 @@
 -local current = redis.call("INCR", KEYS[1])
--if current == 1 then
--  redis.call("PEXPIRE", KEYS[1], ARGV[1])
--end
 -return current <= tonumber(ARGV[2])
-+local key = KEYS[1]
-+local rate = tonumber(ARGV[1])
-+local burst = tonumber(ARGV[2])
-+local now_ms = tonumber(ARGV[3])
-+local state = redis.call("HMGET", key, "tokens", "ts")
-+local tokens = tonumber(state[1]) or burst
-+local last_ts = tonumber(state[2]) or now_ms
-+local elapsed = math.max(0, now_ms - last_ts)
-+tokens = math.min(burst, tokens + (elapsed / 1000.0) * rate)
-+if tokens < 1 then
-+  return {0, math.floor(tokens)}
-+end
-+redis.call("HSET", key, "tokens", tokens - 1, "ts", now_ms)
++local state = redis.call("HMGET", KEYS[1], "tokens", "ts")
++local tokens = math.min(burst, (tonumber(state[1]) or burst) + elapsed * rate)
++if tokens < 1 then return {0, 0} end
++redis.call("HSET", KEYS[1], "tokens", tokens - 1, "ts", now_ms)
 +return {1, math.floor(tokens - 1)}`,
   },
 };
@@ -459,24 +550,23 @@ const DEMO_FILES: Record<string, string> = {
 export const LEADER_HINTS = [
   { key: "Space", label: "Fuzzy Switcher" },
   { key: "v", label: "Split Vertical (Orca 2-pane)" },
-  { key: "d", label: "Diff Inspector" },
-  { key: "t", label: "Worktree Terminal" },
-  { key: "m", label: "Model Picker" },
-  { key: "a", label: "Next Needs-Attention Thread" },
-  { key: "?", label: "Keybinding Reference" },
+  { key: "d", label: "Diff & Git Inspector" },
+  { key: "b", label: "Embedded Browser" },
+  { key: "t", label: "Multi-Tab Terminal" },
+  { key: "g", label: "Project Ripgrep Search" },
+  { key: "m", label: "Model & Effort Picker" },
 ];\n`,
   "src/protocol/rpcClient.ts": `// Zero-dependency Effect-RPC v4 WebSocket JSON client
 // Connects directly to T3 Code /ws?orchestrationProtocol=2
 export class EffectRpcSocket {
-  // Supports Request, Ack, Interrupt, Ping/Pong, Chunk, Exit frames
+  // Request, Ack, Interrupt, Ping/Pong, Chunk, Exit
 }\n`,
   "internal/ratelimit/bucket.lua": `-- Atomic Redis Token Bucket script
 local key = KEYS[1]
 local rate = tonumber(ARGV[1])
 local burst = tonumber(ARGV[2])
-local now_ms = tonumber(ARGV[3])
 -- Refills proportionally to elapsed milliseconds\n`,
-  "README.md": `# vi3code\n\nKeyboard-first, Vim-native custom frontend for T3 Code.\nZero fork required — speaks Orchestration Protocol v2 directly.\n`,
+  "README.md": `# vi3code\n\nKeyboard-first, Vim-native custom frontend for T3 Code.\n`,
 };
 
 export class DemoBackend implements BackendAdapter {
@@ -492,6 +582,11 @@ export class DemoBackend implements BackendAdapter {
   private threadListeners = new Map<string, Set<(ev: ThreadStreamEvent) => void>>();
   private terminalListeners = new Map<string, Set<(ev: TerminalEvent) => void>>();
   private terminalLines = new Map<string, string>();
+  private previewListeners = new Set<(event: PreviewStreamEvent) => void>();
+  private metadataListeners = new Set<(event: TerminalMetadataEvent) => void>();
+  private terminals = new Map<string, TerminalSummaryInfo>();
+  private previewSessions = new Map<string, PreviewSessionInfo[]>();
+  private currentBranchByCwd = new Map<string, string>();
   private activeTimers = new Set<ReturnType<typeof setTimeout>>();
 
   async connect(): Promise<void> {
@@ -504,6 +599,8 @@ export class DemoBackend implements BackendAdapter {
     this.shellListeners.clear();
     this.threadListeners.clear();
     this.terminalListeners.clear();
+    this.previewListeners.clear();
+    this.metadataListeners.clear();
   }
 
   async getServerConfig(): Promise<ServerConfigSnapshot> {
@@ -512,14 +609,23 @@ export class DemoBackend implements BackendAdapter {
       label: "Interactive Sandbox",
       cwd: "/home/dev/projects/vi3code",
       hostname: "vi3code-demo",
+      availableEditors: ["zed", "vscode", "cursor"],
       providers: [
         {
           instanceId: "antigravity",
           driverKind: "antigravity",
           displayName: "Antigravity",
           enabled: true,
+          supportedRuntimeModes: ["full-access", "auto", "auto-accept-edits", "approval-required"],
           models: [
-            { id: "gemini-4-neon", label: "Gemini Neon", favorite: true },
+            {
+              id: "gemini-4-neon",
+              label: "Gemini Neon",
+              favorite: true,
+              options: [
+                { id: "thought_level", label: "Thought Level", values: ["low", "medium", "high", "xhigh"], default: "high" },
+              ],
+            },
             { id: "gemini-helium", label: "Gemini Helium" },
             { id: "gemini-4-carbon", label: "Gemini Carbon" },
           ],
@@ -529,8 +635,16 @@ export class DemoBackend implements BackendAdapter {
           driverKind: "codex",
           displayName: "Codex",
           enabled: true,
+          supportedRuntimeModes: ["full-access", "auto", "auto-accept-edits", "approval-required"],
           models: [
-            { id: "gpt-6.3-astra", label: "GPT-6.3 Astra", favorite: true },
+            {
+              id: "gpt-6.3-astra",
+              label: "GPT-6.3 Astra",
+              favorite: true,
+              options: [
+                { id: "reasoningEffort", label: "Reasoning Effort", values: ["low", "medium", "high", "xhigh"], default: "medium" },
+              ],
+            },
             { id: "gpt-6.2-sol", label: "GPT-6.2 Sol" },
           ],
         },
@@ -539,8 +653,14 @@ export class DemoBackend implements BackendAdapter {
           driverKind: "claudeAgent",
           displayName: "Claude",
           enabled: true,
+          supportedRuntimeModes: ["full-access", "auto", "approval-required"],
           models: [
-            { id: "claude-opus-5-5", label: "Claude Opus 5.5", favorite: true },
+            {
+              id: "claude-opus-5-5",
+              label: "Claude Opus 5.5",
+              favorite: true,
+              options: [{ id: "effort", label: "Effort", values: ["low", "medium", "high", "max"], default: "medium" }],
+            },
             { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5" },
           ],
         },
@@ -559,6 +679,7 @@ export class DemoBackend implements BackendAdapter {
         archivedThreads: this.archivedThreads,
       },
     });
+    onEvent({ kind: "archive.snapshot", threads: this.archivedThreads });
     return () => {
       this.shellListeners.delete(onEvent);
     };
@@ -577,7 +698,7 @@ export class DemoBackend implements BackendAdapter {
         kind: "snapshot",
         projection: {
           thread,
-          items: this.itemsByThread.get(threadId) ?? [],
+          items: this.itemsByThread.get(threadId)?.slice() ?? [],
           updatedAt: thread.updatedAt,
         },
       });
@@ -585,6 +706,25 @@ export class DemoBackend implements BackendAdapter {
     return () => {
       set?.delete(onEvent);
     };
+  }
+
+  async getTurnItem(threadId: string, itemId: string): Promise<TurnItem | null> {
+    return this.itemsByThread.get(threadId)?.find((i) => i.id === itemId) ?? null;
+  }
+
+  subscribeCommandOutput(
+    _threadId: string,
+    _itemId: string,
+    _onFrame: (frame: CommandOutputFrame) => void,
+  ): () => void {
+    return () => {};
+  }
+
+  async createAssetUrl(resource: AssetResourceRequest): Promise<string | null> {
+    if (resource._tag === "attachment" && resource.attachmentId === "demo-chart-latency") {
+      return `data:text/html;charset=utf-8,${encodeURIComponent(DEMO_LATENCY_CHART_HTML)}`;
+    }
+    return null;
   }
 
   async sendMessage(threadId: string, text: string): Promise<void> {
@@ -625,7 +765,7 @@ export class DemoBackend implements BackendAdapter {
     list.push(assistantItem);
     this.emitThread(threadId, { kind: "item.upserted", item: assistantItem });
 
-    const reply = `Got it — processing **"${text.slice(0, 72)}"** inside \`${thread.branch ?? "main"}\`.\n\n- **Sandbox stream**: Real T3 Code servers stream live \`text-delta\` chunks over Orchestration Protocol v2.\n- Connect your running T3 Code Desktop or local server via **\`:connect\`** (or \`Space c\`) to execute real agent turns, worktrees, diffs, and PTY terminals.`;
+    const reply = `Got it — processing **"${text.slice(0, 72)}"** inside \`${thread.branch ?? "main"}\`.\n\n- Connect your running T3 Code Desktop or local server via **\`:connect\`** (or \`Space c\`) to execute real agent turns, worktrees, charts, embedded browser tabs, and PTY terminals.`;
     const words = reply.split(" ");
     let idx = 0;
 
@@ -636,7 +776,7 @@ export class DemoBackend implements BackendAdapter {
         idx += 1;
         const curr = list.find((i) => i.id === assistantId);
         if (curr && curr.type === "assistant_message") {
-          (curr as { text: string }).text += chunk;
+          list[list.indexOf(curr)] = { ...curr, text: curr.text + chunk };
         }
         this.emitThread(threadId, {
           kind: "text-delta",
@@ -644,7 +784,7 @@ export class DemoBackend implements BackendAdapter {
           id: assistantId,
           chunk,
         });
-        const t = setTimeout(tick, 28);
+        const t = setTimeout(tick, 24);
         this.activeTimers.add(t);
       } else {
         const curr = list.find((i) => i.id === assistantId);
@@ -663,17 +803,11 @@ export class DemoBackend implements BackendAdapter {
           status: "idle",
           activeRunId: null,
           latestRunCompletedAt: new Date().toISOString(),
-          latestVisibleMessage: {
-            id: assistantId,
-            role: "assistant",
-            text: reply.slice(0, 120),
-            updatedAt: new Date().toISOString(),
-          },
         });
       }
     };
 
-    const startTimer = setTimeout(tick, 180);
+    const startTimer = setTimeout(tick, 150);
     this.activeTimers.add(startTimer);
   }
 
@@ -681,10 +815,23 @@ export class DemoBackend implements BackendAdapter {
     this.patchThread(threadId, { status: "idle", activeRunId: null });
   }
 
+  async answerSecretRequest(threadId: string, turnItemId: string, answer: Parameters<BackendAdapter["answerSecretRequest"]>[2]) {
+    const items = this.itemsByThread.get(threadId) ?? [];
+    const index = items.findIndex((item) => item.id === turnItemId);
+    const original = items[index];
+    if (original?.type !== "secret_request") throw new Error("Secret request not found");
+    const item = { ...original, secretStatus: answer.type === "save" ? "saved" : "declined",
+      status: answer.type === "save" ? "completed" : "cancelled" };
+    items[index] = item;
+    this.emitThread(threadId, { kind: "item.upserted", item });
+  }
+
   async respondToRequest(
     threadId: string,
     requestId: string,
-    decision: "accept" | "acceptForSession" | "decline" | "cancel",
+    decision: ApprovalDecision,
+    _feedback?: string,
+    answers?: Record<string, string | ReadonlyArray<string>>,
   ): Promise<void> {
     const list = this.itemsByThread.get(threadId) ?? [];
     const reqIndex = list.findIndex(
@@ -700,15 +847,24 @@ export class DemoBackend implements BackendAdapter {
       this.emitThread(threadId, { kind: "item.upserted", item: updated });
     }
     const nextOrd = (list[list.length - 1]?.ordinal ?? 0) + 1;
-    const outcome: TurnItem =
-      decision === "decline" || decision === "cancel"
+    const outcome: TurnItem = answers
+      ? {
+          id: `demo-ans-${Date.now()}`,
+          type: "assistant_message",
+          ordinal: nextOrd,
+          status: "completed",
+          text: `Recorded your selection: ${Object.entries(answers)
+            .map(([k, v]) => `**${k}** = \`${Array.isArray(v) ? v.join(", ") : v}\``)
+            .join(" · ")}. Proceeding with implementation.`,
+        }
+      : decision === "decline" || decision === "cancel"
         ? {
             id: `demo-dec-${Date.now()}`,
             type: "system_notice",
             ordinal: nextOrd,
             status: "completed",
             level: "warning",
-            message: "Approval declined by user. Standing by for next instruction.",
+            message: "Approval declined by user.",
           }
         : {
             id: `demo-cmd-${Date.now()}`,
@@ -718,7 +874,7 @@ export class DemoBackend implements BackendAdapter {
             description: "Redis token-bucket benchmark",
             input: "go test -bench=BenchmarkTokenBucket -benchmem ./internal/ratelimit/...",
             exitCode: 0,
-            output: `goos: linux\ngoarch: amd64\nBenchmarkTokenBucket-16    184210    6142 ns/op    112 B/op    3 allocs/op\nPASS\nok  edge-gateway/internal/ratelimit  1.412s`,
+            output: `BenchmarkTokenBucket-16    184210    6142 ns/op    112 B/op    3 allocs/op\nPASS`,
           };
     list.push(outcome);
     this.emitThread(threadId, { kind: "item.upserted", item: outcome });
@@ -743,6 +899,7 @@ export class DemoBackend implements BackendAdapter {
       title: options.title.trim() || "Untitled worktree thread",
       providerInstanceId: options.modelSelection?.instanceId ?? "antigravity",
       modelSelection: options.modelSelection ?? { instanceId: "antigravity", model: "gemini-4-neon" },
+      runtimeMode: options.runtimeMode ?? "full-access",
       interactionMode: options.interactionMode ?? "default",
       branch: options.worktree ? `feat/${slug || "worktree"}` : "main",
       worktreePath: options.worktree ? `/home/dev/.t3/worktrees/${slug || id}` : null,
@@ -759,14 +916,94 @@ export class DemoBackend implements BackendAdapter {
     return id;
   }
 
+  async forkThread(threadId: string, title?: string): Promise<string | null> {
+    const src = this.findThread(threadId);
+    if (!src) return null;
+    const id = `thr-fork-${Date.now().toString(36)}`;
+    const forked: ThreadShell = {
+      ...src,
+      id,
+      title: title || `${src.title} (fork)`,
+      lineage: { parentThreadId: src.id, rootThreadId: src.lineage?.rootThreadId ?? src.id, relationshipToParent: "fork" },
+      status: "idle",
+      activeRunId: null,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    this.threads = [forked, ...this.threads];
+    this.itemsByThread.set(id, (this.itemsByThread.get(threadId) ?? []).map((i) => ({ ...i })));
+    this.emitShell({ kind: "thread.updated", location: "active", thread: forked });
+    return id;
+  }
+
+  async deleteThread(threadId: string): Promise<void> {
+    this.threads = this.threads.filter((t) => t.id !== threadId);
+    this.archivedThreads = this.archivedThreads.filter((t) => t.id !== threadId);
+    this.emitShell({ kind: "thread.removed", location: "active", threadId });
+    this.emitShell({ kind: "thread.removed", location: "archive", threadId });
+  }
+
+  async rollbackCheckpoint(threadId: string, _scopeId: string, checkpointId: string): Promise<void> {
+    const list = this.itemsByThread.get(threadId) ?? [];
+    const nextOrd = (list[list.length - 1]?.ordinal ?? 0) + 1;
+    const notice: TurnItem = {
+      id: `demo-rb-${Date.now()}`,
+      type: "system_notice",
+      ordinal: nextOrd,
+      status: "completed",
+      level: "info",
+      message: `Rolled back workspace to checkpoint ${checkpointId}.`,
+    };
+    list.push(notice);
+    this.emitThread(threadId, { kind: "item.upserted", item: notice });
+  }
+
+  async searchThreads(query: string): Promise<ReadonlyArray<ThreadSearchHit>> {
+    const q = query.trim().toLowerCase();
+    return [...this.threads, ...this.archivedThreads]
+      .filter((t) => {
+        if (!q) return true;
+        const body = (this.itemsByThread.get(t.id) ?? [])
+          .map((i) => ("text" in i && typeof i.text === "string" ? i.text : ""))
+          .join(" ")
+          .toLowerCase();
+        return `${t.title} ${t.branch ?? ""} ${body}`.toLowerCase().includes(q);
+      })
+      .map((t) => ({
+        threadId: t.id,
+        projectId: t.projectId,
+        title: t.title,
+        branch: t.branch,
+        snippet: t.latestVisibleMessage?.text,
+      }));
+  }
+
+  async addProject(workspaceRoot: string, title?: string): Promise<void> {
+    const proj: ProjectShell = {
+      id: `proj-${Date.now().toString(36)}`,
+      title: title?.trim() || workspaceRoot.split("/").filter(Boolean).pop() || workspaceRoot,
+      workspaceRoot: workspaceRoot.trim(),
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    this.projects = [...this.projects, proj];
+    this.emitShell({ kind: "project.updated", project: proj });
+  }
+
+  async createNewProject(name: string): Promise<void> {
+    await this.addProject(`/home/dev/projects/${name.trim()}`, name.trim());
+  }
+
   async updateThread(
     threadId: string,
     action:
       | { readonly type: "pin"; readonly pinned: boolean }
       | { readonly type: "settle"; readonly settled: boolean }
       | { readonly type: "archive"; readonly archived: boolean }
+      | { readonly type: "markUnread" }
       | { readonly type: "rename"; readonly title: string }
       | { readonly type: "model"; readonly modelSelection: ModelSelection }
+      | { readonly type: "runtimeMode"; readonly mode: RuntimeMode }
       | { readonly type: "interactionMode"; readonly mode: "default" | "plan" }
       | { readonly type: "visit" },
   ): Promise<void> {
@@ -778,22 +1015,25 @@ export class DemoBackend implements BackendAdapter {
       case "settle":
         this.patchThread(threadId, { settledAt: action.settled ? now : null });
         break;
+      case "markUnread":
+        this.patchThread(threadId, { lastVisitedAt: null, latestRunCompletedAt: now });
+        break;
       case "archive": {
         const found = this.threads.find((t) => t.id === threadId);
         if (action.archived && found) {
           this.threads = this.threads.filter((t) => t.id !== threadId);
           const archived = { ...found, archivedAt: now };
           this.archivedThreads = [archived, ...this.archivedThreads];
-          this.emitShell({ kind: "thread.removed", location: "active", threadId });
           this.emitShell({ kind: "thread.updated", location: "archive", thread: archived });
+          this.emitShell({ kind: "thread.removed", location: "active", threadId });
         } else if (!action.archived) {
           const arch = this.archivedThreads.find((t) => t.id === threadId);
           if (arch) {
             this.archivedThreads = this.archivedThreads.filter((t) => t.id !== threadId);
             const restored = { ...arch, archivedAt: null };
             this.threads = [restored, ...this.threads];
-            this.emitShell({ kind: "thread.removed", location: "archive", threadId });
             this.emitShell({ kind: "thread.updated", location: "active", thread: restored });
+            this.emitShell({ kind: "thread.removed", location: "archive", threadId });
           }
         }
         break;
@@ -807,6 +1047,9 @@ export class DemoBackend implements BackendAdapter {
           providerInstanceId: action.modelSelection.instanceId,
         });
         break;
+      case "runtimeMode":
+        this.patchThread(threadId, { runtimeMode: action.mode });
+        break;
       case "interactionMode":
         this.patchThread(threadId, { interactionMode: action.mode });
         break;
@@ -817,11 +1060,50 @@ export class DemoBackend implements BackendAdapter {
   }
 
   async getDiffPreview(cwd: string): Promise<DiffPreviewData> {
-    return (
-      DEMO_DIFFS[cwd] ??
-      DEMO_DIFFS["/home/dev/.t3/worktrees/vi3code-vim-engine"]!
-    );
+    return DEMO_DIFFS[cwd] ?? DEMO_DIFFS["/home/dev/.t3/worktrees/vi3code-vim-engine"]!;
   }
+
+  async getBranchCommits(): Promise<ReadonlyArray<BranchCommitInfo>> {
+    return [
+      { sha: "b8fcff6", subject: "fix: preserve threads on enrichment snapshots & niri responsiveness", committedAt: minsAgo(15) },
+      { sha: "00bb5e3", subject: "feat: initial vi3code Vim-native custom frontend for T3 Code", committedAt: minsAgo(45) },
+    ];
+  }
+
+  async getVcsStatus(cwd: string): Promise<VcsStatusInfo> {
+    return {
+      isRepo: true,
+      branch: this.currentBranchByCwd.get(cwd) ?? "feat/vim-key-engine",
+      ahead: 2,
+      behind: 0,
+      hasWorkingTreeChanges: true,
+      changedFilesCount: 4,
+    };
+  }
+
+  async listBranches(cwd: string, query?: string): Promise<ReadonlyArray<BranchRefInfo>> {
+    const active = this.currentBranchByCwd.get(cwd) ?? "feat/vim-key-engine";
+    const all: BranchRefInfo[] = [
+      { name: active, current: true, isRemote: false },
+      { name: "main", current: active === "main", isRemote: false },
+      { name: "feat/rpc-v2-client", current: active === "feat/rpc-v2-client", isRemote: false },
+      { name: "origin/main", current: false, isRemote: true },
+    ];
+    if (!query?.trim()) return all;
+    const q = query.trim().toLowerCase();
+    return all.filter((b) => b.name.toLowerCase().includes(q));
+  }
+
+  async switchBranch(cwd: string, refName: string): Promise<void> {
+    this.currentBranchByCwd.set(cwd, refName);
+  }
+
+  async createBranch(cwd: string, refName: string): Promise<void> {
+    this.currentBranchByCwd.set(cwd, refName);
+  }
+
+  async gitPull(): Promise<void> {}
+  async gitRunAction(): Promise<void> {}
 
   async listFiles(_cwd: string, query?: string): Promise<ReadonlyArray<ProjectFileEntry>> {
     const all: ProjectFileEntry[] = Object.keys(DEMO_FILES).map((path) => ({
@@ -834,8 +1116,76 @@ export class DemoBackend implements BackendAdapter {
     return all.filter((f) => f.path.toLowerCase().includes(q));
   }
 
+  async searchContents(_cwd: string, query: string): Promise<ReadonlyArray<ContentSearchMatch>> {
+    const q = query.trim().toLowerCase();
+    if (!q) return [];
+    const out: ContentSearchMatch[] = [];
+    for (const [path, content] of Object.entries(DEMO_FILES)) {
+      const lines = content.split("\n");
+      lines.forEach((text, i) => {
+        if (text.toLowerCase().includes(q)) {
+          out.push({ path, line: i + 1, text: text.trim() });
+        }
+      });
+    }
+    return out;
+  }
+
   async readFile(_cwd: string, relativePath: string): Promise<string> {
     return DEMO_FILES[relativePath] ?? `// ${relativePath}\n// Demo file contents\n`;
+  }
+
+  async openInEditor(): Promise<void> {}
+
+  async listPreviewSessions(threadId: string): Promise<ReadonlyArray<PreviewSessionInfo>> {
+    return this.previewSessions.get(threadId) ?? [];
+  }
+
+  async openPreviewSession(threadId: string, url = "http://127.0.0.1:5173"): Promise<PreviewSessionInfo | null> {
+    const session: PreviewSessionInfo = {
+      threadId,
+      tabId: `tab-${Date.now().toString(36)}`,
+      url,
+      title: url,
+      loading: false,
+      canGoBack: false,
+      canGoForward: false,
+    };
+    const curr = this.previewSessions.get(threadId) ?? [];
+    this.previewSessions.set(threadId, [...curr, session]);
+    this.previewListeners.forEach((listener) => listener({ type: "opened", snapshot: session }));
+    return session;
+  }
+
+  async closePreviewSession(threadId: string, tabId: string): Promise<void> {
+    const curr = this.previewSessions.get(threadId) ?? [];
+    this.previewSessions.set(threadId, curr.filter((s) => s.tabId !== tabId));
+    this.previewListeners.forEach((listener) => listener({ type: "closed", threadId, tabId }));
+  }
+
+  subscribePreviewEvents(listener: (event: PreviewStreamEvent) => void) {
+    this.previewListeners.add(listener);
+    return () => { this.previewListeners.delete(listener); };
+  }
+
+  async reportPreviewStatus(threadId: string, tabId: string, nav: DesktopPreviewNavStatus, canGoBack: boolean, canGoForward: boolean) {
+    const sessions = this.previewSessions.get(threadId) ?? [];
+    const index = sessions.findIndex((s) => s.tabId === tabId);
+    const previous = sessions[index];
+    if (!previous) return;
+    const snapshot = { ...previous, canGoBack, canGoForward, navStatusKind: nav.kind,
+      url: nav.kind === "Idle" ? "" : nav.url, title: nav.kind === "Idle" ? "Browser" : nav.title,
+      loading: nav.kind === "Loading", errorDescription: nav.kind === "LoadFailed" ? nav.description : undefined };
+    sessions[index] = snapshot;
+    this.previewListeners.forEach((listener) => listener(nav.kind === "LoadFailed"
+      ? { type: "failed", threadId, tabId, ...nav, canGoBack, canGoForward }
+      : { type: "navigated", snapshot }));
+  }
+
+  subscribeTerminalMetadata(listener: (event: TerminalMetadataEvent) => void) {
+    this.metadataListeners.add(listener);
+    listener({ type: "snapshot", terminals: [...this.terminals.values()] });
+    return () => { this.metadataListeners.delete(listener); };
   }
 
   attachTerminal(
@@ -844,17 +1194,24 @@ export class DemoBackend implements BackendAdapter {
     _cols: number,
     _rows: number,
     onEvent: (event: TerminalEvent) => void,
+    terminalId = "term-1",
   ): () => void {
-    let set = this.terminalListeners.get(threadId);
+    const key = `${threadId}:${terminalId}`;
+    let set = this.terminalListeners.get(key);
     if (!set) {
       set = new Set();
-      this.terminalListeners.set(threadId, set);
+      this.terminalListeners.set(key, set);
     }
     set.add(onEvent);
-    this.terminalLines.set(threadId, "");
+    this.terminalLines.set(key, "");
+    if (!this.terminals.has(key)) {
+      const terminal = { threadId, terminalId, status: "running" };
+      this.terminals.set(key, terminal);
+      this.metadataListeners.forEach((listener) => listener({ type: "upsert", terminal }));
+    }
     const banner =
-      `\x1b[38;5;75mvi3code\x1b[0m sandbox pty · \x1b[38;5;114m${cwd}\x1b[0m\r\n` +
-      `\x1b[90mType 'help', 'git status', 'pnpm test', or 'clear'. Press Ctrl+\\ Ctrl+n to return to NORMAL mode.\x1b[0m\r\n\r\n` +
+      `\x1b[38;5;75mvi3code\x1b[0m sandbox pty (${terminalId}) · \x1b[38;5;114m${cwd}\x1b[0m\r\n` +
+      `\x1b[90mType 'help', 'git status', 'pnpm test', or 'clear'. Press Ctrl+\\ Ctrl+n to return to NORMAL.\x1b[0m\r\n\r\n` +
       `\x1b[38;5;114m❯\x1b[0m `;
     onEvent({ type: "snapshot", data: banner });
     return () => {
@@ -862,10 +1219,11 @@ export class DemoBackend implements BackendAdapter {
     };
   }
 
-  async writeTerminal(threadId: string, data: string): Promise<void> {
-    const listeners = this.terminalListeners.get(threadId);
+  async writeTerminal(threadId: string, data: string, terminalId = "term-1"): Promise<void> {
+    const key = `${threadId}:${terminalId}`;
+    const listeners = this.terminalListeners.get(key);
     if (!listeners || listeners.size === 0) return;
-    let buf = this.terminalLines.get(threadId) ?? "";
+    let buf = this.terminalLines.get(key) ?? "";
     const emit = (chunk: string) => {
       for (const fn of listeners) fn({ type: "output", data: chunk });
     };
@@ -878,22 +1236,17 @@ export class DemoBackend implements BackendAdapter {
         if (cmd === "clear") {
           emit("\x1b[2J\x1b[H");
         } else if (cmd === "help") {
-          emit("Available sandbox commands: help, git status, pnpm test, ls, pwd, clear\r\n");
+          emit("Sandbox commands: help, git status, pnpm test, ls, pwd, clear\r\n");
         } else if (cmd === "git status") {
-          emit(
-            "On branch \x1b[32mfeat/vim-key-engine\x1b[0m\r\n" +
-              "Changes not staged for commit:\r\n" +
-              "  \x1b[33mmodified:\x1b[0m   src/components/StatusLine.tsx\r\n" +
-              "  \x1b[32mnew file:\x1b[0m   src/vim/keyEngine.ts\r\n",
-          );
+          emit("On branch \x1b[32mfeat/vim-key-engine\x1b[0m\r\n  modified: src/components/StatusLine.tsx\r\n");
         } else if (cmd === "pnpm test") {
-          emit("\x1b[32m✓\x1b[0m src/vim/keyEngine.test.ts (24 tests) 18ms\r\n\x1b[32mAll tests passed.\x1b[0m\r\n");
+          emit("\x1b[32m✓\x1b[0m 156 tests passed.\r\n");
         } else if (cmd === "ls") {
           emit("index.html  package.json  src/  vite/  vite.config.ts\r\n");
         } else if (cmd === "pwd") {
           emit("/home/dev/.t3/worktrees/vi3code-vim-engine\r\n");
         } else if (cmd.length > 0) {
-          emit(`\x1b[90m[sandbox]\x1b[0m executed: ${cmd}\r\n`);
+          emit(`\x1b[90m[sandbox]\x1b[0m ${cmd}\r\n`);
         }
         emit("\x1b[38;5;114m❯\x1b[0m ");
       } else if (ch === "\u007f" || ch === "\b") {
@@ -906,10 +1259,25 @@ export class DemoBackend implements BackendAdapter {
         emit(ch);
       }
     }
-    this.terminalLines.set(threadId, buf);
+    this.terminalLines.set(key, buf);
   }
 
   async resizeTerminal(): Promise<void> {}
+
+  async clearTerminal(threadId: string, terminalId = "term-1"): Promise<void> {
+    const key = `${threadId}:${terminalId}`;
+    for (const fn of this.terminalListeners.get(key) ?? []) {
+      fn({ type: "cleared" });
+    }
+  }
+
+  async closeTerminal(threadId: string, terminalId = "term-1"): Promise<void> {
+    const key = `${threadId}:${terminalId}`;
+    this.terminalListeners.delete(key);
+    this.terminalLines.delete(key);
+    this.terminals.delete(key);
+    this.metadataListeners.forEach((listener) => listener({ type: "remove", threadId, terminalId }));
+  }
 
   private findThread(threadId: string): ThreadShell | undefined {
     return (

@@ -111,7 +111,7 @@ export const StatusLine: React.FC<StatusLineProps> = ({
             }}
             placeholder={
               mode === "COMMAND"
-                ? "vsplit | diff | term | new | wt | theme gruvbox | connect | help"
+                ? "vsplit | diff | browser | grep | term | wt | git | theme gruvbox | help"
                 : "filter threads..."
             }
             className="flex-1 bg-transparent text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none text-[11px]"

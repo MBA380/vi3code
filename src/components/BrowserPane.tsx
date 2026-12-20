@@ -1,0 +1,491 @@
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  ArrowLeft, ArrowRight, Camera, CodeXml, ExternalLink, Globe, LoaderCircle,
+  Minus, MousePointer2, Plus, RefreshCw, RotateCw, Square, X,
+} from "lucide-react";
+import type {
+  DesktopPreviewBridge, DesktopPreviewWebviewConfig, PreviewSessionInfo, PreviewStreamEvent, ChatAttachmentInput,
+} from "../protocol/types";
+import { workspaceStore } from "../state/store";
+
+export interface BrowserPaneProps {
+  readonly threadId: string | null;
+  readonly environmentId?: string;
+  readonly pendingUrl: string | null;
+  readonly onConsumePendingUrl: () => void;
+  readonly active: boolean;
+}
+
+interface Tab {
+  tabId: string;
+  runtimeTabId: string;
+  serverTabId?: string;
+  runtime?: PreviewSessionInfo["runtime"];
+  headless?: boolean;
+  error?: string;
+  url: string;
+  title: string;
+  loading: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  zoomFactor: number;
+  history: string[];
+  index: number;
+  revision: number;
+  session?: Promise<PreviewSessionInfo | null>;
+}
+
+const ports = [3000, 5173, 8080, 4173];
+const quickLinks = [
+  "http://127.0.0.1:5173", "http://localhost:3000",
+  "http://localhost:8080", "https://github.com/pingdotgg/t3code",
+];
+
+function report(error: unknown) {
+  workspaceStore.pushToast(error instanceof Error ? error.message : String(error), "error");
+}
+
+function address(input: string) {
+  const value = input.trim();
+  if (!value || value === "about:blank") return "";
+  const local = /^(localhost|127\.0\.0\.1|\[::1\])([:/?#]|$)/i.test(value);
+  const candidate = local ? "http://" + value
+    : /^[^/:?#]+:\d+([/?#]|$)/.test(value) ? "https://" + value
+    : /^[a-z][\w+.-]*:/i.test(value) ? value : "https://" + value;
+  try {
+    const url = new URL(candidate);
+    if (["http:", "https:"].includes(url.protocol)) return url.href;
+  } catch {
+    // Invalid host or port.
+  }
+  return "";
+}
+
+let nextId = 0;
+function makeTab(session?: PreviewSessionInfo): Tab {
+  const runtimeTabId = "vi3-" + Date.now() + "-" + ++nextId;
+  const url = address(session?.url ?? "");
+  return {
+    runtimeTabId, tabId: session?.tabId ?? runtimeTabId,
+    serverTabId: session?.tabId, runtime: session?.runtime, headless: session?.headless,
+    error: session?.errorDescription,
+    url, title: session?.title || "", loading: session?.loading ?? !!url,
+    canGoBack: !!session?.canGoBack, canGoForward: !!session?.canGoForward, zoomFactor: 1,
+    history: url ? [url] : [], index: url ? 0 : -1, revision: 0,
+    session: session && Promise.resolve(session),
+  };
+}
+
+function visit(tab: Tab, url: string, threadId: string | null): Tab {
+  const history = [...tab.history.slice(0, tab.index + 1), url];
+  const session = tab.session ?? (threadId
+    ? workspaceStore.getBackend()?.openPreviewSession(threadId, url).catch(error => {
+        report(error);
+        return null;
+      })
+    : undefined);
+  return {
+    ...tab, session, error: undefined, url, history, index: history.length - 1, title: new URL(url).host,
+    canGoBack: history.length > 1, canGoForward: false, loading: true,
+    revision: tab.revision + 1,
+  };
+}
+
+interface GuestProps {
+  threadId: string | null;
+  bridge: DesktopPreviewBridge;
+  config?: DesktopPreviewWebviewConfig;
+  tab: Tab;
+  shown: boolean;
+  update: (id: string, patch: Partial<Tab>) => void;
+  open: (url: string, background?: boolean) => void;
+}
+
+function DesktopGuest({ threadId, bridge, config, tab, shown, update, open }: GuestProps) {
+  const id = tab.runtimeTabId;
+  const [created, setCreated] = useState(false);
+  const [registered, setRegistered] = useState(false);
+  const [initialUrl, setInitialUrl] = useState(tab.url);
+  const revision = useRef(tab.revision);
+  useEffect(() => {
+    if (!initialUrl && tab.url) {
+      revision.current = tab.revision;
+      setInitialUrl(tab.url);
+    }
+  }, [initialUrl, tab.url, tab.revision]);
+
+  useEffect(() => {
+    let disposed = false;
+    if (!initialUrl) return;
+    let allocated = false;
+    let serverTabId = tab.serverTabId;
+    const unsubscribe = bridge.onStateChange?.((target, state) => {
+      if (target !== id) return;
+      const patch: Partial<Tab> = {};
+      const nav = state.navStatus;
+      if (nav) {
+        if (threadId && serverTabId) {
+          void workspaceStore.getBackend()?.reportPreviewStatus?.(threadId, serverTabId, nav,
+            Boolean(state.canGoBack), Boolean(state.canGoForward)).catch(() => {});
+        }
+        patch.error = nav.kind === "LoadFailed" ? nav.description : undefined;
+        patch.loading = nav.kind === "Loading";
+        if (nav.kind !== "Idle") {
+          patch.url = address(nav.url);
+          patch.title = nav.title;
+        }
+      } else {
+        if (state.url && address(state.url)) patch.url = address(state.url);
+        if (state.title != null) patch.title = state.title;
+        if (state.isLoading != null) patch.loading = state.isLoading;
+      }
+      if (state.canGoBack != null) patch.canGoBack = state.canGoBack;
+      if (state.canGoForward != null) patch.canGoForward = state.canGoForward;
+      if (state.zoomFactor != null) patch.zoomFactor = state.zoomFactor;
+      update(id, patch);
+    });
+    const unlink = bridge.onOpenLink?.(event => {
+      if (event.tabId === id) open(event.url, event.background);
+    });
+    // Skip the discarded effect during React's development mount check.
+    void Promise.resolve(tab.session).then(async session => {
+      if (disposed) return;
+      serverTabId = session?.tabId ?? serverTabId;
+      const serverTab = threadId && session ? { threadId, tabId: session.tabId } : undefined;
+      await bridge.createTab(id, { colorScheme: "dark", serverTab });
+      allocated = true;
+      if (disposed) await bridge.closeTab(id);
+      else setCreated(true);
+    }).catch(report);
+    return () => {
+      disposed = true;
+      unsubscribe?.();
+      unlink?.();
+      if (allocated) void bridge.closeTab(id).catch(report);
+    };
+  }, [bridge, id, update, open, initialUrl, threadId, tab.session]);
+
+  const attach = useCallback((node: HTMLElement | null) => {
+    if (!node) return;
+    const guest = node as HTMLElement & { getWebContentsId(): number };
+    let attachedId: number | undefined;
+    const register = async () => {
+      try {
+        const contentsId = guest.getWebContentsId();
+        if (!contentsId || attachedId === contentsId) return;
+        attachedId = contentsId;
+        await bridge.registerWebview(id, contentsId);
+        setRegistered(true);
+      } catch (error) {
+        attachedId = undefined;
+        report(error);
+      }
+    };
+    guest.addEventListener("did-attach", register);
+    guest.addEventListener("dom-ready", register);
+    return () => {
+      guest.removeEventListener("did-attach", register);
+      guest.removeEventListener("dom-ready", register);
+    };
+  }, [bridge, id]);
+
+  useEffect(() => {
+    if (registered) void bridge.setShown?.(id, shown).catch(report);
+  }, [bridge, id, registered, shown]);
+
+  useEffect(() => {
+    if (!registered || revision.current === tab.revision) return;
+    revision.current = tab.revision;
+    void bridge.navigate(id, tab.url).catch(report);
+  }, [registered, bridge, id, tab.revision, tab.url]);
+
+  // Changing src on bridge events would reload redirects and break native history.
+  return created && initialUrl ? React.createElement("webview", {
+    ref: attach, src: initialUrl, partition: config?.partition,
+    preload: config?.preloadUrl ?? config?.preloadPath ?? config?.preload ?? undefined,
+    webpreferences: config?.webPreferences, allowpopups: "true",
+    style: { width: "100%", height: "100%" },
+  }) : null;
+}
+
+const buttonClass = "shrink-0 rounded p-1.5 hover:bg-[var(--bg-hover)] disabled:opacity-35 disabled:cursor-default";
+function control(label: string, icon: React.ReactNode, run?: () => unknown) {
+  return <button type="button" title={label} aria-label={label} className={buttonClass}
+    disabled={!run} onClick={() => { if (run) void Promise.resolve(run()).catch(report); }}>
+    {icon}
+  </button>;
+}
+
+export const BrowserPane: React.FC<BrowserPaneProps> = props => (
+  <ThreadBrowser key={JSON.stringify([props.environmentId, props.threadId])} {...props} />
+);
+
+function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUrl, active }: BrowserPaneProps) {
+  const desktopPreview = window.desktopBridge?.preview;
+  const [config, setConfig] = useState<DesktopPreviewWebviewConfig>();
+  const [tabs, setTabs] = useState<Tab[]>([]);
+  const [activeTabId, select] = useState("");
+  const [draft, setDraft] = useState<string | null>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const tab = tabs.find(item => item.tabId === activeTabId || item.serverTabId === activeTabId) ?? tabs[0];
+
+  useEffect(() => {
+    let disposed = false;
+    const backend = workspaceStore.getBackend();
+    const queued: PreviewStreamEvent[] = [];
+    let loaded = false;
+    function apply(event: PreviewStreamEvent) {
+      if (disposed || ("snapshot" in event ? event.snapshot.threadId : event.threadId) !== threadId) return;
+      if (!loaded) { queued.push(event); return; }
+      if (event.type === "closed") {
+        const blank = makeTab();
+        setTabs(items => {
+          const remaining = items.filter(item => item.serverTabId !== event.tabId);
+          return remaining.length ? remaining : [blank];
+        });
+      } else if (event.type === "failed") {
+        setTabs(items => items.map(item => item.serverTabId === event.tabId ? {
+          ...item, loading: false, error: event.description || "Navigation failed",
+          url: address(event.url) || item.url, title: event.title || item.title,
+          canGoBack: event.canGoBack ?? item.canGoBack, canGoForward: event.canGoForward ?? item.canGoForward,
+        } : item));
+      } else {
+        const snap = event.snapshot;
+        const next = makeTab(snap);
+        setTabs(items => {
+          if (!items.some(item => item.serverTabId === snap.tabId)) return [...items, next];
+          return items.map(item => {
+            if (item.serverTabId !== snap.tabId) return item;
+            const changed = next.url && item.url !== next.url;
+            const history = changed ? [...item.history.slice(0, item.index + 1), next.url] : item.history;
+            return {...item, url: next.url, title: next.title, loading: next.loading, error: next.error,
+              runtime: snap.runtime ?? item.runtime, headless: snap.headless ?? item.headless,
+              canGoBack: snap.canGoBack, canGoForward: snap.canGoForward,
+              history, index: changed ? history.length - 1 : item.index};
+          });
+        });
+        if (snap.reveal) select(snap.tabId);
+      }
+    }
+    const unsubscribe = threadId ? backend?.subscribePreviewEvents?.(apply) : undefined;
+    void Promise.all([
+      threadId ? backend?.listPreviewSessions(threadId).catch(report) : undefined,
+      desktopPreview?.getPreviewConfig?.(environmentId ?? "local").catch(report),
+    ]).then(([sessions, settings]) => {
+      if (disposed) return;
+      const restored = sessions?.length ? sessions.map(makeTab) : [makeTab()];
+      setConfig(settings || undefined);
+      setTabs(restored);
+      select(sessions?.find(s => s.reveal)?.tabId ?? restored[0].tabId);
+      loaded = true;
+      queued.forEach(apply);
+      queued.length = 0;
+    });
+    return () => { disposed = true; unsubscribe?.(); };
+  }, [threadId, environmentId, desktopPreview]);
+
+  // A local open and its stream event may arrive in either order. Keep the mounted guest.
+  useEffect(() => {
+    let disposed = false;
+    for (const item of tabs) {
+      if (!item.session || item.serverTabId) continue;
+      void item.session.then(session => {
+        if (disposed) return;
+        setTabs(items => {
+          if (!session) return items.map(t => t === item ? {...t, session: undefined} : t);
+          const streamed = items.find(t => t.serverTabId === session.tabId);
+          return items.filter(t => t !== streamed).map(t => t !== item ? t : {
+            ...item, serverTabId: session.tabId, runtime: streamed?.runtime ?? session.runtime,
+            headless: streamed?.headless ?? session.headless,
+            ...(streamed && {url: streamed.url, title: streamed.title, loading: streamed.loading,
+              canGoBack: streamed.canGoBack, canGoForward: streamed.canGoForward, error: streamed.error}),
+          });
+        });
+      });
+    }
+    return () => { disposed = true; };
+  }, [tabs]);
+
+  const update = useCallback((id: string, patch: Partial<Tab>) => {
+    setTabs(items => items.map(item => item.runtimeTabId === id ? { ...item, ...patch } : item));
+  }, []);
+
+  const open = useCallback((raw = "", background = false) => {
+    const url = address(raw);
+    if (raw && !url) return report("Enter an HTTP or HTTPS address.");
+    const next = url ? visit(makeTab(), url, threadId) : makeTab();
+    setTabs(items => [...items, next]);
+    if (!background) select(next.tabId);
+  }, [threadId]);
+
+  const navigate = useCallback((raw: string) => {
+    const url = address(raw);
+    if (!url) return report("Enter an HTTP or HTTPS address.");
+    if (tab) update(tab.runtimeTabId, visit(tab, url, threadId));
+    else open(url);
+  }, [tab, threadId, update, open]);
+
+  const consumed = useRef<string | null>(null);
+  useEffect(() => {
+    if (!pendingUrl) consumed.current = null;
+    if (!tab || !pendingUrl || consumed.current === pendingUrl) return;
+    consumed.current = pendingUrl;
+    navigate(pendingUrl);
+    onConsumePendingUrl();
+  }, [tab, pendingUrl, navigate, onConsumePendingUrl]);
+
+  useEffect(() => {
+    input.current?.blur();
+    setDraft(null);
+  }, [activeTabId, active]);
+  useLayoutEffect(() => {
+    const field = input.current;
+    return () => { if (field && document.activeElement === field) field.blur(); };
+  }, [!!tab]);
+
+  function close(item: Tab) {
+    const remaining = tabs.filter(other => other !== item);
+    if (!remaining.length) remaining.push(makeTab());
+    setTabs(remaining);
+    if (item === tab) select(remaining[Math.min(tabs.indexOf(item), remaining.length - 1)].tabId);
+    const backend = workspaceStore.getBackend();
+    if (threadId) void item.session?.then(session => {
+      if (session) return backend?.closePreviewSession(threadId, session.tabId);
+    }).catch(report);
+  }
+
+  if (!tab) return <div className="p-4">Loading browser…</div>;
+  const id = tab.runtimeTabId;
+  function move(delta: number) {
+    if (desktopPreview) return delta < 0 ? desktopPreview.goBack(id) : desktopPreview.goForward(id);
+    const index = tab.index + delta;
+    if (!tab.history[index]) return;
+    update(id, {
+      index, url: tab.history[index], title: new URL(tab.history[index]).host,
+      canGoBack: index > 0, canGoForward: index < tab.history.length - 1, loading: true,
+      revision: tab.revision + 1,
+    });
+  }
+  const external = () => window.desktopBridge?.openExternal
+    ? window.desktopBridge.openExternal(tab.url)
+    : window.open(tab.url, "_blank", "noopener,noreferrer");
+  const desktop = desktopPreview;
+  async function pickElement() {
+    if (!threadId) return;
+    const result = await desktop?.pickElement?.(id);
+    if (!result) return;
+    const {annotation} = result;
+    if (result.screenshotFailed) workspaceStore.pushToast("Could not include the annotation screenshot", "warning");
+    const text = [
+      "Browser annotation: " + (annotation.pageTitle || tab.title || "Untitled"),
+      "URL: " + annotation.pageUrl,
+      "Comment: " + annotation.comment,
+      ...(annotation.elements ?? []).map(({element}, i) => {
+        const source = element?.source;
+        return "Element " + (i + 1) + ": " + [
+          element?.tagName && "<" + element.tagName + ">",
+          element?.selector && "selector " + element.selector,
+          element?.componentName && "component " + element.componentName,
+          source?.fileName && source.fileName + (source.lineNumber != null ? ":" + source.lineNumber : ""),
+        ].filter(Boolean).join(" · ");
+      }),
+    ].join("\n");
+    const attachments: ChatAttachmentInput[] = [];
+    const dataUrl = annotation.screenshot?.dataUrl;
+    if (dataUrl) {
+      const payload = dataUrl.slice(dataUrl.indexOf(",") + 1).replace(/=+$/, "");
+      attachments.push({id: annotation.id, name:"annotation.png", mimeType:"image/png", dataUrl,
+        sizeBytes: Math.floor(payload.length * 3 / 4)});
+    }
+    if (result.submission === "send") {
+      if (await workspaceStore.sendMessage(threadId, text, {attachments}))
+        workspaceStore.pushToast("Sent element annotation", "success");
+    } else {
+      workspaceStore.injectComposerDraft(threadId, text, attachments);
+      workspaceStore.pushToast("Attached element annotation to composer", "info");
+    }
+  }
+  async function captureScreenshot() {
+    const result = await desktop?.captureScreenshot?.(id);
+    if (!result) return;
+    if (!("path" in result)) return report(result.error || result.message || result.reason || "Screenshot failed");
+    if (!result.path) return report("Screenshot path unavailable");
+    if (desktop?.copyArtifactToClipboard) {
+      try {
+        await desktop.copyArtifactToClipboard(result.path);
+        workspaceStore.pushToast("Screenshot saved & copied: " + result.path.split(/[\\/]/).pop(), "success");
+      } catch {
+        workspaceStore.pushToast("Copy failed. Screenshot saved at " + result.path, "warning");
+      }
+    } else workspaceStore.pushToast("Screenshot saved: " + result.path, "success");
+  }
+  return <section aria-label="Browser preview" className="flex h-full min-h-0 min-w-0 flex-col bg-[var(--bg-panel)] text-xs text-[var(--text-secondary)]">
+    <div className="flex shrink-0 items-center overflow-x-auto border-b border-[var(--border)]">
+      {tabs.map(item => <div key={item.runtimeTabId}
+        className={"flex shrink-0 items-center border-r border-[var(--border)] " +
+          (item === tab ? "bg-[var(--bg-active)] text-[var(--accent)]" : "")}>
+        <button className="flex items-center gap-2 p-2" title={item.url} aria-pressed={item === tab}
+          onClick={() => select(item.tabId)}>
+          {item.loading ? <LoaderCircle className="animate-spin" size={13}/> : <Globe size={13}/>}
+          <span className="max-w-32 truncate">{item.title || item.url || "New tab"}</span>
+        </button>
+        {control("Close tab", <X size={13}/>, () => close(item))}
+      </div>)}
+      {control("New tab", <Plus size={15}/>, () => open())}
+    </div>
+    <form className="flex shrink-0 items-center gap-0.5 p-1" onSubmit={event => {
+      event.preventDefault();
+      navigate(draft ?? tab.url);
+      input.current?.blur();
+    }}>
+      {control("Back", <ArrowLeft size={15}/>, tab.canGoBack ? () => move(-1) : undefined)}
+      {control("Forward", <ArrowRight size={15}/>, tab.canGoForward ? () => move(1) : undefined)}
+      {desktop && tab.loading
+        ? control("Stop", <Square size={14}/>, () => desktop.stopLoading(id))
+        : control("Reload", <RotateCw size={15}/>, tab.url ? () => desktop
+          ? desktop.refresh(id) : update(id, { revision: tab.revision + 1, loading: true }) : undefined)}
+      <input ref={input} aria-label="Address" placeholder="Enter URL or localhost:port" spellCheck={false}
+        className="min-w-0 flex-1 rounded border border-[var(--border)] bg-[var(--bg-app)] px-2 py-1 outline-none focus:border-[var(--accent)]"
+        value={draft ?? tab.url} onChange={event => setDraft(event.target.value)}
+        onFocus={event => { workspaceStore.setVimMode("INSERT"); event.currentTarget.select(); }}
+        onBlur={() => { setDraft(null); workspaceStore.setVimMode("NORMAL"); }}
+        onKeyDown={event => {
+          event.stopPropagation();
+          if (event.key === "Escape") event.currentTarget.blur();
+        }}/>
+      {!desktop && (tab.headless || tab.runtime === "server") && <span className="rounded bg-[var(--bg-elevated)] px-2 py-1">Server browser</span>}
+      {control("Open external", <ExternalLink size={15}/>, tab.url ? external : undefined)}
+    </form>
+    <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-[var(--border)] px-2 pb-1.5">
+      {ports.map(port => <button key={port} className="rounded-full bg-[var(--bg-elevated)] px-2 py-0.5 hover:text-[var(--accent)]"
+        onClick={() => navigate("localhost:" + port)}>:{port}</button>)}
+      {desktop && tab.url && <>
+        {control("Hard reload", <RefreshCw size={14}/>, desktop.hardReload && (() => desktop.hardReload?.(id)))}
+        {control("Zoom out", <Minus size={14}/>, desktop.zoomOut && (() => desktop.zoomOut?.(id)))}
+        {control("Reset zoom", Math.round(tab.zoomFactor * 100) + "%", desktop.resetZoom && (() => desktop.resetZoom?.(id)))}
+        {control("Zoom in", <Plus size={14}/>, desktop.zoomIn && (() => desktop.zoomIn?.(id)))}
+        {control("Pick element", <MousePointer2 size={14}/>, desktop.pickElement && threadId ? pickElement : undefined)}
+        {control("Capture screenshot", <Camera size={14}/>, desktop.captureScreenshot && captureScreenshot)}
+        {control("DevTools", <CodeXml size={14}/>, desktop.openDevTools && (() => desktop.openDevTools?.(id)))}
+      </>}
+    </div>
+    {tab.error && <div role="alert" className="break-words px-3 py-2 text-[var(--red)]">{tab.error}</div>}
+    <div className="min-h-0 flex-1 overflow-auto">
+      {!tab.url && <div className="mx-auto max-w-sm px-5 py-10">
+        <Globe className="mb-3 text-[var(--accent)]" size={26}/>
+        <h3 className="mb-2 text-base font-semibold text-[var(--text-primary)]">Browser preview</h3>
+        <p className="mb-4 leading-5">Enter an address above or choose a development server.
+          {!desktop && " If a site blocks embedded previews, open it in a new tab."}</p>
+        {quickLinks.map(url => <button key={url} onClick={() => navigate(url)}
+          className="mb-2 block w-full truncate rounded border border-[var(--border)] bg-[var(--bg-elevated)] p-2.5 text-left hover:text-[var(--accent)]">{url}</button>)}
+      </div>}
+      {tabs.map(item => (desktop || item.url) && <div key={item.runtimeTabId} className="h-full" hidden={item !== tab || !item.url}>
+        {desktop ? <DesktopGuest threadId={threadId} bridge={desktop} tab={item} config={config} shown={active && item === tab}
+          update={update} open={open}/> :
+          <iframe key={item.revision} title={item.title || "Preview"} className="h-full w-full border-0 bg-white"
+            sandbox="allow-scripts allow-same-origin allow-forms allow-popups" src={item.url}
+            onLoad={() => update(item.runtimeTabId, { loading: false })}/>}
+      </div>)}
+    </div>
+  </section>;
+}

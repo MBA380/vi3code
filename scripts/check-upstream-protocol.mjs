@@ -13,17 +13,44 @@ const EXPECTED_PROTOCOL_VERSION = 2;
 
 const USED_METHODS = [
   "server.getConfig",
+  "assets.createUrl",
+  "assets.persistChatAttachments",
   "orchestration.subscribeShell",
+  "orchestration.getArchivedShellSnapshot",
   "orchestration.subscribeThread",
+  "orchestration.getThreadProjection",
+  "orchestration.getTurnItem",
+  "orchestration.subscribeCommandOutput",
   "orchestration.dispatchCommand",
   "orchestration.launchThread",
+  "orchestration.searchThreads",
+  "secrets.answerRequest",
   "review.getDiffPreview",
+  "review.getBranchCommits",
+  "vcs.refreshStatus",
+  "vcs.listRefs",
+  "vcs.switchRef",
+  "vcs.createRef",
+  "vcs.pull",
+  "git.runStackedAction",
   "projects.listEntries",
   "projects.searchEntries",
+  "projects.searchContents",
   "projects.readFile",
+  "projects.mutate",
+  "projects.createNew",
+  "shell.openInEditor",
+  "preview.list",
+  "preview.open",
+  "preview.close",
+  "preview.reportStatus",
+  "subscribePreviewEvents",
+  "subscribeTerminalMetadata",
   "terminal.attach",
   "terminal.write",
   "terminal.resize",
+  "terminal.clear",
+  "terminal.close",
 ];
 
 async function fetchRaw(path) {
@@ -68,7 +95,7 @@ async function main() {
   if (missing > 0) {
     process.exitCode = 1;
   } else {
-    console.log("\nAll vi3code RPC methods match upstream pingdotgg/t3code main.");
+    console.log(`\nAll ${USED_METHODS.length} vi3code RPC methods match upstream pingdotgg/t3code main.`);
   }
 }
 

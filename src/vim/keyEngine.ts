@@ -12,7 +12,11 @@ function hints(bindings: readonly Binding[]): readonly WhichKeyHint[] {
 const leader: Binding[] = [
   ["Space", "Fuzzy Switcher", { type: "modal.open", modal: "fuzzy" }],
   ["f", "Find Thread/Project", { type: "modal.open", modal: "fuzzy" }],
-  ["/", "Search", { type: "mode.search" }],
+  ["/", "Search All Threads", { type: "modal.open", modal: "thread-search" }],
+  ["b", "Browser Preview", { type: "inspector.toggle", tab: "browser" }],
+  ["g", "Project Grep", { type: "inspector.grep" }],
+  ["G", "Git Branches", { type: "modal.open", modal: "git-branch" }],
+  ["P", "Add Project", { type: "modal.open", modal: "add-project" }],
   ["n", "New Thread", { type: "thread.new" }],
   ["w", "New Worktree", { type: "thread.new", worktree: true }],
   ["v", "Vertical Split", { type: "workspace.splitVertical" }],
@@ -43,6 +47,7 @@ const windows: Binding[] = [
 const go: Binding[] = [
   ["g", "Top", { type: "cursor.top" }],
   ["d", "Diff", { type: "inspector.toggle", tab: "diff" }],
+  ["b", "Browser Preview", { type: "inspector.toggle", tab: "browser" }],
   ["f", "Files", { type: "inspector.toggle", tab: "files" }],
   ["t", "Terminal", { type: "inspector.toggle", tab: "terminal" }],
 ];
@@ -79,6 +84,10 @@ const sidebar: Binding[] = [
   ["W", "New worktree", { type: "thread.new", worktree: true }],
   ["p", "Toggle pin", { type: "thread.pinToggle" }],
   ["s", "Toggle settled", { type: "thread.settleToggle" }],
+  ["M", "Tree / Activity", { type: "sidebar.toggleViewMode" }],
+  ["F", "Fork Thread", { type: "thread.fork" }],
+  ["u", "Mark Unread", { type: "thread.markUnread" }],
+  ["D", "Delete Thread", { type: "thread.delete" }],
   ["x", "Archive", { type: "thread.archive" }],
   ["r", "Rename", { type: "thread.rename" }],
   ["f", "Cycle filter", { type: "sidebar.cycleFilter" }],

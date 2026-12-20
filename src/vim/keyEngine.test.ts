@@ -42,6 +42,12 @@ describe("normal mode", () => {
     "Ctrl+u": { type: "cursor.halfPage", direction: -1 },
     "g g": { type: "cursor.top" },
     G: { type: "cursor.bottom" },
+    "g b": { type: "inspector.toggle", tab: "browser" },
+    "Space b": { type: "inspector.toggle", tab: "browser" },
+    "Space g": { type: "inspector.grep" },
+    "Space Shift G": { type: "modal.open", modal: "git-branch" },
+    "Space P": { type: "modal.open", modal: "add-project" },
+    "Space /": { type: "modal.open", modal: "thread-search" },
     "g d": { type: "inspector.toggle", tab: "diff" },
     "g f": { type: "inspector.toggle", tab: "files" },
     "g t": { type: "inspector.toggle", tab: "terminal" },
@@ -84,7 +90,12 @@ describe("normal mode", () => {
     expect(press("Space")).toMatchObject({
       action: null, consumed: true, state: { leaderActive: true, hints: LEADER_HINTS },
     });
-    expect(LEADER_HINTS).toHaveLength(15);
+    expect(LEADER_HINTS).toEqual(expect.arrayContaining([
+      { key: "b", label: "Browser Preview" }, { key: "g", label: "Project Grep" },
+      { key: "G", label: "Git Branches" }, { key: "P", label: "Add Project" },
+      { key: "/", label: "Search All Threads" },
+    ]));
+    expect(G_PREFIX_HINTS).toContainEqual({ key: "b", label: "Browser Preview" });
     expect(press("Ctrl+w").state.hints).toEqual(CTRL_W_HINTS);
     expect(press("g").state.hints).toEqual(G_PREFIX_HINTS);
     expect(press("1 0").state.countBuffer).toBe("10");
@@ -103,6 +114,8 @@ describe("pane bindings", () => {
     "d d": { type: "thread.archive" }, Enter: { type: "sidebar.openSelected" },
     l: { type: "fold.open" }, h: { type: "fold.close" },
     p: { type: "thread.pinToggle" }, s: { type: "thread.settleToggle" },
+    M: { type: "sidebar.toggleViewMode" }, F: { type: "thread.fork" },
+    u: { type: "thread.markUnread" }, D: { type: "thread.delete" },
     r: { type: "thread.rename" }, x: { type: "thread.archive" },
     N: { type: "search.next", direction: -1 },
   });
@@ -130,6 +143,12 @@ describe("Ex commands", () => {
     "vsplit vs split": { kind: "split", action: "vsplit" },
     "q close": { kind: "split", action: "close" },
     "only zen": { kind: "split", action: "zen" },
+    "browser b url": { kind: "browser" },
+    "grep rg": { kind: "grep" },
+    "add-project project": { kind: "project", action: "add" },
+    "git branch branches": { kind: "git", action: "branches" },
+    pull: { kind: "git", action: "pull" },
+    commit: { kind: "git", action: "commit" },
     diff: { kind: "inspector", tab: "diff" },
     files: { kind: "inspector", tab: "files" },
     "term terminal": { kind: "inspector", tab: "terminal" },
@@ -145,11 +164,31 @@ describe("Ex commands", () => {
       expect(parseExCommand(":" + name)).toStrictEqual(expected);
     });
   }
-  it.each(["archive", "settle", "unsettle", "pin", "stop"])("parses %s", action => {
+  it.each(["fork", "delete", "unread", "archive", "settle", "unsettle", "pin", "stop"])("parses %s", action => {
     expect(parseExCommand(action)).toEqual({ kind: "thread", action });
   });
   it.each(["tokyo-night", "catppuccin", "gruvbox", "obsidian"])("selects %s", theme => {
     expect(parseExCommand(":theme " + theme)).toEqual({ kind: "theme", theme });
+  });
+  it.each(["browser", "b", "url"])("accepts a URL for %s", name => {
+    expect(parseExCommand(":" + name + " localhost:5173/a?q=A")).toStrictEqual({
+      kind: "browser", url: "localhost:5173/a?q=A",
+    });
+  });
+  it.each(["grep", "rg"])("preserves query spacing for %s", name => {
+    expect(parseExCommand(name + "  Foo  Bar ")).toEqual({ kind: "grep", query: "Foo  Bar" });
+  });
+  it.each(["add-project", "project"])("accepts spaces in paths for %s", name => {
+    expect(parseExCommand(name + " /My Repo")).toEqual({ kind: "project", action: "add", path: "/My Repo" });
+  });
+  it("preserves the commit message", () => {
+    expect(parseExCommand(":commit Fix: handle spaces")).toStrictEqual({
+      kind: "git", action: "commit", message: "Fix: handle spaces",
+    });
+  });
+  it.each(["git", "branch", "branches", "pull", "delete", "unread", "fork"])("rejects extra arguments for %s", name => {
+    const raw = ":" + name + " extra";
+    expect(parseExCommand(raw)).toEqual({ kind: "unknown", raw });
   });
   it("preserves arguments and trims surrounding whitespace", () => {
     expect(parseExCommand(" :n  Fix UI ")).toEqual({ kind: "new", title: "Fix UI", worktree: false });

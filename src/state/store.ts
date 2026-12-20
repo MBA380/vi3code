@@ -2,10 +2,13 @@ import { useSyncExternalStore } from "react";
 import { DemoBackend } from "../protocol/demoBackend";
 import { T3LiveBackend, detectDesktopBootstrap } from "../protocol/t3Connection";
 import type {
+  ApprovalDecision,
   BackendAdapter,
+  ChatAttachmentInput,
   ConnectionState,
   ModelSelection,
   ProjectShell,
+  RuntimeMode,
   ServerConfigSnapshot,
   ShellEvent,
   ThreadProjection,
@@ -13,7 +16,14 @@ import type {
   ThreadStreamEvent,
   TurnItem,
 } from "../protocol/types";
-import type { InspectorTab, PaneId, SidebarFilter, ThemeId, VimMode } from "../vim/types";
+import type {
+  InspectorTab,
+  PaneId,
+  SidebarFilter,
+  SidebarViewMode,
+  ThemeId,
+  VimMode,
+} from "../vim/types";
 
 export interface ToastMessage {
   readonly id: string;
@@ -29,9 +39,17 @@ export type ActiveModal =
   | "help"
   | "new-thread"
   | "new-worktree"
-  | "rename";
+  | "rename"
+  | "add-project"
+  | "git-branch"
+  | "thread-search";
 
 export interface WorkspaceState {
+  readonly composerInjections: Readonly<Record<string, {
+    readonly text: string;
+    readonly attachments?: ReadonlyArray<ChatAttachmentInput>;
+    readonly nonce: number;
+  }>>;
   readonly connection: ConnectionState;
   readonly serverConfig: ServerConfigSnapshot | null;
   readonly projects: ReadonlyArray<ProjectShell>;
@@ -41,8 +59,10 @@ export interface WorkspaceState {
   readonly primaryThreadId: string | null;
   readonly secondaryThreadId: string | null;
   readonly activePane: PaneId;
+  readonly lastThreadPane: "primary" | "secondary";
   readonly vimMode: VimMode;
   readonly sidebarOpen: boolean;
+  readonly sidebarViewMode: SidebarViewMode;
   readonly zenMode: boolean;
   readonly sidebarFilter: SidebarFilter;
   readonly sidebarSearch: string;
@@ -53,6 +73,10 @@ export interface WorkspaceState {
   readonly inspectorOpen: boolean;
   readonly inspectorTab: InspectorTab;
   readonly inspectorCursor: number;
+  readonly inspectorFileToOpen: string | null;
+  readonly inspectorFilesMode: "tree" | "grep";
+  readonly inspectorGrepQuery: string;
+  readonly browserPendingUrl: string | null;
   readonly activeModal: ActiveModal;
   readonly theme: ThemeId;
   readonly toasts: ReadonlyArray<ToastMessage>;
@@ -144,51 +168,80 @@ export function isThreadRunning(thread: ThreadShell): boolean {
   );
 }
 
-function applyTextDelta(items: ReadonlyArray<TurnItem>, event: Extract<ThreadStreamEvent, { kind: "text-delta" }>): TurnItem[] {
-  let matched = false;
-  const updated = items.map((item) => {
-    const isTarget =
-      item.id === event.id ||
-      ("messageId" in item && item.messageId === event.id) ||
-      ("planId" in item && item.planId === event.id);
-    if (!isTarget) return item;
-    matched = true;
-    if (item.type === "assistant_message" || item.type === "reasoning") {
-      return {
-        ...item,
-        text: item.text + event.chunk,
-        streaming: event.done ? false : true,
-      };
-    }
-    if (item.type === "proposed_plan") {
-      return {
-        ...item,
-        markdown: item.markdown + event.chunk,
-        streaming: event.done ? false : true,
-      };
-    }
-    return item;
-  });
+function upsert<T extends { readonly id: string }>(records: readonly T[] = [], record: T): T[] {
+  const index = records.findIndex((value) => value.id === record.id);
+  return index < 0 ? [...records, record] : records.with(index, record);
+}
 
-  if (!matched && event.target !== "plan") {
-    const nextOrd = (items[items.length - 1]?.ordinal ?? 0) + 1;
-    updated.push({
-      id: event.id,
-      type: "assistant_message",
-      ordinal: nextOrd,
-      status: event.done ? "completed" : "running",
-      text: event.chunk,
-      streaming: !event.done,
-    });
+// Build the record and its mirror together. A failed validation discards both changes.
+function applyTextDelta(
+  projection: ThreadProjection,
+  event: Extract<ThreadStreamEvent, { kind: "text-delta" }>,
+): ThreadProjection | null {
+  const { target, id, offset, chunk, done, mirrorItemId } = event;
+  const matches = (text: string) =>
+    typeof text === "string" && (typeof offset !== "number" || text.length === offset);
+  let next = projection;
+  if (target === "message") {
+    const message = projection.messages?.find((m) => m.id === id);
+    if (!message || message.streaming === false || !matches(message.text)) return null;
+    next = {
+      ...projection,
+      messages: upsert(projection.messages, {
+        ...message,
+        text: message.text + chunk,
+        streaming: done ? false : message.streaming,
+        updatedAt: event.updatedAt ?? message.updatedAt,
+      }),
+    };
+  } else if (target === "plan") {
+    const plan = projection.plans?.find((p) => p.id === id);
+    if (!plan || !matches(plan.markdown)) return null;
+    next = {
+      ...projection,
+      plans: upsert(projection.plans, {
+        ...plan,
+        markdown: plan.markdown + chunk,
+        updatedAt: event.updatedAt ?? plan.updatedAt,
+      }),
+    };
   }
-  return updated;
+
+  const itemId = target === "turn-item" ? id : mirrorItemId;
+  if (itemId === undefined) return next;
+  const items = projection.items.slice();
+  let found = false;
+  for (const [index, item] of items.entries()) {
+    if (item.id !== itemId) continue;
+    if (item.type !== "assistant_message" && item.type !== "reasoning" && item.type !== "proposed_plan") return null;
+    if (target === "message" && (item.type !== "assistant_message" || item.messageId !== id)) return null;
+    if (target === "plan" && (item.type !== "proposed_plan" || item.planId !== id)) return null;
+    if (item.streaming === false || item.status !== "running") return null;
+    const text = item.type === "proposed_plan" ? item.markdown : item.text;
+    if (!matches(text)) return null;
+    const updatedAt = (target === "turn-item" ? undefined : event.mirrorUpdatedAt) ?? event.updatedAt ?? item.updatedAt;
+    const patch = done ? { streaming: false, status: "completed", completedAt: updatedAt } : {};
+    items[index] = item.type === "proposed_plan"
+      ? { ...item, ...patch, updatedAt, markdown: text + chunk }
+      : { ...item, ...patch, updatedAt, text: text + chunk };
+    found = true;
+    break;
+  }
+  if (!found) return null;
+  return { ...next, items: found ? items : projection.items, updatedAt: event.updatedAt ?? projection.updatedAt };
 }
 
 class WorkspaceStore {
+  private connectionGen = 0;
+  private archiveSnapshotLoaded = false;
+  private pendingRouteThreadId: string | null = null;
+  private injectionNonce = 0;
   private state: WorkspaceState;
   private listeners = new Set<() => void>();
   private backend: BackendAdapter | null = null;
   private unsubShell: (() => void) | null = null;
+  private lastResync = new Map<string, number>();
+  private pendingResync = new Map<string, ReturnType<typeof setTimeout>>();
   private threadSubs = new Map<string, () => void>();
 
   constructor() {
@@ -196,6 +249,7 @@ class WorkspaceStore {
     document.documentElement.setAttribute("data-theme", theme);
     const route = parseHashRoute();
     this.state = {
+      composerInjections: {},
       connection: { status: "disconnected" },
       serverConfig: null,
       projects: [],
@@ -205,8 +259,10 @@ class WorkspaceStore {
       primaryThreadId: route.primary,
       secondaryThreadId: route.secondary,
       activePane: "primary",
+      lastThreadPane: "primary",
       vimMode: "NORMAL",
       sidebarOpen: true,
+      sidebarViewMode: "tree",
       zenMode: false,
       sidebarFilter: "all",
       sidebarSearch: "",
@@ -217,6 +273,10 @@ class WorkspaceStore {
       inspectorOpen: false,
       inspectorTab: "diff",
       inspectorCursor: 0,
+      inspectorFileToOpen: null,
+      inspectorFilesMode: "tree",
+      inspectorGrepQuery: "",
+      browserPendingUrl: null,
       activeModal: null,
       theme,
       toasts: [],
@@ -224,7 +284,6 @@ class WorkspaceStore {
   }
 
   getState = (): WorkspaceState => this.state;
-
   getBackend = (): BackendAdapter | null => this.backend;
 
   subscribe = (listener: () => void): (() => void) => {
@@ -237,7 +296,10 @@ class WorkspaceStore {
   private setState(updater: Partial<WorkspaceState> | ((prev: WorkspaceState) => WorkspaceState)): void {
     const next = typeof updater === "function" ? updater(this.state) : { ...this.state, ...updater };
     if (next === this.state) return;
-    this.state = next;
+    const activePane = next.activePane === "secondary" && !next.secondaryThreadId ? "primary" : next.activePane;
+    const lastThreadPane = !next.secondaryThreadId ? "primary"
+      : activePane === "primary" || activePane === "secondary" ? activePane : next.lastThreadPane;
+    this.state = { ...next, activePane, lastThreadPane };
     for (const listener of this.listeners) listener();
   }
 
@@ -252,14 +314,19 @@ class WorkspaceStore {
         ...prev,
         toasts: prev.toasts.filter((t) => t.id !== id),
       }));
-    }, 3200);
+    }, 3400);
   }
 
   async boot(): Promise<void> {
     const desktopBootstrap = detectDesktopBootstrap();
     if (desktopBootstrap) {
       try {
-        await this.connectDesktop(desktopBootstrap.httpBaseUrl, desktopBootstrap.wsBaseUrl, desktopBootstrap.bootstrapToken, desktopBootstrap.label ?? "T3 Code Desktop");
+        await this.connectDesktop(
+          desktopBootstrap.httpBaseUrl,
+          desktopBootstrap.wsBaseUrl,
+          desktopBootstrap.bootstrapToken,
+          desktopBootstrap.label ?? "T3 Code Desktop",
+        );
         return;
       } catch (err) {
         this.pushToast(
@@ -271,7 +338,12 @@ class WorkspaceStore {
     await this.connectDemo();
   }
 
-  async connectDesktop(httpBaseUrl: string, wsBaseUrl?: string, bootstrapToken?: string, label = "T3 Code Local"): Promise<void> {
+  async connectDesktop(
+    httpBaseUrl: string,
+    wsBaseUrl?: string,
+    bootstrapToken?: string,
+    label = "T3 Code Local",
+  ): Promise<void> {
     const live = new T3LiveBackend({
       mode: "desktop",
       label,
@@ -279,6 +351,7 @@ class WorkspaceStore {
       wsBaseUrl,
       bootstrapToken,
       onDisconnect: (reason) => {
+        if (this.backend !== live) return;
         this.setState({ connection: { status: "error", message: reason, label } });
         this.pushToast(`Disconnected: ${reason}`, "error");
       },
@@ -295,12 +368,13 @@ class WorkspaceStore {
       httpBaseUrl,
       bearerToken: token?.trim() || undefined,
       onDisconnect: (reason) => {
+        if (this.backend !== live) return;
         this.setState({ connection: { status: "error", message: reason, label } });
         this.pushToast(`Disconnected from ${label}: ${reason}`, "error");
       },
     });
     await this.attachBackend(live);
-    this.pushToast(`Connected to ${label}`, "success");
+    if (this.backend === live) this.pushToast(`Connected to ${label}`, "success");
   }
 
   async connectDemo(): Promise<void> {
@@ -309,8 +383,14 @@ class WorkspaceStore {
   }
 
   private async attachBackend(adapter: BackendAdapter): Promise<void> {
+    const gen = ++this.connectionGen;
     this.teardownBackend();
+    const route = parseHashRoute();
     this.setState({
+      primaryThreadId: route.primary,
+      secondaryThreadId: route.secondary,
+      composerInjections: {},
+      serverConfig: null,
       connection: { status: "connecting", label: adapter.label },
       projects: [],
       threads: [],
@@ -320,7 +400,9 @@ class WorkspaceStore {
 
     try {
       await adapter.connect();
+      if (gen !== this.connectionGen) return adapter.disconnect();
     } catch (err) {
+      if (gen !== this.connectionGen) return adapter.disconnect();
       const message = err instanceof Error ? err.message : String(err);
       this.setState({ connection: { status: "error", message, label: adapter.label } });
       throw err;
@@ -338,41 +420,74 @@ class WorkspaceStore {
 
     adapter
       .getServerConfig()
-      .then((serverConfig) => this.setState({ serverConfig }))
+      .then((serverConfig) => {
+        if (gen !== this.connectionGen) return adapter.disconnect();
+        this.setState({ serverConfig });
+      })
       .catch(() => {});
 
-    this.unsubShell = adapter.subscribeShell((event) => this.handleShellEvent(event));
+    this.unsubShell = adapter.subscribeShell((event) => {
+      if (gen !== this.connectionGen) return;
+      this.handleShellEvent(event);
+    });
+  }
+
+  disconnect(): void {
+    ++this.connectionGen;
+    this.teardownBackend();
+    this.setState({ connection: { status: "disconnected" } });
   }
 
   private teardownBackend(): void {
+    this.archiveSnapshotLoaded = false;
+    this.pendingRouteThreadId = null;
     this.unsubShell?.();
     this.unsubShell = null;
     for (const unsub of this.threadSubs.values()) unsub();
     this.threadSubs.clear();
+    this.lastResync.clear();
+    for (const timer of this.pendingResync.values()) clearTimeout(timer);
+    this.pendingResync.clear();
     this.backend?.disconnect();
     this.backend = null;
   }
 
   private handleShellEvent(event: ShellEvent): void {
     if (event.kind === "archive.snapshot") {
-      this.setState((prev) => ({
-        ...prev,
-        archivedThreads: event.threads,
-      }));
+      this.archiveSnapshotLoaded = true;
+      const pending = this.pendingRouteThreadId;
+      this.pendingRouteThreadId = null;
+      this.setState((prev) => {
+        const active = new Set(prev.threads.map((t) => t.id));
+        const archivedThreads = event.threads.filter((t) => !active.has(t.id));
+        if (!pending || prev.primaryThreadId !== pending || active.has(pending) ||
+            archivedThreads.some((t) => t.id === pending)) return { ...prev, archivedThreads };
+        const primaryThreadId = prev.threads[0]?.id ?? null;
+        const secondaryThreadId = primaryThreadId && prev.secondaryThreadId !== primaryThreadId ? prev.secondaryThreadId : null;
+        writeHashRoute(primaryThreadId, secondaryThreadId);
+        return { ...prev, archivedThreads, primaryThreadId, secondaryThreadId };
+      });
+      this.syncThreadSubscriptions();
       return;
     }
 
     if (event.kind === "snapshot") {
       const { projects, threads, archivedThreads } = event.snapshot;
       this.setState((prev) => {
-        const nextArchived = archivedThreads.length > 0 ? archivedThreads : prev.archivedThreads;
+        const active = new Set(threads.map((t) => t.id));
+        const nextArchived = (archivedThreads.length > 0 ? archivedThreads : prev.archivedThreads)
+          .filter((t) => !active.has(t.id));
         const allIds = new Set([...threads.map((t) => t.id), ...nextArchived.map((t) => t.id)]);
+        this.pendingRouteThreadId = !this.archiveSnapshotLoaded && prev.primaryThreadId && !allIds.has(prev.primaryThreadId)
+          ? prev.primaryThreadId : null;
         const primaryThreadId =
-          prev.primaryThreadId && allIds.has(prev.primaryThreadId)
+          prev.primaryThreadId && (this.pendingRouteThreadId || allIds.has(prev.primaryThreadId))
             ? prev.primaryThreadId
             : threads[0]?.id ?? nextArchived[0]?.id ?? null;
         const secondaryThreadId =
-          prev.secondaryThreadId && allIds.has(prev.secondaryThreadId) && prev.secondaryThreadId !== primaryThreadId
+          prev.secondaryThreadId &&
+          allIds.has(prev.secondaryThreadId) &&
+          prev.secondaryThreadId !== primaryThreadId
             ? prev.secondaryThreadId
             : null;
         writeHashRoute(primaryThreadId, secondaryThreadId);
@@ -418,7 +533,8 @@ class WorkspaceStore {
         const updatedList = exists
           ? list.map((t) => (t.id === event.thread.id ? event.thread : t))
           : [event.thread, ...list];
-        return { ...prev, [key]: updatedList };
+        const other = key === "threads" ? "archivedThreads" : "threads";
+        return { ...prev, [key]: updatedList, [other]: prev[other].filter((t) => t.id !== event.thread.id) };
       });
       return;
     }
@@ -437,15 +553,47 @@ class WorkspaceStore {
     }
 
     if (event.kind === "thread.removed") {
-      this.setState((prev) => ({
-        ...prev,
-        threads: event.location === "active" ? prev.threads.filter((t) => t.id !== event.threadId) : prev.threads,
-        archivedThreads:
-          event.location === "archive"
-            ? prev.archivedThreads.filter((t) => t.id !== event.threadId)
-            : prev.archivedThreads,
-      }));
+      this.removeThread(event.threadId, event.location);
     }
+  }
+
+  private removeThread(threadId: string, location?: "active" | "archive"): void {
+    this.setState((prev) => {
+      const threads = location === "archive" ? prev.threads : prev.threads.filter((t) => t.id !== threadId);
+      const archivedThreads = location === "active" ? prev.archivedThreads : prev.archivedThreads.filter((t) => t.id !== threadId);
+      if (threads.some((t) => t.id === threadId) || archivedThreads.some((t) => t.id === threadId)) {
+        return { ...prev, threads, archivedThreads };
+      }
+      const projections = { ...prev.projections };
+      delete projections[threadId];
+      const primaryThreadId = prev.primaryThreadId === threadId
+        ? threads[0]?.id ?? prev.secondaryThreadId ?? null
+        : prev.primaryThreadId;
+      const secondaryThreadId = prev.secondaryThreadId === threadId || prev.secondaryThreadId === primaryThreadId
+        ? null : prev.secondaryThreadId;
+      writeHashRoute(primaryThreadId, secondaryThreadId);
+      return { ...prev, threads, archivedThreads, projections, primaryThreadId, secondaryThreadId };
+    });
+    this.syncThreadSubscriptions();
+  }
+
+  private resyncThread(threadId: string): void {
+    const unsubscribe = this.threadSubs.get(threadId);
+    const now = Date.now();
+    if (!unsubscribe || this.pendingResync.has(threadId)) return;
+    const remaining = 250 - (now - (this.lastResync.get(threadId) ?? -Infinity));
+    if (remaining > 0) {
+      // A second gap after a fresh snapshot still needs repair once the cooldown ends.
+      this.pendingResync.set(threadId, setTimeout(() => {
+        this.pendingResync.delete(threadId);
+        this.resyncThread(threadId);
+      }, remaining));
+      return;
+    }
+    this.lastResync.set(threadId, now);
+    unsubscribe();
+    this.threadSubs.delete(threadId);
+    this.syncThreadSubscriptions();
   }
 
   private syncThreadSubscriptions(): void {
@@ -459,21 +607,46 @@ class WorkspaceStore {
       if (!wanted.has(id)) {
         unsub();
         this.threadSubs.delete(id);
+        this.lastResync.delete(id);
+        clearTimeout(this.pendingResync.get(id));
+        this.pendingResync.delete(id);
       }
     }
 
     for (const id of wanted) {
       if (!this.threadSubs.has(id)) {
-        const unsub = backend.subscribeThread(id, (ev) => this.handleThreadEvent(id, ev));
+        const gen = this.connectionGen;
+        const unsub = backend.subscribeThread(id, (ev) => {
+          if (gen !== this.connectionGen) return;
+          this.handleThreadEvent(id, ev);
+        });
         this.threadSubs.set(id, unsub);
       }
     }
   }
 
   private handleThreadEvent(threadId: string, event: ThreadStreamEvent): void {
+    if (event.kind === "resync") {
+      if (this.pendingResync.has(threadId)) return;
+      this.pendingResync.set(threadId, setTimeout(() => {
+        this.pendingResync.delete(threadId);
+        this.resyncThread(threadId);
+      }, 250));
+      return;
+    }
+    if (event.kind === "text-delta") {
+      const { projections } = this.state;
+      const current = projections[threadId];
+      const next = current && applyTextDelta(current, event);
+      if (!next) return this.resyncThread(threadId);
+      this.setState({ projections: { ...projections, [threadId]: next } });
+      return;
+    }
     this.setState((prev) => {
       const existing = prev.projections[threadId];
       if (event.kind === "snapshot") {
+        clearTimeout(this.pendingResync.get(threadId));
+        this.pendingResync.delete(threadId);
         const items = event.projection.items;
         const lastIdx = Math.max(0, items.length - 1);
         const cursorPatch =
@@ -489,6 +662,12 @@ class WorkspaceStore {
         };
       }
       if (!existing) return prev;
+      if (event.kind === "message.updated" || event.kind === "plan.updated") {
+        const patch = event.kind === "message.updated"
+          ? { messages: upsert(existing.messages, event.message) }
+          : { plans: upsert(existing.plans, event.plan) };
+        return { ...prev, projections: { ...prev.projections, [threadId]: { ...existing, ...patch } } };
+      }
       if (event.kind === "item.upserted") {
         const idx = existing.items.findIndex((i) => i.id === event.item.id);
         const nextItems =
@@ -500,15 +679,6 @@ class WorkspaceStore {
           projections: {
             ...prev.projections,
             [threadId]: { ...existing, items: nextItems },
-          },
-        };
-      }
-      if (event.kind === "text-delta") {
-        return {
-          ...prev,
-          projections: {
-            ...prev.projections,
-            [threadId]: { ...existing, items: applyTextDelta(existing.items, event) },
           },
         };
       }
@@ -585,6 +755,7 @@ class WorkspaceStore {
         secondaryThreadId: candidate.id,
         sidebarOpen: narrow ? false : prev.sidebarOpen,
         activePane: "secondary",
+        lastThreadPane: "secondary",
       };
     });
     this.syncThreadSubscriptions();
@@ -593,14 +764,20 @@ class WorkspaceStore {
   closeSplit(): void {
     const { secondaryThreadId, activePane, inspectorOpen } = this.state;
     if (activePane === "inspector" && inspectorOpen) {
-      this.setState({ inspectorOpen: false, activePane: secondaryThreadId ? "secondary" : "primary" });
+      this.setState({ inspectorOpen: false, activePane: this.state.lastThreadPane });
       return;
     }
     if (secondaryThreadId) {
       this.setState((prev) => {
         const nextPrimary = activePane === "primary" ? prev.secondaryThreadId : prev.primaryThreadId;
         writeHashRoute(nextPrimary, null);
-        return { ...prev, primaryThreadId: nextPrimary, secondaryThreadId: null, activePane: "primary" };
+        return {
+          ...prev,
+          primaryThreadId: nextPrimary,
+          secondaryThreadId: null,
+          activePane: "primary",
+          lastThreadPane: "primary",
+        };
       });
       this.syncThreadSubscriptions();
     } else if (inspectorOpen) {
@@ -622,12 +799,25 @@ class WorkspaceStore {
   }
 
   toggleSidebar(): void {
-    this.setState((prev) => ({
-      ...prev,
-      sidebarOpen: !prev.sidebarOpen,
-      zenMode: false,
-      activePane: prev.sidebarOpen && prev.activePane === "sidebar" ? "primary" : prev.activePane,
-    }));
+    this.setState((prev) => {
+      const nextOpen = !prev.sidebarOpen;
+      const narrow = typeof window !== "undefined" && window.innerWidth < 960;
+      return {
+        ...prev,
+        sidebarOpen: nextOpen,
+        inspectorOpen: nextOpen && narrow ? false : prev.inspectorOpen,
+        zenMode: false,
+        activePane: !nextOpen && prev.activePane === "sidebar" ? prev.lastThreadPane : prev.activePane,
+      };
+    });
+  }
+
+  toggleSidebarViewMode(): void {
+    this.setState((prev) => {
+      const next: SidebarViewMode = prev.sidebarViewMode === "tree" ? "activity" : "tree";
+      this.pushToast(`Sidebar → ${next === "activity" ? "Activity Feed" : "Project Tree"}`, "info");
+      return { ...prev, sidebarViewMode: next, sidebarCursor: 0 };
+    });
   }
 
   setSidebarFilter(sidebarFilter: SidebarFilter): void {
@@ -696,7 +886,7 @@ class WorkspaceStore {
           inspectorTab: tab,
           sidebarOpen: !closing && narrow ? false : prev.sidebarOpen,
           zenMode: false,
-          activePane: !closing ? "inspector" : "primary",
+          activePane: !closing ? "inspector" : prev.lastThreadPane,
         };
       }
       const nextOpen = !prev.inspectorOpen;
@@ -704,23 +894,80 @@ class WorkspaceStore {
         ...prev,
         inspectorOpen: nextOpen,
         sidebarOpen: nextOpen && narrow ? false : prev.sidebarOpen,
-        activePane: nextOpen ? "inspector" : "primary",
+        activePane: nextOpen ? "inspector" : prev.lastThreadPane,
       };
     });
   }
 
   setInspectorTab(inspectorTab: InspectorTab): void {
-    this.setState({ inspectorTab, inspectorOpen: true, inspectorCursor: 0 });
+    const narrow = typeof window !== "undefined" && window.innerWidth < 1040;
+    this.setState((prev) => ({
+      ...prev,
+      inspectorTab,
+      inspectorOpen: true,
+      inspectorCursor: 0,
+      sidebarOpen: narrow ? false : prev.sidebarOpen,
+    }));
   }
 
   nextInspectorTab(): void {
-    const tabs: InspectorTab[] = ["diff", "files", "terminal"];
+    const tabs: InspectorTab[] = ["diff", "files", "browser", "terminal"];
     const next = tabs[(tabs.indexOf(this.state.inspectorTab) + 1) % tabs.length]!;
     this.setState({ inspectorTab: next, inspectorCursor: 0 });
   }
 
   setInspectorCursor(inspectorCursor: number): void {
     this.setState({ inspectorCursor: Math.max(0, inspectorCursor) });
+  }
+
+  openFileInInspector(relativePath: string): void {
+    const narrow = typeof window !== "undefined" && window.innerWidth < 1040;
+    this.setState((prev) => ({
+      ...prev,
+      inspectorOpen: true,
+      inspectorTab: "files",
+      inspectorFilesMode: "tree",
+      inspectorFileToOpen: relativePath,
+      sidebarOpen: narrow ? false : prev.sidebarOpen,
+      activePane: "inspector",
+    }));
+  }
+
+  openGrepInInspector(query?: string): void {
+    const narrow = typeof window !== "undefined" && window.innerWidth < 1040;
+    this.setState((prev) => ({
+      ...prev,
+      inspectorOpen: true,
+      inspectorTab: "files",
+      inspectorFilesMode: "grep",
+      ...(query !== undefined ? { inspectorGrepQuery: query } : {}),
+      sidebarOpen: narrow ? false : prev.sidebarOpen,
+      activePane: "inspector",
+    }));
+  }
+
+  setInspectorFilesMode(mode: "tree" | "grep"): void {
+    this.setState({ inspectorFilesMode: mode });
+  }
+
+  setInspectorGrepQuery(query: string): void {
+    this.setState({ inspectorGrepQuery: query });
+  }
+
+  openBrowserUrl(url?: string): void {
+    const narrow = typeof window !== "undefined" && window.innerWidth < 1040;
+    this.setState((prev) => ({
+      ...prev,
+      inspectorOpen: true,
+      inspectorTab: "browser",
+      ...(url ? { browserPendingUrl: url } : {}),
+      sidebarOpen: narrow ? false : prev.sidebarOpen,
+      activePane: "inspector",
+    }));
+  }
+
+  consumeBrowserPendingUrl(): void {
+    this.setState({ browserPendingUrl: null });
   }
 
   setActiveModal(activeModal: ActiveModal): void {
@@ -739,7 +986,7 @@ class WorkspaceStore {
   // ---- Active thread helpers & backend mutations ----
 
   getFocusedThreadId(): string | null {
-    if (this.state.activePane === "secondary" && this.state.secondaryThreadId) {
+    if (this.state.lastThreadPane === "secondary" && this.state.secondaryThreadId) {
       return this.state.secondaryThreadId;
     }
     return this.state.primaryThreadId;
@@ -762,18 +1009,35 @@ class WorkspaceStore {
     return project?.workspaceRoot ?? ".";
   }
 
-  async sendMessage(threadId: string, text: string, steer = false): Promise<void> {
+  async hydrateTurnItem(threadId: string, itemId: string): Promise<TurnItem | null> {
     const backend = this.backend;
-    if (!backend || !text.trim()) return;
+    if (!backend) return null;
+    const full = await backend.getTurnItem(threadId, itemId).catch(() => null);
+    if (full) {
+      this.handleThreadEvent(threadId, { kind: "item.upserted", item: full });
+    }
+    return full;
+  }
+
+  async sendMessage(
+    threadId: string,
+    text: string,
+    options?: { readonly steer?: boolean; readonly attachments?: ReadonlyArray<ChatAttachmentInput> },
+  ): Promise<boolean> {
+    const backend = this.backend;
+    if (!backend || (!text.trim() && !(options?.attachments?.length))) return false;
     const thread = this.getThreadById(threadId);
     try {
       await backend.sendMessage(threadId, text.trim(), {
         modelSelection: thread?.modelSelection,
         activeRunId: thread?.activeRunId,
-        steer,
+        steer: options?.steer,
+        attachments: options?.attachments,
       });
+      return true;
     } catch (err) {
       this.pushToast(`Failed to send: ${err instanceof Error ? err.message : String(err)}`, "error");
+      return false;
     }
   }
 
@@ -789,16 +1053,19 @@ class WorkspaceStore {
     }
   }
 
-  async respondToApproval(
+  async respondToRequest(
     threadId: string,
     requestId: string,
-    decision: "accept" | "acceptForSession" | "decline" | "cancel",
+    decision: ApprovalDecision,
+    feedback?: string,
+    answers?: Record<string, string | ReadonlyArray<string>>,
   ): Promise<void> {
     const backend = this.backend;
     if (!backend) return;
     try {
-      await backend.respondToRequest(threadId, requestId, decision);
-      this.pushToast(decision === "decline" ? "Declined request" : "Approved request", "success");
+      await backend.respondToRequest(threadId, requestId, decision, feedback, answers);
+      const outcome = decision === "decline" ? "Declined" : decision === "cancel" ? "Cancelled" : "Approved";
+      this.pushToast(answers ? "Submitted answer" : outcome, "success");
     } catch (err) {
       this.pushToast(`Response failed: ${err instanceof Error ? err.message : String(err)}`, "error");
     }
@@ -811,6 +1078,7 @@ class WorkspaceStore {
     worktree?: boolean;
     baseRef?: string;
     modelSelection?: ModelSelection;
+    runtimeMode?: RuntimeMode;
     interactionMode?: "default" | "plan";
   }): Promise<void> {
     const backend = this.backend;
@@ -821,6 +1089,98 @@ class WorkspaceStore {
       this.pushToast(options.worktree ? "Launched worktree thread" : "Created thread", "success");
     } catch (err) {
       this.pushToast(`Launch failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+    }
+  }
+
+  async forkThread(threadId: string): Promise<void> {
+    const backend = this.backend;
+    if (!backend) return;
+    try {
+      const forkedId = await backend.forkThread(threadId);
+      if (forkedId) {
+        this.openThread(forkedId, { focus: true });
+        this.pushToast("Forked thread", "success");
+      }
+    } catch (err) {
+      this.pushToast(`Fork failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+    }
+  }
+
+  async deleteThread(threadId: string): Promise<void> {
+    const backend = this.backend;
+    if (!backend) return;
+    try {
+      await backend.deleteThread(threadId);
+      if (this.backend === backend) this.removeThread(threadId);
+      this.pushToast("Deleted thread", "info");
+    } catch (err) {
+      this.pushToast(`Delete failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+    }
+  }
+
+  injectComposerDraft(threadId: string, text: string, attachments?: ReadonlyArray<ChatAttachmentInput>): void {
+    const injection = { text, attachments, nonce: ++this.injectionNonce };
+    this.setState({ composerInjections: { ...this.state.composerInjections, [threadId]: injection } });
+  }
+
+  clearComposerInjection(threadId: string, nonce: number): void {
+    if (this.state.composerInjections[threadId]?.nonce !== nonce) return;
+    const composerInjections = { ...this.state.composerInjections };
+    delete composerInjections[threadId];
+    this.setState({ composerInjections });
+  }
+
+  async answerSecretRequest(threadId: string, turnItemId: string, answer: Parameters<BackendAdapter["answerSecretRequest"]>[2]): Promise<boolean> {
+    const backend = this.backend;
+    if (!backend) return false;
+    try {
+      await backend.answerSecretRequest(threadId, turnItemId, answer);
+      return true;
+    } catch {
+      this.pushToast("Could not submit the secret request", "error");
+      return false;
+    }
+  }
+
+  async rollbackCheckpoint(
+    threadId: string,
+    scopeId: string,
+    checkpointId: string,
+    restoreFiles = true,
+  ): Promise<void> {
+    const backend = this.backend;
+    if (!backend) return;
+    try {
+      await backend.rollbackCheckpoint(threadId, scopeId, checkpointId, restoreFiles);
+      if (this.backend !== backend) return;
+      clearTimeout(this.pendingResync.get(threadId));
+      this.pendingResync.delete(threadId);
+      this.resyncThread(threadId);
+      this.pushToast("Rolled back checkpoint", "success");
+    } catch (err) {
+      this.pushToast(`Rollback failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+    }
+  }
+
+  async addProject(workspaceRoot: string, title?: string): Promise<void> {
+    const backend = this.backend;
+    if (!backend) return;
+    try {
+      await backend.addProject(workspaceRoot, title);
+      this.pushToast(`Added project ${title || workspaceRoot}`, "success");
+    } catch (err) {
+      this.pushToast(`Add project failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+    }
+  }
+
+  async createNewProject(name: string): Promise<void> {
+    const backend = this.backend;
+    if (!backend) return;
+    try {
+      await backend.createNewProject(name);
+      this.pushToast(`Created project ${name}`, "success");
+    } catch (err) {
+      this.pushToast(`Create project failed: ${err instanceof Error ? err.message : String(err)}`, "error");
     }
   }
 

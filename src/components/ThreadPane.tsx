@@ -1,9 +1,13 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   CheckCircle2,
   Columns2,
   FileDiff,
   GitBranch,
+  GitFork,
+  Globe,
+  Folder,
+  Paperclip,
   Pin,
   Send,
   Sparkles,
@@ -11,7 +15,12 @@ import {
   Terminal,
   X,
 } from "lucide-react";
-import type { ThreadProjection, ThreadShell } from "../protocol/types";
+import type {
+  ChatAttachmentInput,
+  RuntimeMode,
+  ThreadProjection,
+  ThreadShell,
+} from "../protocol/types";
 import { isThreadRunning, workspaceStore } from "../state/store";
 import type { VimMode } from "../vim/types";
 import { TurnItemCard } from "./TurnItemCard";
@@ -28,7 +37,48 @@ interface ThreadPaneProps {
   readonly composerInputRef?: React.RefObject<HTMLTextAreaElement | null>;
 }
 
-export const ThreadPane: React.FC<ThreadPaneProps> = ({
+let attachmentSequence = 0;
+const modes: RuntimeMode[] = [
+  "full-access",
+  "auto",
+  "auto-accept-edits",
+  "approval-required",
+];
+const pill =
+  "rounded-full border border-[var(--border)] px-2 py-1 flex items-center gap-1 hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]";
+
+interface ComposerDraft {
+  draft: string;
+  attachments: ChatAttachmentInput[];
+  sending: boolean;
+}
+
+const emptyDraft: ComposerDraft = { draft: "", attachments: [], sending: false };
+const drafts = new Map<string, ComposerDraft>();
+const listeners = new Set<() => void>();
+function subscribeDrafts(listener: () => void) {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+function saveDraft(key: string, value: ComposerDraft) {
+  if (value.draft || value.attachments.length || value.sending) drafts.set(key, value);
+  else drafts.delete(key);
+  listeners.forEach((notify) => notify());
+}
+
+export const ThreadPane: React.FC<ThreadPaneProps> = (props) => {
+  const connection = useSyncExternalStore(
+    workspaceStore.subscribe,
+    () => workspaceStore.getState().connection,
+  );
+  const envKey = connection.status === "connected"
+    ? connection.mode + ":" + (connection.httpBaseUrl || connection.label)
+    : connection.status;
+  const draftKey = `${envKey}::${props.thread?.id ?? "none"}`;
+  return <Pane key={draftKey} draftKey={draftKey} {...props} />;
+};
+const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
+  draftKey,
   paneId,
   thread,
   projection,
@@ -39,7 +89,16 @@ export const ThreadPane: React.FC<ThreadPaneProps> = ({
   isSplit,
   composerInputRef,
 }) => {
-  const [draft, setDraft] = useState("");
+  // Readers retain their original key. Only mounted subscribers see the result.
+  const readDraft = () => drafts.get(draftKey) ?? emptyDraft;
+  const { draft, attachments, sending } = useSyncExternalStore(subscribeDrafts, readDraft);
+  function setDraft(text: string) {
+    saveDraft(draftKey, { ...readDraft(), draft: text });
+  }
+  function setAttachments(update: (prev: ChatAttachmentInput[]) => ChatAttachmentInput[]) {
+    const current = readDraft();
+    saveDraft(draftKey, { ...current, attachments: update(current.attachments) });
+  }
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const localInputRef = useRef<HTMLTextAreaElement | null>(null);
   const textareaRef = composerInputRef ?? localInputRef;
@@ -58,19 +117,152 @@ export const ThreadPane: React.FC<ThreadPaneProps> = ({
     el?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }, [active, selectedIndex, items]);
 
-  const handleSend = () => {
-    if (!thread || !draft.trim()) return;
-    const text = draft;
-    setDraft("");
-    void workspaceStore.sendMessage(thread.id, text, false);
-    textareaRef.current?.blur();
-    workspaceStore.setVimMode("NORMAL");
-  };
+  const cwd = workspaceStore.getThreadCwd(thread?.id ?? null);
+  const picker = useRef<HTMLInputElement>(null);
+  const [mention, setMention] = useState<{ query: string; end: number } | null>(
+    null,
+  );
+  const [paths, setPaths] = useState<string[]>([]);
+  const [index, setIndex] = useState(0);
+  const query = mention?.query;
+  useEffect(() => {
+    setPaths([]);
+    setIndex(0);
+    if (query === undefined) return;
+    let active = true;
+    const timer = setTimeout(() => {
+      void workspaceStore
+        .getBackend()
+        ?.listFiles(cwd, query)
+        .then((files) => {
+          if (active)
+            setPaths(
+              files
+                .filter((f) => f.kind === "file")
+                .slice(0, 8)
+                .map((f) => f.path),
+            );
+        })
+        .catch(() => {
+          if (active) setPaths([]);
+        });
+    }, 100);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [cwd, query]);
 
+  function trackMention(el: HTMLTextAreaElement) {
+    const end = el.selectionStart;
+    const match = el.value.slice(0, end).match(/(?:^|\s)@([^\s@]*)$/);
+    setMention(
+      match && end === el.selectionEnd ? { query: match[1], end } : null,
+    );
+  }
+  function insert(path: string) {
+    if (!mention) return;
+    const before =
+      draft.slice(0, mention.end - mention.query.length) + path + " ";
+    setDraft(before + draft.slice(mention.end));
+    setMention(null);
+    requestAnimationFrame(() => {
+      textareaRef.current?.focus();
+      textareaRef.current?.setSelectionRange(before.length, before.length);
+    });
+  }
+  function attach(files: File[]) {
+    for (const file of files) {
+      if (!file.type.startsWith("image/")) continue;
+      const id = crypto.randomUUID?.() ?? String(++attachmentSequence);
+      setAttachments((prev) => [
+        ...prev,
+        { id, name: file.name, mimeType: file.type, sizeBytes: file.size },
+      ]);
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (!readDraft().attachments.some((a) => a.id === id)) return;
+        setAttachments((prev) =>
+          prev.map((a) =>
+            a.id === id ? { ...a, dataUrl: String(reader.result) } : a,
+          ),
+        );
+      };
+      reader.onerror = () => {
+        if (!readDraft().attachments.some((a) => a.id === id)) return;
+        setAttachments((prev) => prev.filter((a) => a.id !== id));
+        workspaceStore.pushToast("Could not read " + file.name, "error");
+      };
+      reader.readAsDataURL(file);
+    }
+  }
+  const canSend =
+    !sending &&
+    (!!draft.trim() || attachments.length > 0) &&
+    attachments.every((a) => a.dataUrl);
+  const handleSend = async (steer = false) => {
+    if (!thread || !canSend || readDraft().sending) return;
+    const input = textareaRef.current;
+    const pending = { draft, attachments, sending: true };
+    saveDraft(draftKey, pending);
+    try {
+      const ok: unknown = await workspaceStore.sendMessage(thread.id, draft, {
+        steer,
+        attachments,
+      });
+      // Preserve edits made while awaiting the backend.
+      if (ok !== true || readDraft() !== pending) return;
+      saveDraft(draftKey, emptyDraft);
+      if (!input?.isConnected || input !== textareaRef.current) return;
+      setMention(null);
+      if (document.activeElement === input) {
+        input.blur();
+        workspaceStore.setVimMode("NORMAL");
+      }
+    } catch (error) {
+      workspaceStore.pushToast(String(error), "error");
+    } finally {
+      const current = readDraft();
+      if (current.sending) saveDraft(draftKey, { ...current, sending: false });
+    }
+  };
+  const injection = useSyncExternalStore(workspaceStore.subscribe, () =>
+    thread ? workspaceStore.getState().composerInjections[thread.id] : undefined);
+  const providers = useSyncExternalStore(workspaceStore.subscribe, () => workspaceStore.getState().serverConfig?.providers);
+  const threadId = thread?.id;
+  useEffect(() => {
+    if (!threadId || !injection || workspaceStore.getState().composerInjections[threadId]?.nonce !== injection.nonce) return;
+    const current = drafts.get(draftKey) ?? emptyDraft;
+    saveDraft(draftKey, {
+      ...current,
+      draft: [current.draft, injection.text].filter(Boolean).join("\n\n"),
+      attachments: [...current.attachments, ...(injection.attachments ?? [])],
+    });
+    workspaceStore.clearComposerInjection(threadId, injection.nonce);
+    setMention(null);
+    textareaRef.current?.focus();
+    workspaceStore.setVimMode("INSERT");
+  }, [injection, threadId, draftKey, textareaRef]);
+  const rawOptions = thread?.modelSelection?.options;
+  const options = Array.isArray(rawOptions)
+    ? Object.fromEntries(rawOptions.filter(o => typeof o?.id === "string").map(o => [o.id, o.value]))
+    : rawOptions;
+  const effort =
+    options?.reasoningEffort ??
+    options?.effort ??
+    options?.reasoning_effort ??
+    options?.thought_level;
+  const providerId = thread?.providerInstanceId ?? thread?.modelSelection?.instanceId ?? thread?.modelSelection?.provider;
+  const provider = providers?.find(p => p.instanceId === providerId) ??
+    providers?.find(p => providerId && p.driverKind === providerId);
+  const supported = provider?.supportedRuntimeModes;
+  const available = supported ? modes.filter(mode => supported.includes(mode)) : modes;
+  const currentMode = available.findIndex(mode => mode === thread?.runtimeMode);
+  const nextMode = available[(currentMode + 1) % available.length];
   if (!thread) {
     return (
       <section
-        onClick={() => workspaceStore.setActivePane(paneId)}
+        onClickCapture={() => workspaceStore.setActivePane(paneId)}
         className={`flex-1 flex flex-col items-center justify-center bg-[var(--bg-app)] border-r border-[var(--border)] text-center p-6 ${
           active ? "ring-1 ring-inset ring-[var(--border-focus)]/60" : ""
         }`}
@@ -83,9 +275,14 @@ export const ThreadPane: React.FC<ThreadPaneProps> = ({
             No thread selected
           </h2>
           <p className="text-xs text-[var(--text-secondary)]">
-            Press <kbd className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] font-mono text-[var(--accent)]">Space Space</kbd>{" "}
+            Press{" "}
+            <kbd className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] font-mono text-[var(--accent)]">
+              Space Space
+            </kbd>{" "}
             to fuzzy-jump to any thread, or{" "}
-            <kbd className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] font-mono text-[var(--accent)]">Space w</kbd>{" "}
+            <kbd className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] font-mono text-[var(--accent)]">
+              Space w
+            </kbd>{" "}
             to launch a new worktree thread.
           </p>
         </div>
@@ -95,13 +292,13 @@ export const ThreadPane: React.FC<ThreadPaneProps> = ({
 
   return (
     <section
-      onClick={() => workspaceStore.setActivePane(paneId)}
+      onClickCapture={() => workspaceStore.setActivePane(paneId)}
       className={`flex-1 min-w-0 flex flex-col bg-[var(--bg-app)] transition-colors ${
         isSplit && paneId === "primary" ? "border-r border-[var(--border)]" : ""
       } ${active ? "ring-1 ring-inset ring-[var(--border-focus)]/70" : ""}`}
     >
       {/* Pane Header */}
-      <header className="h-10 px-3 flex items-center gap-2 border-b border-[var(--border)] bg-[var(--bg-panel)]/80 shrink-0">
+      <header className="min-h-10 py-1 flex-wrap px-3 flex items-center gap-2 border-b border-[var(--border)] bg-[var(--bg-panel)]/80 shrink-0">
         <span
           className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-bold ${
             active
@@ -114,12 +311,14 @@ export const ThreadPane: React.FC<ThreadPaneProps> = ({
         <h1 className="text-xs font-semibold text-[var(--text-primary)] truncate">
           {thread.title}
         </h1>
-        {thread.branch && (
-          <span className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border)] font-mono text-[10.5px] text-[var(--cyan)] shrink-0">
-            <GitBranch className="w-3 h-3" />
-            {thread.branch}
-          </span>
-        )}
+        <button
+          title="Switch branch"
+          onClick={() => workspaceStore.setActiveModal("git-branch")}
+          className={pill + " max-w-[36%] text-[10px] font-mono"}
+        >
+          <GitBranch size={13} className="shrink-0 text-[var(--cyan)]" />
+          <span className="truncate">{thread.branch || "Branch"}</span>
+        </button>
         {thread.interactionMode === "plan" && (
           <span className="px-1.5 py-0.5 rounded bg-[var(--purple)]/20 text-[var(--purple)] font-mono text-[10px] font-semibold uppercase shrink-0">
             PLAN
@@ -128,19 +327,26 @@ export const ThreadPane: React.FC<ThreadPaneProps> = ({
 
         <div className="ml-auto flex items-center gap-1.5 shrink-0">
           <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              workspaceStore.setActivePane(paneId);
-              workspaceStore.setActiveModal("models");
-            }}
-            title="Switch Model (Space m)"
-            className="hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border)] font-mono text-[10.5px] text-[var(--text-secondary)] cursor-pointer"
+            className="p-1 hover:text-[var(--accent)]"
+            title="Fork thread"
+            onClick={() => void workspaceStore.forkThread(thread.id)}
           >
-            <Sparkles className="w-3 h-3 text-[var(--purple)]" />
-            <span>{thread.modelSelection?.model ?? "default"}</span>
+            <GitFork size={14} />
           </button>
-
+          <button
+            className="p-1 hover:text-[var(--accent)]"
+            title="Browser (gb)"
+            onClick={() => workspaceStore.toggleInspector("browser")}
+          >
+            <Globe size={14} />
+          </button>
+          <button
+            className="p-1 hover:text-[var(--accent)]"
+            title="Files"
+            onClick={() => workspaceStore.toggleInspector("files")}
+          >
+            <Folder size={14} />
+          </button>
           <button
             type="button"
             title="Toggle Pin (p)"
@@ -152,7 +358,9 @@ export const ThreadPane: React.FC<ThreadPaneProps> = ({
               });
             }}
             className={`p-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer ${
-              thread.pinnedAt ? "text-[var(--amber)]" : "text-[var(--text-muted)]"
+              thread.pinnedAt
+                ? "text-[var(--amber)]"
+                : "text-[var(--text-muted)]"
             }`}
           >
             <Pin className="w-3.5 h-3.5" />
@@ -169,7 +377,9 @@ export const ThreadPane: React.FC<ThreadPaneProps> = ({
               });
             }}
             className={`p-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer ${
-              thread.settledAt ? "text-[var(--green)]" : "text-[var(--text-muted)]"
+              thread.settledAt
+                ? "text-[var(--green)]"
+                : "text-[var(--text-muted)]"
             }`}
           >
             <CheckCircle2 className="w-3.5 h-3.5" />
@@ -238,8 +448,12 @@ export const ThreadPane: React.FC<ThreadPaneProps> = ({
       >
         {items.length === 0 ? (
           <div className="py-12 text-center text-xs font-mono text-[var(--text-muted)]">
-            Empty thread · press <kbd className="text-[var(--accent)]">i</kbd> to start prompting in{" "}
-            <span className="text-[var(--cyan)]">{thread.branch ?? "workspace"}</span>.
+            Empty thread · press <kbd className="text-[var(--accent)]">i</kbd>{" "}
+            to start prompting in{" "}
+            <span className="text-[var(--cyan)]">
+              {thread.branch ?? "workspace"}
+            </span>
+            .
           </div>
         ) : (
           items.map((item, idx) => (
@@ -253,9 +467,41 @@ export const ThreadPane: React.FC<ThreadPaneProps> = ({
                 workspaceStore.setItemCursor(paneId, idx);
               }}
               onToggleExpand={() => workspaceStore.toggleItemExpanded(item.id)}
-              onApprove={(requestId, decision) =>
-                void workspaceStore.respondToApproval(thread.id, requestId, decision)
+              threadId={thread.id}
+              cwd={cwd}
+              onOpenThread={(id, split) =>
+                workspaceStore.openThread(id, { focus: true, split })
               }
+              onApprove={(id, decision, feedback) =>
+                void workspaceStore.respondToRequest(
+                  thread.id,
+                  id,
+                  decision,
+                  feedback,
+                )
+              }
+              onRespondInput={(id, answers) =>
+                void workspaceStore.respondToRequest(
+                  thread.id,
+                  id,
+                  "accept",
+                  undefined,
+                  answers,
+                )
+              }
+              onRollbackCheckpoint={(scope, id) =>
+                void workspaceStore.rollbackCheckpoint(thread.id, scope, id)
+              }
+              onImplementPlan={async () => {
+                await workspaceStore.updateThread(thread.id, {
+                  type: "interactionMode",
+                  mode: "default",
+                });
+                await workspaceStore.sendMessage(
+                  thread.id,
+                  "Proceed with implementing the proposed plan.",
+                );
+              }}
             />
           ))
         )}
@@ -264,13 +510,81 @@ export const ThreadPane: React.FC<ThreadPaneProps> = ({
       {/* Composer */}
       <div className="px-3 pb-3 pt-2 border-t border-[var(--border)] bg-[var(--bg-panel)]/70 shrink-0">
         <div
-          className={`rounded-lg border transition-colors bg-[var(--bg-elevated)] ${
+          className={`relative rounded-lg border transition-colors bg-[var(--bg-elevated)] ${
             active && vimMode === "INSERT"
               ? "border-[var(--green)] ring-1 ring-[var(--green)]/30"
               : "border-[var(--border)]"
           }`}
         >
+          {mention && paths.length > 0 && (
+            <div className="absolute bottom-full mb-2 z-20 w-full rounded-lg border border-[var(--border)] shadow-xl bg-[var(--bg-panel)] p-1 max-h-56 overflow-y-auto">
+              {paths.map((path, i) => (
+                <button
+                  key={path}
+                  ref={(el) => {
+                    if (i === index) el?.scrollIntoView({ block: "nearest" });
+                  }}
+                  className={
+                    "block w-full truncate text-left px-2 py-1 font-mono text-xs rounded hover:bg-[var(--bg-hover)] " +
+                    (index === i
+                      ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                      : "")
+                  }
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => insert(path)}
+                >
+                  {path}
+                </button>
+              ))}
+            </div>
+          )}
+          <input
+            ref={picker}
+            hidden
+            type="file"
+            accept="image/*"
+            multiple
+            onChange={(e) => {
+              attach(Array.from(e.target.files ?? []));
+              e.target.value = "";
+            }}
+          />
+          {attachments.length > 0 && (
+            <div className="flex gap-2 px-2 pt-2 flex-wrap">
+              {attachments.map((a) => (
+                <button
+                  title={"Remove " + a.name}
+                  className={pill + " text-xs"}
+                  key={a.id}
+                  onClick={() =>
+                    setAttachments((prev) => prev.filter((x) => x.id !== a.id))
+                  }
+                >
+                  {a.dataUrl ? (
+                    <img
+                      className="w-9 h-9 rounded object-cover"
+                      alt={a.name}
+                      src={a.dataUrl}
+                    />
+                  ) : (
+                    "Reading…"
+                  )}
+                  <X size={13} />
+                </button>
+              ))}
+            </div>
+          )}
           <textarea
+            onPaste={(e) => {
+              const files = Array.from(e.clipboardData.files).filter((f) =>
+                f.type.startsWith("image/"),
+              );
+              if (files.length) {
+                e.preventDefault();
+                attach(files);
+              }
+            }}
+            onSelect={(e) => trackMention(e.currentTarget)}
             ref={textareaRef}
             rows={2}
             value={draft}
@@ -279,12 +593,39 @@ export const ThreadPane: React.FC<ThreadPaneProps> = ({
               workspaceStore.setVimMode("INSERT");
             }}
             onBlur={() => {
+              setMention(null);
               if (workspaceStore.getState().vimMode === "INSERT") {
                 workspaceStore.setVimMode("NORMAL");
               }
             }}
-            onChange={(e) => setDraft(e.target.value)}
+            onChange={(e) => {
+              setDraft(e.target.value);
+              trackMention(e.currentTarget);
+            }}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
+              if (
+                mention &&
+                paths.length &&
+                ["ArrowDown", "ArrowUp", "Tab", "Enter", "Escape"].includes(
+                  e.key,
+                ) &&
+                !e.shiftKey &&
+                !e.ctrlKey &&
+                !e.metaKey
+              ) {
+                e.preventDefault();
+                e.stopPropagation();
+                if (e.key === "Escape") setMention(null);
+                else if (e.key === "ArrowDown" || e.key === "ArrowUp")
+                  setIndex(
+                    (index + (e.key === "ArrowDown" ? 1 : -1) + paths.length) %
+                      paths.length,
+                  );
+                else insert(paths[index]);
+                return;
+              }
+
               if (e.key === "Escape" || (e.ctrlKey && e.key === "[")) {
                 e.preventDefault();
                 e.stopPropagation();
@@ -294,27 +635,76 @@ export const ThreadPane: React.FC<ThreadPaneProps> = ({
               }
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
-                handleSend();
+                handleSend(running && (e.ctrlKey || e.metaKey));
               }
             }}
             placeholder={
               active && vimMode === "INSERT"
-                ? "Type prompt... (Enter to send · Shift+Enter newline · Esc for NORMAL)"
+                ? running
+                  ? "Enter to queue · Ctrl+Enter to steer"
+                  : "Type prompt... (Enter to send · Shift+Enter newline · Esc for NORMAL)"
                 : "Press [i] to compose · [Space] leader · [:] command"
             }
             className="w-full bg-transparent px-3 pt-2.5 pb-1 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none resize-none font-sans"
           />
-          <div className="px-2.5 pb-2 flex items-center justify-between text-[10.5px] font-mono text-[var(--text-muted)]">
-            <div className="flex items-center gap-2">
-              <span
-                className={
-                  active && vimMode === "INSERT" ? "text-[var(--green)] font-semibold" : ""
-                }
-              >
-                {active && vimMode === "INSERT" ? "-- INSERT --" : "i insert · za fold · yy yank"}
+          <div className="px-2.5 pb-2 flex flex-wrap gap-1.5 items-center text-[10.5px] font-mono text-[var(--text-muted)]">
+            <button
+              title="Attach images"
+              className="p-1"
+              onClick={() => picker.current?.click()}
+            >
+              <Paperclip size={14} />
+            </button>
+            <button
+              className={pill + " max-w-full"}
+              title="Model and options (Space m)"
+              onClick={() => workspaceStore.setActiveModal("models")}
+            >
+              <Sparkles className="text-[var(--purple)] shrink-0" size={12} />
+              <span className="truncate">
+                {thread.modelSelection?.model ?? "default"}
               </span>
-            </div>
-            <div className="flex items-center gap-1.5">
+              {typeof effort === "string" && (
+                <span className="text-[var(--cyan)]">{effort}</span>
+              )}
+            </button>
+            <button
+              disabled={available.length <= 1}
+              title={available.length > 1 ? "Switch runtime to " + nextMode : "Runtime fixed by provider"}
+              className={pill}
+              onClick={() =>
+                void workspaceStore.updateThread(thread.id, {
+                  type: "runtimeMode",
+                  mode: nextMode,
+                })
+              }
+            >
+              {available.length === 1 ? available[0] : thread.runtimeMode ?? "Runtime"}
+            </button>
+            <button
+              className={pill}
+              title="Toggle plan mode (Space p)"
+              onClick={() =>
+                void workspaceStore.updateThread(thread.id, {
+                  type: "interactionMode",
+                  mode: thread.interactionMode === "plan" ? "default" : "plan",
+                })
+              }
+            >
+              {thread.interactionMode === "plan" ? "Plan" : "Default"}
+            </button>
+            <div className="ml-auto flex items-center gap-1.5">
+              {running && (
+                <button
+                  className={pill + " disabled:opacity-40"}
+                  title="Steer (Ctrl+Enter)"
+                  disabled={!canSend}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => handleSend(true)}
+                >
+                  Steer
+                </button>
+              )}
               {running && (
                 <button
                   type="button"
@@ -327,12 +717,13 @@ export const ThreadPane: React.FC<ThreadPaneProps> = ({
               )}
               <button
                 type="button"
-                disabled={!draft.trim()}
-                onClick={handleSend}
+                disabled={!canSend}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => handleSend()}
                 className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded bg-[var(--accent)] text-[#0b0e14] font-semibold disabled:opacity-35 hover:opacity-90 cursor-pointer"
               >
                 <Send className="w-3 h-3" />
-                Send
+                {running ? "Queue" : "Send"}
               </button>
             </div>
           </div>
