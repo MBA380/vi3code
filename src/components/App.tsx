@@ -33,6 +33,12 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     void workspaceStore.boot();
+    // Reset pending Vim key sequences when tiling WMs (e.g. niri) shift focus away
+    const onBlur = () => {
+      setKeyState(INITIAL_KEY_ENGINE_STATE);
+    };
+    window.addEventListener("blur", onBlur);
+    return () => window.removeEventListener("blur", onBlur);
   }, []);
 
   const { rows: sidebarRows, indexedThreads } = useMemo(
@@ -507,7 +513,7 @@ export const App: React.FC = () => {
   }, [keyState, state.vimMode, state.activePane, state.activeModal, dispatchVimAction]);
 
   return (
-    <div className="h-screen w-screen flex flex-col overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
+    <div className="h-dvh w-dvw flex flex-col overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
       {/* Main Orca-inspired Split Workspace */}
       <main className="flex-1 min-h-0 flex overflow-hidden">
         {state.sidebarOpen && (

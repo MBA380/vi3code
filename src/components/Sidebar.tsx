@@ -1,4 +1,4 @@
-import React, { useMemo } from "react";
+import React, { useEffect, useMemo, useRef } from "react";
 import {
   Bell,
   ChevronDown,
@@ -33,6 +33,7 @@ export function buildSidebarRows(
   const q = search.trim().toLowerCase();
 
   const filtered = source.filter((t) => {
+    if (t.deletedAt) return false;
     if (filter === "active" && t.settledAt) return false;
     if (filter === "running" && !isThreadRunning(t)) return false;
     if (filter === "attention" && !isThreadAttention(t)) return false;
@@ -124,6 +125,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   collapsedProjects,
   rows,
 }) => {
+  const listRef = useRef<HTMLDivElement | null>(null);
   const attentionCount = useMemo(
     () => threads.filter((t) => isThreadAttention(t)).length,
     [threads],
@@ -133,10 +135,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
     [threads],
   );
 
+  useEffect(() => {
+    if (!active || !listRef.current) return;
+    const el = listRef.current.querySelector<HTMLElement>(`[data-sidebar-idx="${cursor}"]`);
+    el?.scrollIntoView({ block: "nearest" });
+  }, [active, cursor, rows.length]);
+
   return (
     <aside
       onClick={() => workspaceStore.setActivePane("sidebar")}
-      className={`w-[288px] shrink-0 flex flex-col bg-[var(--bg-sidebar)] border-r transition-colors select-none ${
+      className={`w-[228px] xl:w-[276px] max-w-[42vw] shrink-0 flex flex-col bg-[var(--bg-sidebar)] border-r transition-colors select-none ${
         active ? "border-r-[var(--border-focus)]" : "border-r-[var(--border)]"
       }`}
     >
@@ -228,7 +236,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       {/* Orca-inspired Worktree & Project List */}
-      <div className="flex-1 overflow-y-auto py-1.5 px-1.5 space-y-0.5">
+      <div ref={listRef} className="flex-1 overflow-y-auto py-1.5 px-1.5 space-y-0.5">
         {rows.length === 0 && (
           <div className="px-3 py-8 text-center text-xs text-[var(--text-muted)] font-mono">
             No threads match filter.
@@ -245,6 +253,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             return (
               <div
                 key={`proj-${row.project.id}`}
+                data-sidebar-idx={index}
                 onClick={(e) => {
                   e.stopPropagation();
                   workspaceStore.setActivePane("sidebar");
@@ -279,6 +288,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           return (
             <div
               key={thread.id}
+              data-sidebar-idx={index}
               onClick={(e) => {
                 e.stopPropagation();
                 workspaceStore.setActivePane("sidebar");

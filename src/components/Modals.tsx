@@ -194,6 +194,7 @@ export const ModelPickerModal: React.FC<{
   const [query, setQuery] = useState("");
   const [cursor, setCursor] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (open) {
@@ -202,8 +203,6 @@ export const ModelPickerModal: React.FC<{
       setTimeout(() => inputRef.current?.focus(), 0);
     }
   }, [open]);
-
-  if (!open) return null;
 
   const entries: Array<{ providerName: string; selection: ModelSelection; label: string }> = [];
   for (const p of serverConfig?.providers ?? []) {
@@ -223,6 +222,16 @@ export const ModelPickerModal: React.FC<{
           .includes(query.trim().toLowerCase()),
       )
     : entries;
+
+  const clampedCursor = Math.min(cursor, Math.max(0, filtered.length - 1));
+
+  useEffect(() => {
+    if (!open || !listRef.current) return;
+    const el = listRef.current.querySelector<HTMLElement>(`[data-model-idx="${clampedCursor}"]`);
+    el?.scrollIntoView({ block: "nearest" });
+  }, [open, clampedCursor, filtered.length]);
+
+  if (!open) return null;
 
   const choose = (entry: (typeof filtered)[number] | undefined) => {
     if (!entry || !thread) return;
@@ -246,27 +255,28 @@ export const ModelPickerModal: React.FC<{
           setCursor(0);
         }}
         onKeyDown={(e) => {
-          if (e.key === "ArrowDown" || (e.ctrlKey && e.key === "j")) {
+          if (e.key === "ArrowDown" || (e.ctrlKey && (e.key === "j" || e.key === "n"))) {
             e.preventDefault();
             setCursor((c) => Math.min(filtered.length - 1, c + 1));
-          } else if (e.key === "ArrowUp" || (e.ctrlKey && e.key === "k")) {
+          } else if (e.key === "ArrowUp" || (e.ctrlKey && (e.key === "k" || e.key === "p"))) {
             e.preventDefault();
             setCursor((c) => Math.max(0, c - 1));
           } else if (e.key === "Enter") {
             e.preventDefault();
-            choose(filtered[Math.min(cursor, Math.max(0, filtered.length - 1))]);
+            choose(filtered[clampedCursor]);
           }
         }}
         placeholder="Filter models..."
         className="w-full mb-3 px-2.5 py-1.5 rounded bg-[var(--bg-elevated)] border border-[var(--border)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-focus)]"
       />
-      <div className="space-y-1 max-h-72 overflow-y-auto">
+      <div ref={listRef} className="space-y-1 max-h-72 overflow-y-auto">
         {filtered.map((entry, idx) => {
           const isCurrent = thread?.modelSelection?.model === entry.selection.model;
-          const isSelected = idx === Math.min(cursor, filtered.length - 1);
+          const isSelected = idx === clampedCursor;
           return (
             <button
               key={`${entry.selection.instanceId}-${entry.selection.model}`}
+              data-model-idx={idx}
               type="button"
               onMouseEnter={() => setCursor(idx)}
               onClick={() => choose(entry)}

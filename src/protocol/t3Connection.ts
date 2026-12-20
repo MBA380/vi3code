@@ -99,27 +99,58 @@ async function issueWebSocketTicket(httpBaseUrl: string, bearerToken: string): P
 }
 
 function normalizeTurnItems(projection: Record<string, unknown>): TurnItem[] {
+  // Build message text lookup in case any user/assistant item uses textOmitted deduplication
+  const messageTextById = new Map<string, string>();
+  if (Array.isArray(projection.messages)) {
+    for (const msg of projection.messages) {
+      if (msg && typeof msg === "object") {
+        const rec = msg as Record<string, unknown>;
+        if (typeof rec.id === "string" && typeof rec.text === "string") {
+          messageTextById.set(rec.id, rec.text);
+        }
+      }
+    }
+  }
+
+  const hydrateItem = (candidate: TurnItem): TurnItem => {
+    if (
+      (candidate.type === "user_message" || candidate.type === "assistant_message") &&
+      !candidate.text &&
+      candidate.messageId
+    ) {
+      const text = messageTextById.get(candidate.messageId);
+      if (text !== undefined) {
+        return { ...candidate, text };
+      }
+    }
+    return candidate;
+  };
+
   const rawVisible = Array.isArray(projection.visibleTurnItems)
     ? projection.visibleTurnItems
     : null;
   if (rawVisible) {
-    const items: TurnItem[] = [];
-    for (const entry of rawVisible) {
+    const entries: Array<{ position: number; item: TurnItem }> = [];
+    for (let idx = 0; idx < rawVisible.length; idx++) {
+      const entry = rawVisible[idx];
       if (entry && typeof entry === "object") {
         const record = entry as Record<string, unknown>;
         const candidate = (record.item && typeof record.item === "object"
           ? record.item
           : record) as TurnItem;
         if (candidate && typeof candidate.id === "string") {
-          items.push(candidate);
+          const position =
+            typeof record.position === "number" ? record.position : (candidate.ordinal ?? idx);
+          entries.push({ position, item: hydrateItem(candidate) });
         }
       }
     }
-    return items.sort((a, b) => (a.ordinal ?? 0) - (b.ordinal ?? 0));
+    return entries.sort((a, b) => a.position - b.position).map((e) => e.item);
   }
   const rawTurnItems = Array.isArray(projection.turnItems) ? projection.turnItems : [];
   return (rawTurnItems as TurnItem[])
     .filter((i) => i && typeof i.id === "string")
+    .map(hydrateItem)
     .sort((a, b) => (a.ordinal ?? 0) - (b.ordinal ?? 0));
 }
 
@@ -285,6 +316,24 @@ export class T3LiveBackend implements BackendAdapter {
 
   subscribeShell(onEvent: (event: ShellEvent) => void): () => void {
     const socket = this.requireSocket();
+    let archivedLoaded = false;
+
+    const loadArchivedOnce = () => {
+      if (archivedLoaded) return;
+      archivedLoaded = true;
+      socket
+        .call<Record<string, unknown>>("orchestration.getArchivedShellSnapshot", {})
+        .then((res) => {
+          if (res && Array.isArray(res.threads)) {
+            onEvent({
+              kind: "archive.snapshot",
+              threads: res.threads as ThreadShell[],
+            });
+          }
+        })
+        .catch(() => {});
+    };
+
     // Opt out of compactShell/compactIds so the server delivers plain, uncompacted JSON.
     return socket.subscribe<Record<string, unknown>>(
       "orchestration.subscribeShell",
@@ -294,17 +343,33 @@ export class T3LiveBackend implements BackendAdapter {
         const kind = item.kind;
         if (kind === "snapshot" && item.snapshot && typeof item.snapshot === "object") {
           const snap = item.snapshot as Record<string, unknown>;
+          const enrichedRoots = Array.isArray(item.resolvedRepositoryIdentityRoots)
+            ? item.resolvedRepositoryIdentityRoots
+            : [];
+          const snapProjects = Array.isArray(snap.projects) ? (snap.projects as ProjectShell[]) : [];
+
+          // T3 Code emits follow-up enrichment frames with `kind: "snapshot"` and
+          // `resolvedRepositoryIdentityRoots` containing ONLY enriched project metadata and
+          // empty `threads: []`. Never wipe active threads on enrichment frames!
+          if (enrichedRoots.length > 0) {
+            for (const project of snapProjects) {
+              onEvent({ kind: "project.updated", project });
+            }
+            return;
+          }
+
           onEvent({
             kind: "snapshot",
             snapshot: {
               sequence: Number(snap.snapshotSequence ?? 0),
-              projects: Array.isArray(snap.projects) ? (snap.projects as ProjectShell[]) : [],
+              projects: snapProjects,
               threads: Array.isArray(snap.threads) ? (snap.threads as ThreadShell[]) : [],
               archivedThreads: Array.isArray(snap.archivedThreads)
                 ? (snap.archivedThreads as ThreadShell[])
                 : [],
             },
           });
+          loadArchivedOnce();
         } else if (kind === "project.updated" && item.project) {
           onEvent({ kind: "project.updated", project: item.project as ProjectShell });
         } else if (kind === "project.removed" && typeof item.projectId === "string") {

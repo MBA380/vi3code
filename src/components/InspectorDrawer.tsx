@@ -170,7 +170,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
   return (
     <aside
       onClick={() => workspaceStore.setActivePane("inspector")}
-      className={`w-[440px] max-w-[45vw] shrink-0 flex flex-col bg-[var(--bg-panel)] border-l transition-colors ${
+      className={`w-[320px] xl:w-[440px] max-w-[48vw] shrink-0 flex flex-col bg-[var(--bg-panel)] border-l transition-colors ${
         active ? "border-l-[var(--border-focus)]" : "border-l-[var(--border)]"
       }`}
     >

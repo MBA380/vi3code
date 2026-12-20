@@ -50,6 +50,7 @@ export const FuzzyFinder: React.FC<FuzzyFinderProps> = ({
   const [query, setQuery] = useState("");
   const [cursor, setCursor] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (open) {
@@ -84,7 +85,7 @@ export const FuzzyFinder: React.FC<FuzzyFinderProps> = ({
     ];
 
     const q = query.trim();
-    if (!q) return all.slice(0, 14);
+    if (!q) return all.slice(0, 80);
     return all
       .map((item) => ({
         item,
@@ -92,13 +93,22 @@ export const FuzzyFinder: React.FC<FuzzyFinderProps> = ({
       }))
       .filter((entry) => entry.score >= 0)
       .sort((a, b) => b.score - a.score)
-      .slice(0, 14)
+      .slice(0, 80)
       .map((e) => e.item);
   }, [threads, projectMap, query]);
 
+  const clampedCursor = Math.min(cursor, Math.max(0, items.length - 1));
+
+  // Keep keyboard-selected item visible inside the scrollable results list
+  useEffect(() => {
+    if (!open || !listRef.current) return;
+    const el = listRef.current.querySelector<HTMLElement>(`[data-fuzzy-idx="${clampedCursor}"]`);
+    el?.scrollIntoView({ block: "nearest" });
+  }, [open, clampedCursor, items.length]);
+
   if (!open) return null;
 
-  const selected = items[Math.min(cursor, Math.max(0, items.length - 1))];
+  const selected = items[clampedCursor];
 
   const activate = (item: FuzzyItem | undefined, split = false) => {
     if (!item) return;
@@ -139,6 +149,12 @@ export const FuzzyFinder: React.FC<FuzzyFinderProps> = ({
               } else if (e.key === "ArrowUp" || (e.ctrlKey && (e.key === "k" || e.key === "p"))) {
                 e.preventDefault();
                 setCursor((c) => Math.max(0, c - 1));
+              } else if (e.key === "PageDown" || (e.ctrlKey && e.key === "d")) {
+                e.preventDefault();
+                setCursor((c) => Math.min(items.length - 1, c + 6));
+              } else if (e.key === "PageUp" || (e.ctrlKey && e.key === "u")) {
+                e.preventDefault();
+                setCursor((c) => Math.max(0, c - 6));
               } else if (e.ctrlKey && e.key === "v") {
                 e.preventDefault();
                 activate(selected, true);
@@ -155,17 +171,18 @@ export const FuzzyFinder: React.FC<FuzzyFinderProps> = ({
           </kbd>
         </div>
 
-        <div className="max-h-[360px] overflow-y-auto p-1.5 space-y-0.5">
+        <div ref={listRef} className="max-h-[min(420px,55vh)] overflow-y-auto p-1.5 space-y-0.5">
           {items.length === 0 ? (
             <div className="py-8 text-center font-mono text-xs text-[var(--text-muted)]">
               No matches for "{query}"
             </div>
           ) : (
             items.map((item, idx) => {
-              const isSelected = idx === Math.min(cursor, items.length - 1);
+              const isSelected = idx === clampedCursor;
               return (
                 <button
                   key={item.id}
+                  data-fuzzy-idx={idx}
                   type="button"
                   onMouseEnter={() => setCursor(idx)}
                   onClick={() => activate(item, false)}
@@ -199,8 +216,10 @@ export const FuzzyFinder: React.FC<FuzzyFinderProps> = ({
         </div>
 
         <div className="px-3 py-1.5 border-t border-[var(--border)] bg-[var(--bg-status)] flex items-center justify-between font-mono text-[10px] text-[var(--text-muted)]">
-          <span>Ctrl+j/k navigate · Enter open · Ctrl+v vertical split</span>
-          <span>Telescope</span>
+          <span>Ctrl+j/k or ↑/↓ navigate · Enter open · Ctrl+v split</span>
+          <span>
+            {items.length > 0 ? `${clampedCursor + 1} / ${items.length}` : "0"}
+          </span>
         </div>
       </div>
     </div>

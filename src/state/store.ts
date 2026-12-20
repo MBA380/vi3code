@@ -354,14 +354,23 @@ class WorkspaceStore {
   }
 
   private handleShellEvent(event: ShellEvent): void {
+    if (event.kind === "archive.snapshot") {
+      this.setState((prev) => ({
+        ...prev,
+        archivedThreads: event.threads,
+      }));
+      return;
+    }
+
     if (event.kind === "snapshot") {
       const { projects, threads, archivedThreads } = event.snapshot;
       this.setState((prev) => {
-        const allIds = new Set([...threads.map((t) => t.id), ...archivedThreads.map((t) => t.id)]);
+        const nextArchived = archivedThreads.length > 0 ? archivedThreads : prev.archivedThreads;
+        const allIds = new Set([...threads.map((t) => t.id), ...nextArchived.map((t) => t.id)]);
         const primaryThreadId =
           prev.primaryThreadId && allIds.has(prev.primaryThreadId)
             ? prev.primaryThreadId
-            : threads[0]?.id ?? archivedThreads[0]?.id ?? null;
+            : threads[0]?.id ?? nextArchived[0]?.id ?? null;
         const secondaryThreadId =
           prev.secondaryThreadId && allIds.has(prev.secondaryThreadId) && prev.secondaryThreadId !== primaryThreadId
             ? prev.secondaryThreadId
@@ -371,7 +380,7 @@ class WorkspaceStore {
           ...prev,
           projects,
           threads,
-          archivedThreads,
+          archivedThreads: nextArchived,
           primaryThreadId,
           secondaryThreadId,
         };
@@ -570,7 +579,13 @@ class WorkspaceStore {
     }
     this.setState((prev) => {
       writeHashRoute(prev.primaryThreadId, candidate.id);
-      return { ...prev, secondaryThreadId: candidate.id, activePane: "secondary" };
+      const narrow = typeof window !== "undefined" && window.innerWidth < 1040;
+      return {
+        ...prev,
+        secondaryThreadId: candidate.id,
+        sidebarOpen: narrow ? false : prev.sidebarOpen,
+        activePane: "secondary",
+      };
     });
     this.syncThreadSubscriptions();
   }
@@ -672,12 +687,14 @@ class WorkspaceStore {
 
   toggleInspector(tab?: InspectorTab): void {
     this.setState((prev) => {
+      const narrow = typeof window !== "undefined" && window.innerWidth < 1040;
       if (tab) {
         const closing = prev.inspectorOpen && prev.inspectorTab === tab;
         return {
           ...prev,
           inspectorOpen: !closing,
           inspectorTab: tab,
+          sidebarOpen: !closing && narrow ? false : prev.sidebarOpen,
           zenMode: false,
           activePane: !closing ? "inspector" : "primary",
         };
@@ -686,6 +703,7 @@ class WorkspaceStore {
       return {
         ...prev,
         inspectorOpen: nextOpen,
+        sidebarOpen: nextOpen && narrow ? false : prev.sidebarOpen,
         activePane: nextOpen ? "inspector" : "primary",
       };
     });

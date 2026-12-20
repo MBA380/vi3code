@@ -327,6 +327,7 @@ export interface ShellSnapshot {
 
 export type ShellEvent =
   | { readonly kind: "snapshot"; readonly snapshot: ShellSnapshot }
+  | { readonly kind: "archive.snapshot"; readonly threads: ReadonlyArray<ThreadShell> }
   | { readonly kind: "project.updated"; readonly project: ProjectShell }
   | { readonly kind: "project.removed"; readonly projectId: string }
   | {
