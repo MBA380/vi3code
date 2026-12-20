@@ -114,6 +114,13 @@ export const App: React.FC = () => {
 
   const primaryThread = workspaceStore.getThreadById(state.primaryThreadId);
   const secondaryThread = workspaceStore.getThreadById(state.secondaryThreadId);
+  const primaryProject = primaryThread
+    ? state.projects.find((p) => p.id === primaryThread.projectId) ?? null
+    : null;
+  const primaryFamilyCandidates = useMemo(() => {
+    const family = state.primaryThreadId ? state.threadFamilies[state.primaryThreadId] ?? [] : [];
+    return [...state.threads, ...state.archivedThreads, ...family];
+  }, [state.primaryThreadId, state.threadFamilies, state.threads, state.archivedThreads]);
   const focusedThreadId = workspaceStore.getFocusedThreadId();
   const focusedThread = workspaceStore.getThreadById(focusedThreadId);
   const focusedCwd = workspaceStore.getThreadCwd(focusedThreadId);
@@ -749,6 +756,7 @@ export const App: React.FC = () => {
           <ThreadPane
             paneId="primary"
             thread={primaryThread}
+            project={primaryProject}
             projection={state.primaryThreadId ? state.projections[state.primaryThreadId] ?? null : null}
             active={state.activePane === "primary"}
             vimMode={state.vimMode}
@@ -757,6 +765,11 @@ export const App: React.FC = () => {
             isSplit={Boolean(state.secondaryThreadId)}
             isLeftmostHeader={!state.sidebarOpen || overlay}
             isRightmostHeader={!state.secondaryThreadId && (!state.inspectorOpen || overlay)}
+            contextRailOpen={state.contextRailOpen}
+            hostname={state.serverConfig?.hostname}
+            availableEditors={state.serverConfig?.availableEditors}
+            familyCandidates={primaryFamilyCandidates}
+            secondaryThreadId={state.secondaryThreadId}
             composerInputRef={primaryComposerRef}
           />
 

@@ -8,6 +8,7 @@ import type {
   ChatAttachmentInput,
   ConnectionState,
   ModelSelection,
+  ProjectScript,
   ProjectShell,
   RuntimeMode,
   ServerConfigSnapshot,
@@ -57,6 +58,7 @@ export interface WorkspaceState {
   readonly threads: ReadonlyArray<ThreadShell>;
   readonly archivedThreads: ReadonlyArray<ThreadShell>;
   readonly projections: Readonly<Record<string, ThreadProjection>>;
+  readonly threadFamilies: Readonly<Record<string, ReadonlyArray<ThreadShell>>>;
   readonly primaryThreadId: string | null;
   readonly secondaryThreadId: string | null;
   readonly activePane: PaneId;
@@ -74,6 +76,7 @@ export interface WorkspaceState {
   readonly itemCursorByPane: Readonly<{ primary: number; secondary: number }>;
   readonly expandedItems: Readonly<Record<string, boolean>>;
   readonly inspectorOpen: boolean;
+  readonly contextRailOpen: boolean;
   readonly inspectorTab: InspectorTab;
   readonly inspectorCursor: number;
   readonly inspectorFileToOpen: string | null;
@@ -272,6 +275,7 @@ class WorkspaceStore {
       threads: [],
       archivedThreads: [],
       projections: {},
+      threadFamilies: {},
       primaryThreadId: route.primary,
       secondaryThreadId: route.secondary,
       activePane: "primary",
@@ -289,6 +293,7 @@ class WorkspaceStore {
       itemCursorByPane: { primary: 0, secondary: 0 },
       expandedItems: {},
       inspectorOpen: false,
+      contextRailOpen: true,
       inspectorTab: "diff",
       inspectorCursor: 0,
       inspectorFileToOpen: null,
@@ -414,6 +419,7 @@ class WorkspaceStore {
       threads: [],
       archivedThreads: [],
       projections: {},
+      threadFamilies: {},
     });
 
     try {
@@ -617,6 +623,9 @@ class WorkspaceStore {
   private syncThreadSubscriptions(): void {
     const backend = this.backend;
     if (!backend) return;
+    if (this.state.primaryThreadId && !this.state.threadFamilies[this.state.primaryThreadId]) {
+      void this.loadThreadFamily(this.state.primaryThreadId);
+    }
     const wanted = new Set<string>();
     if (this.state.primaryThreadId) wanted.add(this.state.primaryThreadId);
     if (this.state.secondaryThreadId) wanted.add(this.state.secondaryThreadId);
@@ -751,6 +760,7 @@ class WorkspaceStore {
       return { ...prev, primaryThreadId, secondaryThreadId, activePane };
     });
     this.syncThreadSubscriptions();
+    void this.loadThreadFamily(threadId);
     void this.backend?.updateThread(threadId, { type: "visit" }).catch(() => {});
   }
 
@@ -1019,13 +1029,37 @@ class WorkspaceStore {
     return this.state.primaryThreadId;
   }
 
+  toggleContextRail(force?: boolean): void {
+    this.setState((prev) => ({
+      ...prev,
+      contextRailOpen: force !== undefined ? force : !prev.contextRailOpen,
+    }));
+  }
+
+  async loadThreadFamily(threadId: string | null): Promise<void> {
+    const backend = this.backend;
+    if (!backend?.getThreadFamily || !threadId) return;
+    try {
+      const family = await backend.getThreadFamily(threadId);
+      if (this.backend !== backend) return;
+      this.setState((prev) => ({
+        ...prev,
+        threadFamilies: { ...prev.threadFamilies, [threadId]: family },
+      }));
+    } catch {}
+  }
+
   getThreadById(threadId: string | null): ThreadShell | null {
     if (!threadId) return null;
-    return (
+    const direct =
       this.state.threads.find((t) => t.id === threadId) ??
-      this.state.archivedThreads.find((t) => t.id === threadId) ??
-      null
-    );
+      this.state.archivedThreads.find((t) => t.id === threadId);
+    if (direct) return direct;
+    for (const family of Object.values(this.state.threadFamilies)) {
+      const found = family.find((t) => t.id === threadId);
+      if (found) return found;
+    }
+    return this.state.projections[threadId]?.thread ?? null;
   }
 
   getThreadCwd(threadId: string | null): string {
@@ -1119,18 +1153,49 @@ class WorkspaceStore {
     }
   }
 
-  async forkThread(threadId: string): Promise<void> {
+  async forkThread(
+    threadId: string,
+    options?: { readonly sideChat?: boolean; readonly openInSplit?: boolean },
+  ): Promise<void> {
     const backend = this.backend;
     if (!backend) return;
     try {
-      const forkedId = await backend.forkThread(threadId);
+      const forkedId = await backend.forkThread(threadId, undefined, { sideChat: options?.sideChat });
       if (forkedId) {
-        this.openThread(forkedId, { focus: true });
-        this.pushToast("Forked thread", "success");
+        this.openThread(forkedId, { split: options?.openInSplit ?? Boolean(options?.sideChat), focus: true });
+        void this.loadThreadFamily(threadId);
+        this.pushToast(options?.sideChat ? "Started side chat" : "Forked thread", "success");
       }
     } catch (err) {
       this.pushToast(`Fork failed: ${err instanceof Error ? err.message : String(err)}`, "error");
     }
+  }
+
+  async updateProjectScripts(projectId: string, scripts: ReadonlyArray<ProjectScript>): Promise<boolean> {
+    const backend = this.backend;
+    if (!backend?.updateProjectScripts) return false;
+    try {
+      await backend.updateProjectScripts(projectId, scripts);
+      this.pushToast("Saved project scripts", "success");
+      return true;
+    } catch (err) {
+      this.pushToast(`Could not save scripts: ${err instanceof Error ? err.message : String(err)}`, "error");
+      return false;
+    }
+  }
+
+  runProjectScript(threadId: string, script: ProjectScript): void {
+    this.setInspectorTab("terminal");
+    this.setActivePane("inspector");
+    const backend = this.backend;
+    if (!backend) return;
+    // Wait briefly for PTY attachment on freshly opened terminal drawer
+    setTimeout(() => {
+      void backend.writeTerminal(threadId, `${script.command}\r`).catch((err) => {
+        this.pushToast(`Script error: ${err instanceof Error ? err.message : String(err)}`, "error");
+      });
+    }, 350);
+    this.pushToast(`Running "${script.name}"`, "info");
   }
 
   async deleteThread(threadId: string): Promise<void> {

@@ -21,6 +21,7 @@ import {
   type PreviewStreamEvent,
   type TerminalMetadataEvent,
   type ProjectFileEntry,
+  type ProjectScript,
   type ProjectShell,
   type ProviderModelInfo,
   type ProviderModelOption,
@@ -848,7 +849,11 @@ export class T3LiveBackend implements BackendAdapter {
     return result.threadId;
   }
 
-  async forkThread(threadId: string, title?: string): Promise<string | null> {
+  async forkThread(
+    threadId: string,
+    title?: string,
+    options?: { readonly sideChat?: boolean },
+  ): Promise<string | null> {
     const targetThreadId = randomId("thread");
     const proj = (await this.requireSocket().call("orchestration.getThreadProjection", {
       threadId,
@@ -866,9 +871,21 @@ export class T3LiveBackend implements BackendAdapter {
       sourceThreadId: threadId,
       targetThreadId,
       sourcePoint: { type: "run", runId: latestRun.id },
+      ...(options?.sideChat ? { sideChat: true } : {}),
       ...(title ? { title } : {}),
     });
     return targetThreadId;
+  }
+
+  async getThreadFamily(threadId: string): Promise<ReadonlyArray<ThreadShell>> {
+    try {
+      const res = (await this.requireSocket().call("orchestration.getThreadFamily", {
+        threadId,
+      })) as { threads?: ThreadShell[] };
+      return Array.isArray(res?.threads) ? res.threads.map(normalizeThread) : [];
+    } catch {
+      return [];
+    }
   }
 
   async deleteThread(threadId: string): Promise<void> {
@@ -944,6 +961,15 @@ export class T3LiveBackend implements BackendAdapter {
   async createNewProject(name: string): Promise<void> {
     await this.requireSocket().call("projects.createNew", {
       name: name.trim(),
+    });
+  }
+
+  async updateProjectScripts(projectId: string, scripts: ReadonlyArray<ProjectScript>): Promise<void> {
+    await this.requireSocket().call("projects.mutate", {
+      type: "project.update",
+      commandId: randomId("cmd"),
+      projectId,
+      scripts,
     });
   }
 

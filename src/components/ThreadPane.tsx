@@ -9,6 +9,7 @@ import {
   GitFork,
   Globe,
   Folder,
+  PanelRight,
   Paperclip,
   Pin,
   Send,
@@ -19,18 +20,21 @@ import {
 } from "lucide-react";
 import type {
   ChatAttachmentInput,
+  ProjectShell,
   RuntimeMode,
   ThreadProjection,
   ThreadShell,
 } from "../protocol/types";
 import { isThreadRunning, workspaceStore } from "../state/store";
 import type { VimMode } from "../vim/types";
+import { ThreadContextRail } from "./ThreadContextRail";
 import { TurnItemCard } from "./TurnItemCard";
 import { buildTranscriptRows } from "./transcriptRows";
 
 interface ThreadPaneProps {
   readonly paneId: "primary" | "secondary";
   readonly thread: ThreadShell | null;
+  readonly project?: ProjectShell | null;
   readonly projection: ThreadProjection | null;
   readonly active: boolean;
   readonly vimMode: VimMode;
@@ -39,6 +43,11 @@ interface ThreadPaneProps {
   readonly isSplit: boolean;
   readonly isLeftmostHeader?: boolean;
   readonly isRightmostHeader?: boolean;
+  readonly contextRailOpen?: boolean;
+  readonly hostname?: string;
+  readonly availableEditors?: ReadonlyArray<string>;
+  readonly familyCandidates?: ReadonlyArray<ThreadShell>;
+  readonly secondaryThreadId?: string | null;
   readonly composerInputRef?: React.RefObject<HTMLTextAreaElement | null>;
 }
 
@@ -86,6 +95,7 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
   draftKey,
   paneId,
   thread,
+  project = null,
   projection,
   active,
   vimMode,
@@ -94,8 +104,28 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
   isSplit,
   isLeftmostHeader = false,
   isRightmostHeader = false,
+  contextRailOpen = false,
+  hostname,
+  availableEditors,
+  familyCandidates = [],
+  secondaryThreadId = null,
   composerInputRef,
 }) => {
+  const sectionRef = useRef<HTMLElement | null>(null);
+  const [paneWidth, setPaneWidth] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth : 1280,
+  );
+  useEffect(() => {
+    const el = sectionRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width;
+      if (typeof w === "number" && w > 0) setPaneWidth(w);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [thread?.id]);
+  const showContextRail = paneId === "primary" && contextRailOpen && paneWidth >= 760;
   // Readers retain their original key. Only mounted subscribers see the result.
   const readDraft = () => drafts.get(draftKey) ?? emptyDraft;
   const { draft, attachments, sending } = useSyncExternalStore(subscribeDrafts, readDraft);
@@ -319,6 +349,7 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
 
   return (
     <section
+      ref={sectionRef}
       onClickCapture={() => workspaceStore.setActivePane(paneId)}
       className={`flex-1 min-w-0 flex flex-col bg-[var(--bg-app)] transition-colors ${
         isSplit && paneId === "primary" ? "border-r border-[var(--border)]" : ""
@@ -458,6 +489,24 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
             <Terminal className="w-3.5 h-3.5" />
           </button>
 
+          {paneId === "primary" && (
+            <button
+              type="button"
+              title={contextRailOpen ? "Hide Thread Context Rail" : "Show Thread Context Rail"}
+              onClick={(e) => {
+                e.stopPropagation();
+                workspaceStore.toggleContextRail();
+              }}
+              className={`p-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer ${
+                contextRailOpen
+                  ? "text-[var(--accent)]"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <PanelRight className="w-3.5 h-3.5" />
+            </button>
+          )}
+
           {!isSplit ? (
             <button
               type="button"
@@ -487,126 +536,132 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
         </div>
       </header>
 
-      {/* Transcript Scroll Area */}
-      <div
-        ref={scrollContainerRef}
-        data-scroll-pane={paneId}
-        className="flex-1 overflow-y-auto px-4 py-4 space-y-2.5"
-      >
-        {rows.length === 0 ? (
-          <div className="py-12 text-center text-xs font-mono text-[var(--text-muted)]">
-            Empty thread · press <kbd className="text-[var(--accent)]">i</kbd>{" "}
-            to start prompting in{" "}
-            <span className="text-[var(--cyan)]">
-              {thread.branch ?? "workspace"}
-            </span>
-            .
-          </div>
-        ) : (
-          rows.map((row, idx) => {
-            const isSelected = active && idx === Math.min(selectedIndex, rows.length - 1);
-            if (row.kind === "workgroup") {
-              const { group, expanded } = row;
-              return (
-                <div
-                  key={row.id}
-                  data-item-id={row.id}
-                  onClick={() => {
-                    workspaceStore.setActivePane(paneId);
-                    workspaceStore.setItemCursor(paneId, idx);
-                    workspaceStore.toggleItemExpanded(row.id);
-                  }}
-                  className={`group select-none cursor-pointer rounded-md px-2 pt-1.5 pb-2 border-b border-[var(--border)]/80 transition-colors ${
-                    isSelected
-                      ? "ring-1 ring-[var(--border-focus)] bg-[var(--accent-soft)]/30"
-                      : "hover:bg-[var(--bg-hover)]/35"
-                  }`}
-                >
-                  <div className="flex items-center gap-1.5 text-[13px] text-[var(--text-muted)] group-hover:text-[var(--text-secondary)]">
-                    {group.isRunning && (
-                      <span className="w-1.5 h-1.5 rounded-full bg-[var(--amber)] animate-pulse mr-0.5 shrink-0" />
-                    )}
-                    <span className={group.isRunning ? "text-[var(--text-secondary)]" : ""}>
-                      {group.label}
-                    </span>
-                    {expanded ? (
-                      <ChevronDown className="w-3.5 h-3.5 shrink-0 opacity-75" />
-                    ) : (
-                      <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-75" />
-                    )}
-                    {group.timeLabel && (
-                      <span className="ml-auto font-mono text-[11px] text-[var(--text-muted)]/85 shrink-0">
-                        {group.timeLabel}
-                      </span>
-                    )}
-                  </div>
+      {/* Main Body: Centered Reading Column + Optional T3 Code Context Rail */}
+      <div className="flex-1 min-h-0 flex overflow-hidden">
+        <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
+          {/* Transcript Scroll Area — centered reading column matching T3 Code */}
+          <div
+            ref={scrollContainerRef}
+            data-scroll-pane={paneId}
+            className="flex-1 overflow-y-auto px-4 sm:px-6 py-4"
+          >
+            <div className="max-w-[760px] mx-auto w-full space-y-2.5">
+              {rows.length === 0 ? (
+                <div className="py-12 text-center text-xs font-mono text-[var(--text-muted)]">
+                  Empty thread · press <kbd className="text-[var(--accent)]">i</kbd>{" "}
+                  to start prompting in{" "}
+                  <span className="text-[var(--cyan)]">
+                    {thread.branch ?? "workspace"}
+                  </span>
+                  .
                 </div>
-              );
-            }
-            const item = row.item;
-            return (
-              <div key={row.id} className={row.nested ? "pl-1 -mt-1" : ""}>
-                <TurnItemCard
-                  item={item}
-                  compact={row.nested}
-                  selected={isSelected}
-                  expanded={Boolean(expandedItems[item.id])}
-                  onSelect={() => {
-                    workspaceStore.setActivePane(paneId);
-                    workspaceStore.setItemCursor(paneId, idx);
-                  }}
-                  onToggleExpand={() => workspaceStore.toggleItemExpanded(item.id)}
-                  threadId={thread.id}
-                  cwd={cwd}
-                  onOpenThread={(id, split) =>
-                    workspaceStore.openThread(id, { focus: true, split })
-                  }
-                  onApprove={(id, decision, feedback) =>
-                    void workspaceStore.respondToRequest(
-                      thread.id,
-                      id,
-                      decision,
-                      feedback,
-                    )
-                  }
-                  onRespondInput={(id, answers) =>
-                    void workspaceStore.respondToRequest(
-                      thread.id,
-                      id,
-                      "accept",
-                      undefined,
-                      answers,
-                    )
-                  }
-                  onRollbackCheckpoint={(scope, id) =>
-                    void workspaceStore.rollbackCheckpoint(thread.id, scope, id)
-                  }
-                  onImplementPlan={async () => {
-                    await workspaceStore.updateThread(thread.id, {
-                      type: "interactionMode",
-                      mode: "default",
-                    });
-                    await workspaceStore.sendMessage(
-                      thread.id,
-                      "Proceed with implementing the proposed plan.",
+              ) : (
+                rows.map((row, idx) => {
+                  const isSelected = active && idx === Math.min(selectedIndex, rows.length - 1);
+                  if (row.kind === "workgroup") {
+                    const { group, expanded } = row;
+                    return (
+                      <div
+                        key={row.id}
+                        data-item-id={row.id}
+                        onClick={() => {
+                          workspaceStore.setActivePane(paneId);
+                          workspaceStore.setItemCursor(paneId, idx);
+                          workspaceStore.toggleItemExpanded(row.id);
+                        }}
+                        className={`group select-none cursor-pointer rounded-md px-2 pt-1.5 pb-2 border-b border-[var(--border)]/80 transition-colors ${
+                          isSelected
+                            ? "ring-1 ring-[var(--border-focus)] bg-[var(--accent-soft)]/30"
+                            : "hover:bg-[var(--bg-hover)]/35"
+                        }`}
+                      >
+                        <div className="flex items-center gap-1.5 text-[13px] text-[var(--text-muted)] group-hover:text-[var(--text-secondary)]">
+                          {group.isRunning && (
+                            <span className="w-1.5 h-1.5 rounded-full bg-[var(--amber)] animate-pulse mr-0.5 shrink-0" />
+                          )}
+                          <span className={group.isRunning ? "text-[var(--text-secondary)]" : ""}>
+                            {group.label}
+                          </span>
+                          {expanded ? (
+                            <ChevronDown className="w-3.5 h-3.5 shrink-0 opacity-75" />
+                          ) : (
+                            <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-75" />
+                          )}
+                          {group.timeLabel && (
+                            <span className="ml-auto font-mono text-[11px] text-[var(--text-muted)]/85 shrink-0">
+                              {group.timeLabel}
+                            </span>
+                          )}
+                        </div>
+                      </div>
                     );
-                  }}
-                />
-              </div>
-            );
-          })
-        )}
-      </div>
+                  }
+                  const item = row.item;
+                  return (
+                    <div key={row.id} className={row.nested ? "pl-1 -mt-1" : ""}>
+                      <TurnItemCard
+                        item={item}
+                        compact={row.nested}
+                        selected={isSelected}
+                        expanded={Boolean(expandedItems[item.id])}
+                        onSelect={() => {
+                          workspaceStore.setActivePane(paneId);
+                          workspaceStore.setItemCursor(paneId, idx);
+                        }}
+                        onToggleExpand={() => workspaceStore.toggleItemExpanded(item.id)}
+                        threadId={thread.id}
+                        cwd={cwd}
+                        onOpenThread={(id, split) =>
+                          workspaceStore.openThread(id, { focus: true, split })
+                        }
+                        onApprove={(id, decision, feedback) =>
+                          void workspaceStore.respondToRequest(
+                            thread.id,
+                            id,
+                            decision,
+                            feedback,
+                          )
+                        }
+                        onRespondInput={(id, answers) =>
+                          void workspaceStore.respondToRequest(
+                            thread.id,
+                            id,
+                            "accept",
+                            undefined,
+                            answers,
+                          )
+                        }
+                        onRollbackCheckpoint={(scope, id) =>
+                          void workspaceStore.rollbackCheckpoint(thread.id, scope, id)
+                        }
+                        onImplementPlan={async () => {
+                          await workspaceStore.updateThread(thread.id, {
+                            type: "interactionMode",
+                            mode: "default",
+                          });
+                          await workspaceStore.sendMessage(
+                            thread.id,
+                            "Proceed with implementing the proposed plan.",
+                          );
+                        }}
+                      />
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
 
-      {/* Composer */}
-      <div className="px-3 pb-3 pt-2 border-t border-[var(--border)] bg-[var(--bg-panel)]/70 shrink-0">
-        <div
-          className={`relative rounded-lg border transition-colors bg-[var(--bg-elevated)] ${
-            active && vimMode === "INSERT"
-              ? "border-[var(--green)] ring-1 ring-[var(--green)]/30"
-              : "border-[var(--border)]"
-          }`}
-        >
+          {/* Composer — centered reading column matching T3 Code */}
+          <div className="px-4 sm:px-6 pb-3.5 pt-2 shrink-0">
+            <div className="max-w-[760px] mx-auto w-full">
+              <div
+                className={`relative rounded-xl border transition-colors bg-[var(--bg-elevated)] ${
+                  active && vimMode === "INSERT"
+                    ? "border-[var(--green)] ring-1 ring-[var(--green)]/30"
+                    : "border-[var(--border)]"
+                }`}
+              >
           {mention && paths.length > 0 && (
             <div className="absolute bottom-full mb-2 z-20 w-full rounded-lg border border-[var(--border)] shadow-xl bg-[var(--bg-panel)] p-1 max-h-56 overflow-y-auto">
               {paths.map((path, i) => (
@@ -818,7 +873,23 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
               </button>
             </div>
           </div>
+              </div>
+            </div>
+          </div>
         </div>
+
+        {showContextRail && (
+          <ThreadContextRail
+            thread={thread}
+            project={project}
+            projection={projection}
+            cwd={cwd}
+            hostname={hostname}
+            availableEditors={availableEditors}
+            familyCandidates={familyCandidates}
+            secondaryThreadId={secondaryThreadId}
+          />
+        )}
       </div>
     </section>
   );

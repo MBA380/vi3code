@@ -1,0 +1,798 @@
+import React, { useMemo, useState } from "react";
+import {
+  Bot,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Circle,
+  Copy,
+  ExternalLink,
+  FolderOpen,
+  GitBranch,
+  GitFork,
+  GitPullRequest,
+  Laptop,
+  ListTodo,
+  LoaderCircle,
+  MessageSquarePlus,
+  MessagesSquare,
+  Play,
+  Plus,
+  SquareCode,
+  Tag,
+  Terminal,
+  Trash2,
+} from "lucide-react";
+import type {
+  ProjectScript,
+  ProjectShell,
+  ThreadProjection,
+  ThreadShell,
+} from "../protocol/types";
+import { isThreadRunning, workspaceStore } from "../state/store";
+
+const EDITOR_LABELS: Readonly<Record<string, string>> = {
+  zed: "Zed",
+  vscode: "VS Code",
+  "vscode-insiders": "VS Code Insiders",
+  vscodium: "VSCodium",
+  cursor: "Cursor",
+  trae: "Trae",
+  kiro: "Kiro",
+  antigravity: "Antigravity",
+  windsurf: "Windsurf",
+  idea: "IntelliJ IDEA",
+  webstorm: "WebStorm",
+  pycharm: "PyCharm",
+  goland: "GoLand",
+  clion: "CLion",
+  rustrover: "RustRover",
+  "file-manager": "File Manager",
+};
+
+const PREFERRED_EDITOR_KEY = "vi3code.preferredEditor";
+
+export function formatEditorLabel(editorId: string): string {
+  const known = EDITOR_LABELS[editorId];
+  if (known) return known;
+  return editorId
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map((part) => part[0]!.toUpperCase() + part.slice(1))
+    .join(" ");
+}
+
+function loadPreferredEditor(): string | null {
+  try {
+    return typeof localStorage !== "undefined" ? localStorage.getItem(PREFERRED_EDITOR_KEY) : null;
+  } catch {
+    return null;
+  }
+}
+
+function savePreferredEditor(editorId: string): void {
+  try {
+    if (typeof localStorage !== "undefined") localStorage.setItem(PREFERRED_EDITOR_KEY, editorId);
+  } catch {}
+}
+
+function isSubagentThread(thread: ThreadShell): boolean {
+  return (
+    thread.lineage?.relationshipToParent === "subagent" ||
+    thread.id.includes(":delegated-task:")
+  );
+}
+
+function isSideChatThread(thread: ThreadShell): boolean {
+  return thread.lineage?.sideChat === true;
+}
+
+function threadTimeMs(thread: ThreadShell): number {
+  const raw = thread.updatedAt ?? thread.latestRunCompletedAt ?? thread.createdAt;
+  const parsed = raw ? Date.parse(raw) : 0;
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+export interface ThreadFamilyPartition {
+  readonly parent: ThreadShell | null;
+  readonly activeAgents: ReadonlyArray<ThreadShell>;
+  readonly previousAgents: ReadonlyArray<ThreadShell>;
+  readonly forks: ReadonlyArray<ThreadShell>;
+  readonly sideChats: ReadonlyArray<ThreadShell>;
+}
+
+export function partitionThreadFamily(
+  current: ThreadShell,
+  candidates: ReadonlyArray<ThreadShell>,
+): ThreadFamilyPartition {
+  const byId = new Map<string, ThreadShell>();
+  for (const t of candidates) {
+    if (!t?.id) continue;
+    const prev = byId.get(t.id);
+    if (!prev || threadTimeMs(t) >= threadTimeMs(prev)) {
+      byId.set(t.id, t);
+    }
+  }
+
+  const rootId = current.lineage?.rootThreadId ?? current.id;
+  const parent =
+    current.lineage?.parentThreadId && current.lineage.parentThreadId !== current.id
+      ? byId.get(current.lineage.parentThreadId) ?? null
+      : null;
+
+  const activeAgents: ThreadShell[] = [];
+  const previousAgents: ThreadShell[] = [];
+  const forks: ThreadShell[] = [];
+  const sideChats: ThreadShell[] = [];
+
+  for (const t of byId.values()) {
+    if (t.id === current.id || t.deletedAt) continue;
+    const tRoot = t.lineage?.rootThreadId;
+    const tParent = t.lineage?.parentThreadId;
+    const belongs =
+      tParent === current.id ||
+      tRoot === current.id ||
+      (rootId && (tRoot === rootId || tParent === rootId));
+    if (!belongs) continue;
+
+    if (isSideChatThread(t)) {
+      sideChats.push(t);
+    } else if (isSubagentThread(t)) {
+      if (isThreadRunning(t) || t.status === "waiting") {
+        activeAgents.push(t);
+      } else {
+        previousAgents.push(t);
+      }
+    } else if (t.id !== parent?.id && t.lineage?.relationshipToParent === "fork") {
+      forks.push(t);
+    }
+  }
+
+  const byNewest = (a: ThreadShell, b: ThreadShell) => threadTimeMs(b) - threadTimeMs(a);
+  activeAgents.sort(byNewest);
+  previousAgents.sort(byNewest);
+  forks.sort(byNewest);
+  sideChats.sort(byNewest);
+
+  return { parent, activeAgents, previousAgents, forks, sideChats };
+}
+
+interface ThreadContextRailProps {
+  readonly thread: ThreadShell;
+  readonly project: ProjectShell | null;
+  readonly projection: ThreadProjection | null;
+  readonly cwd: string;
+  readonly hostname?: string;
+  readonly availableEditors?: ReadonlyArray<string>;
+  readonly familyCandidates: ReadonlyArray<ThreadShell>;
+  readonly secondaryThreadId: string | null;
+}
+
+export const ThreadContextRail: React.FC<ThreadContextRailProps> = ({
+  thread,
+  project,
+  projection,
+  cwd,
+  hostname,
+  availableEditors,
+  familyCandidates,
+  secondaryThreadId,
+}) => {
+  const editors = availableEditors && availableEditors.length > 0 ? availableEditors : ["zed", "vscode"];
+  const [selectedEditor, setSelectedEditor] = useState<string>(() => {
+    const saved = loadPreferredEditor();
+    return saved && editors.includes(saved) ? saved : editors[0]!;
+  });
+  const activeEditor = editors.includes(selectedEditor) ? selectedEditor : editors[0]!;
+
+  const [editorMenuOpen, setEditorMenuOpen] = useState(false);
+  const [copiedPath, setCopiedPath] = useState(false);
+  const [prevAgentsOpen, setPrevAgentsOpen] = useState(false);
+  const [forksOpen, setForksOpen] = useState(false);
+  const [addingScript, setAddingScript] = useState(false);
+  const [scriptName, setScriptName] = useState("");
+  const [scriptCommand, setScriptCommand] = useState("");
+
+  const family = useMemo(
+    () => partitionThreadFamily(thread, familyCandidates),
+    [thread, familyCandidates],
+  );
+
+  const pr = thread.linkedPullRequest ?? thread.branchPullRequest;
+  const issues = thread.issues ?? [];
+  const scripts = project?.scripts ?? [];
+  const latestPlan = projection?.plans?.[projection.plans.length - 1];
+  const planSteps = useMemo<Array<{ step: string; status: string }>>(() => {
+    const items = projection?.items ?? [];
+    for (let i = items.length - 1; i >= 0; i--) {
+      const it = items[i];
+      if (it && it.type === "todo_list" && Array.isArray(it.steps) && it.steps.length > 0) {
+        return it.steps.map((s) => ({ step: s.title || s.text || "", status: s.status }));
+      }
+    }
+    if (latestPlan?.markdown) {
+      const parsed: Array<{ step: string; status: string }> = [];
+      for (const line of latestPlan.markdown.split("\n")) {
+        const m = line.match(/^\s*[-*]\s+\[([ xX~])\]\s+(.+)$/);
+        if (m) {
+          parsed.push({
+            step: m[2]!.trim(),
+            status: m[1] === "x" || m[1] === "X" ? "completed" : m[1] === "~" ? "in_progress" : "pending",
+          });
+        }
+      }
+      if (parsed.length > 0) return parsed;
+    }
+    return [] as Array<{ step: string; status: string }>;
+  }, [projection?.items, latestPlan?.markdown]);
+
+  const handleOpenInEditor = (editorId: string) => {
+    setEditorMenuOpen(false);
+    setSelectedEditor(editorId);
+    savePreferredEditor(editorId);
+    void workspaceStore
+      .getBackend()
+      ?.openInEditor(cwd, editorId)
+      .then(() => workspaceStore.pushToast(`Opened in ${formatEditorLabel(editorId)}`, "info"))
+      .catch((err) =>
+        workspaceStore.pushToast(
+          `Open failed: ${err instanceof Error ? err.message : String(err)}`,
+          "error",
+        ),
+      );
+  };
+
+  const handleCopyCwd = () => {
+    void navigator.clipboard?.writeText(cwd).catch(() => {});
+    setCopiedPath(true);
+    workspaceStore.pushToast(`Copied ${cwd}`, "info");
+    setTimeout(() => setCopiedPath(false), 1500);
+  };
+
+  const handleAddScript = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!project || !scriptName.trim() || !scriptCommand.trim()) return;
+    const next: ProjectScript = {
+      id: `scr-${Date.now().toString(36)}`,
+      name: scriptName.trim(),
+      command: scriptCommand.trim(),
+      icon: "play",
+      runOnWorktreeCreate: false,
+    };
+    const ok = await workspaceStore.updateProjectScripts(project.id, [...scripts, next]);
+    if (ok) {
+      setScriptName("");
+      setScriptCommand("");
+      setAddingScript(false);
+    }
+  };
+
+  const handleDeleteScript = (scriptId: string) => {
+    if (!project) return;
+    void workspaceStore.updateProjectScripts(
+      project.id,
+      scripts.filter((s) => s.id !== scriptId),
+    );
+  };
+
+  const openRelatedThread = (targetId: string) => {
+    workspaceStore.openThread(targetId, { split: true, focus: true });
+  };
+
+  const renderStatusPill = (t: ThreadShell) => {
+    if (isThreadRunning(t)) {
+      return (
+        <span className="inline-flex items-center gap-1 text-[10px] font-mono text-[var(--accent)] shrink-0">
+          <LoaderCircle className="w-2.5 h-2.5 animate-spin" />
+          Run
+        </span>
+      );
+    }
+    if (t.status === "waiting" || t.pendingRuntimeRequest) {
+      return (
+        <span className="text-[10px] font-mono text-[var(--amber)] shrink-0">Wait</span>
+      );
+    }
+    if (t.status === "failed") {
+      return (
+        <span className="text-[10px] font-mono text-[var(--red)] shrink-0">Err</span>
+      );
+    }
+    return (
+      <span className="text-[10px] font-mono text-[var(--text-muted)] shrink-0">Done</span>
+    );
+  };
+
+  return (
+    <aside
+      aria-label="Thread context"
+      className="w-[236px] xl:w-[252px] shrink-0 overflow-y-auto px-3 py-4 space-y-4 select-none border-l border-[var(--border)]/50 bg-[var(--bg-app)]"
+    >
+      {/* Environment & Workspace Card */}
+      <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-panel)]/75 p-2.5 space-y-1 text-xs">
+        {/* Hostname & Copy path */}
+        <div className="flex items-center gap-2 px-1.5 py-1 rounded-md text-[var(--text-secondary)]">
+          <Laptop className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+          <span className="truncate font-mono text-[12px] text-[var(--text-primary)]">
+            {hostname || "local"}
+          </span>
+          <button
+            type="button"
+            title={`Copy workspace path (${cwd})`}
+            onClick={(e) => {
+              e.stopPropagation();
+              handleCopyCwd();
+            }}
+            className="ml-auto p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer shrink-0"
+          >
+            {copiedPath ? <Check className="w-3 h-3 text-[var(--green)]" /> : <Copy className="w-3 h-3" />}
+          </button>
+        </div>
+
+        {/* Open in Editor split-button */}
+        <div className="relative flex items-center">
+          <button
+            type="button"
+            title={`Open ${cwd} in ${formatEditorLabel(activeEditor)}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              handleOpenInEditor(activeEditor);
+            }}
+            className="flex-1 min-w-0 flex items-center gap-2 px-1.5 py-1.5 rounded-l-md text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer text-left"
+          >
+            {activeEditor === "file-manager" ? (
+              <FolderOpen className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+            ) : (
+              <SquareCode className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+            )}
+            <span className="truncate text-[12px]">
+              Open in {formatEditorLabel(activeEditor)}
+            </span>
+          </button>
+          {editors.length > 1 && (
+            <button
+              type="button"
+              title="Choose editor"
+              onClick={(e) => {
+                e.stopPropagation();
+                setEditorMenuOpen((o) => !o);
+              }}
+              className="px-1.5 py-1.5 rounded-r-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer shrink-0"
+            >
+              <ChevronDown className="w-3.5 h-3.5" />
+            </button>
+          )}
+
+          {editorMenuOpen && (
+            <div className="absolute left-0 right-0 top-full mt-1 z-30 rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] shadow-xl py-1">
+              {editors.map((ed) => (
+                <button
+                  key={ed}
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleOpenInEditor(ed);
+                  }}
+                  className={`w-full px-2.5 py-1.5 text-left text-[12px] flex items-center justify-between hover:bg-[var(--bg-hover)] cursor-pointer ${
+                    ed === activeEditor ? "text-[var(--accent)] font-medium" : "text-[var(--text-primary)]"
+                  }`}
+                >
+                  <span className="truncate">{formatEditorLabel(ed)}</span>
+                  {ed === activeEditor && <Check className="w-3 h-3 shrink-0" />}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Branch / Worktree quick button */}
+        {thread.branch && (
+          <button
+            type="button"
+            title="Switch branch or manage worktree"
+            onClick={(e) => {
+              e.stopPropagation();
+              workspaceStore.setActiveModal("git-branch");
+            }}
+            className="w-full flex items-center gap-2 px-1.5 py-1 rounded-md text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer text-left"
+          >
+            <GitBranch className="w-3.5 h-3.5 text-[var(--cyan)] shrink-0" />
+            <span className="truncate font-mono text-[11px]">{thread.branch}</span>
+          </button>
+        )}
+
+        {/* Saved Project Scripts */}
+        {scripts.length > 0 && (
+          <div className="pt-1 mt-1 border-t border-[var(--border)]/60 space-y-0.5">
+            {scripts.map((script) => (
+              <div
+                key={script.id}
+                className="group flex items-center gap-1 rounded-md hover:bg-[var(--bg-hover)] pr-1"
+              >
+                <button
+                  type="button"
+                  title={`Run: ${script.command}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    workspaceStore.runProjectScript(thread.id, script);
+                  }}
+                  className="flex-1 min-w-0 flex items-center gap-2 px-1.5 py-1 text-left text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  <Play className="w-3 h-3 text-[var(--green)] shrink-0" />
+                  <span className="truncate">{script.name}</span>
+                </button>
+                <button
+                  type="button"
+                  title="Remove script"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleDeleteScript(script.id);
+                  }}
+                  className="opacity-0 group-hover:opacity-100 p-0.5 text-[var(--text-muted)] hover:text-[var(--red)] cursor-pointer"
+                >
+                  <Trash2 className="w-3 h-3" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* + Add project script */}
+        {project && !addingScript && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setAddingScript(true);
+            }}
+            className="w-full flex items-center gap-2 px-1.5 py-1.5 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer text-left"
+          >
+            <Plus className="w-3.5 h-3.5 shrink-0" />
+            <span className="text-[12px]">Add project script</span>
+          </button>
+        )}
+
+        {project && addingScript && (
+          <form
+            onSubmit={handleAddScript}
+            onClick={(e) => e.stopPropagation()}
+            className="pt-1.5 mt-1 border-t border-[var(--border)]/60 space-y-1.5"
+          >
+            <input
+              type="text"
+              value={scriptName}
+              onChange={(e) => setScriptName(e.target.value)}
+              placeholder="Script name (e.g. Dev)"
+              autoFocus
+              className="w-full px-2 py-1 rounded bg-[var(--bg-app)] border border-[var(--border)] text-[11px] font-mono text-[var(--text-primary)] outline-none focus:border-[var(--border-focus)]"
+            />
+            <input
+              type="text"
+              value={scriptCommand}
+              onChange={(e) => setScriptCommand(e.target.value)}
+              placeholder="Command (e.g. pnpm dev)"
+              className="w-full px-2 py-1 rounded bg-[var(--bg-app)] border border-[var(--border)] text-[11px] font-mono text-[var(--text-primary)] outline-none focus:border-[var(--border-focus)]"
+            />
+            <div className="flex items-center justify-end gap-1">
+              <button
+                type="button"
+                onClick={() => setAddingScript(false)}
+                className="px-2 py-0.5 rounded text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={!scriptName.trim() || !scriptCommand.trim()}
+                className="px-2 py-0.5 rounded bg-[var(--accent)] text-[#0b0e14] font-semibold text-[11px] disabled:opacity-40 cursor-pointer"
+              >
+                Save
+              </button>
+            </div>
+          </form>
+        )}
+      </div>
+
+      {/* Lineage & Agents Section */}
+      <div className="border-t border-[var(--border)]/70 pt-3 space-y-1.5">
+        <div className="flex items-center justify-between px-1">
+          <span className="text-[11px] font-medium text-[var(--text-muted)]">Lineage</span>
+          <div className="flex items-center gap-1 text-[var(--text-muted)]">
+            <button
+              type="button"
+              title="Fork thread"
+              onClick={(e) => {
+                e.stopPropagation();
+                void workspaceStore.forkThread(thread.id, { openInSplit: true });
+              }}
+              className="p-0.5 rounded hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+            >
+              <GitFork className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              title="Open terminal"
+              onClick={(e) => {
+                e.stopPropagation();
+                workspaceStore.toggleInspector("terminal");
+              }}
+              className="p-0.5 rounded hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+            >
+              <Terminal className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Parent thread link */}
+        {family.parent && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              workspaceStore.openThread(family.parent!.id, { focus: true });
+            }}
+            className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer text-left"
+          >
+            <GitFork className="w-3.5 h-3.5 text-[var(--accent)] shrink-0 rotate-180" />
+            <span className="truncate">{family.parent.title}</span>
+          </button>
+        )}
+
+        {/* Active running / waiting agents */}
+        {family.activeAgents.map((agent) => {
+          const isOpen = secondaryThreadId === agent.id;
+          return (
+            <button
+              key={agent.id}
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                openRelatedThread(agent.id);
+              }}
+              className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-[12px] transition-colors cursor-pointer text-left ${
+                isOpen
+                  ? "bg-[var(--bg-active)] text-[var(--text-primary)] ring-1 ring-[var(--border-focus)]"
+                  : "text-[var(--text-primary)] bg-[var(--bg-panel)]/60 hover:bg-[var(--bg-hover)]"
+              }`}
+            >
+              <Bot className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+              <span className="truncate flex-1">{agent.title}</span>
+              {renderStatusPill(agent)}
+            </button>
+          );
+        })}
+
+        {/* Previous agents collapsible row */}
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (family.previousAgents.length > 0) setPrevAgentsOpen((o) => !o);
+          }}
+          className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-[12px] transition-colors text-left ${
+            family.previousAgents.length > 0
+              ? "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              : "text-[var(--text-muted)]/70 cursor-default"
+          }`}
+        >
+          <Bot className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate flex-1">Previous agents</span>
+          <span className="font-mono text-[11px] text-[var(--text-muted)]">
+            {family.previousAgents.length}
+          </span>
+          {family.previousAgents.length > 0 &&
+            (prevAgentsOpen ? (
+              <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+            ))}
+        </button>
+
+        {prevAgentsOpen && family.previousAgents.length > 0 && (
+          <div className="pl-2 space-y-0.5">
+            {family.previousAgents.map((agent) => {
+              const isOpen = secondaryThreadId === agent.id;
+              return (
+                <button
+                  key={agent.id}
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    openRelatedThread(agent.id);
+                  }}
+                  className={`w-full flex items-center gap-1.5 px-2 py-1.5 rounded-md text-[11.5px] transition-colors cursor-pointer text-left ${
+                    isOpen
+                      ? "bg-[var(--bg-active)] text-[var(--text-primary)] ring-1 ring-[var(--border-focus)]"
+                      : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  }`}
+                >
+                  <span className="truncate flex-1">{agent.title}</span>
+                  {renderStatusPill(agent)}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Forks collapsible row (when forks exist) */}
+        {family.forks.length > 0 && (
+          <>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setForksOpen((o) => !o);
+              }}
+              className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer text-left"
+            >
+              <GitFork className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate flex-1">Forks</span>
+              <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                {family.forks.length}
+              </span>
+              {forksOpen ? (
+                <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+              )}
+            </button>
+            {forksOpen && (
+              <div className="pl-2 space-y-0.5">
+                {family.forks.map((fork) => (
+                  <button
+                    key={fork.id}
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openRelatedThread(fork.id);
+                    }}
+                    className={`w-full flex items-center gap-1.5 px-2 py-1.5 rounded-md text-[11.5px] transition-colors cursor-pointer text-left ${
+                      secondaryThreadId === fork.id
+                        ? "bg-[var(--bg-active)] text-[var(--text-primary)] ring-1 ring-[var(--border-focus)]"
+                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    }`}
+                  >
+                    <span className="truncate flex-1">{fork.title}</span>
+                    {renderStatusPill(fork)}
+                  </button>
+                ))}
+              </div>
+            )}
+          </>
+        )}
+      </div>
+
+      {/* Side Chats Section */}
+      <div className="border-t border-[var(--border)]/70 pt-3 space-y-1.5">
+        <div className="flex items-center justify-between px-1">
+          <span className="text-[11px] font-medium text-[var(--text-muted)]">Side chats</span>
+          <button
+            type="button"
+            title="New side chat (opens beside thread)"
+            onClick={(e) => {
+              e.stopPropagation();
+              void workspaceStore.forkThread(thread.id, { sideChat: true, openInSplit: true });
+            }}
+            className="p-0.5 rounded text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+          >
+            <MessageSquarePlus className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        {family.sideChats.length === 0 ? (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              void workspaceStore.forkThread(thread.id, { sideChat: true, openInSplit: true });
+            }}
+            className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer text-left"
+          >
+            <Plus className="w-3.5 h-3.5 shrink-0" />
+            <span>Start a side chat</span>
+          </button>
+        ) : (
+          family.sideChats.map((sc) => {
+            const isOpen = secondaryThreadId === sc.id;
+            return (
+              <button
+                key={sc.id}
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openRelatedThread(sc.id);
+                }}
+                className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-[12px] transition-colors cursor-pointer text-left ${
+                  isOpen
+                    ? "bg-[var(--bg-active)] text-[var(--text-primary)] ring-1 ring-[var(--border-focus)]"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                }`}
+              >
+                <MessagesSquare className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                <span className="truncate flex-1">{sc.title}</span>
+                {renderStatusPill(sc)}
+              </button>
+            );
+          })
+        )}
+      </div>
+
+      {/* Linked PR & Issues (shown when present) */}
+      {(pr || issues.length > 0) && (
+        <div className="border-t border-[var(--border)]/70 pt-3 space-y-1.5">
+          <div className="px-1 text-[11px] font-medium text-[var(--text-muted)]">Links</div>
+          {pr && (
+            <a
+              href={pr.url || "#"}
+              target="_blank"
+              rel="noreferrer"
+              onClick={(e) => e.stopPropagation()}
+              className="flex items-center gap-2 px-2 py-1.5 rounded-lg bg-[var(--bg-panel)]/70 border border-[var(--border)]/80 hover:border-[var(--accent)]/60 text-[12px] text-[var(--text-primary)] transition-colors"
+            >
+              <GitPullRequest className="w-3.5 h-3.5 text-[var(--green)] shrink-0" />
+              <span className="truncate flex-1">
+                {pr.number ? `#${pr.number} ` : ""}
+                {pr.title || "Pull Request"}
+              </span>
+              <ExternalLink className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+            </a>
+          )}
+          {issues.map((issue, i) => (
+            <a
+              key={`${issue.displayKey ?? i}`}
+              href={issue.url || "#"}
+              target="_blank"
+              rel="noreferrer"
+              onClick={(e) => e.stopPropagation()}
+              className="flex items-center gap-2 px-2 py-1 rounded-md hover:bg-[var(--bg-hover)] text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            >
+              <Tag className="w-3 h-3 text-[var(--purple)] shrink-0" />
+              <span className="truncate">
+                {issue.displayKey ? `${issue.displayKey} · ` : ""}
+                {issue.title || "Issue"}
+              </span>
+            </a>
+          ))}
+        </div>
+      )}
+
+      {/* Active Plan Checklist (shown when the agent has a live plan) */}
+      {planSteps.length > 0 && (
+        <div className="border-t border-[var(--border)]/70 pt-3 space-y-1.5">
+          <div className="flex items-center justify-between px-1">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-muted)]">
+              <ListTodo className="w-3.5 h-3.5" />
+              Plan
+            </span>
+            <span className="font-mono text-[10px] text-[var(--text-muted)]">
+              {planSteps.filter((s) => s.status === "completed").length}/{planSteps.length}
+            </span>
+          </div>
+          <div className="space-y-1 px-1">
+            {planSteps.map((step, idx) => (
+              <div key={idx} className="flex items-start gap-1.5 text-[11.5px] leading-snug">
+                {step.status === "completed" ? (
+                  <CheckCircle2 className="w-3.5 h-3.5 text-[var(--green)] shrink-0 mt-0.5" />
+                ) : step.status === "in_progress" ? (
+                  <LoaderCircle className="w-3.5 h-3.5 text-[var(--accent)] animate-spin shrink-0 mt-0.5" />
+                ) : (
+                  <Circle className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0 mt-0.5" />
+                )}
+                <span
+                  className={
+                    step.status === "completed"
+                      ? "text-[var(--text-muted)] line-through"
+                      : "text-[var(--text-secondary)]"
+                  }
+                >
+                  {step.step}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </aside>
+  );
+};

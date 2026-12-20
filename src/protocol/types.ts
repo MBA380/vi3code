@@ -210,11 +210,27 @@ export interface ServerConfigSnapshot {
   readonly providers: ReadonlyArray<ServerProviderInfo>;
 }
 
+export type ProjectScriptIcon = "play" | "test" | "lint" | "configure" | "build" | "debug";
+
+export interface ProjectScript {
+  readonly id: string;
+  readonly name: string;
+  readonly command: string;
+  readonly icon: ProjectScriptIcon;
+  readonly runOnWorktreeCreate: boolean;
+  readonly runOnSettle?: boolean;
+  readonly stopOnSettle?: boolean;
+  readonly async?: boolean;
+  readonly previewUrl?: string;
+  readonly autoOpenPreview?: boolean;
+}
+
 export interface ProjectShell {
   readonly id: string;
   readonly title: string;
   readonly workspaceRoot: string;
   readonly defaultThreadEnvMode?: "local" | "worktree";
+  readonly scripts?: ReadonlyArray<ProjectScript>;
   readonly pinnedAt?: string | null;
   readonly archivedAt?: string | null;
   readonly createdAt?: string;
@@ -266,6 +282,7 @@ export interface ThreadLineage {
   readonly parentThreadId?: string | null;
   readonly relationshipToParent?: string | null;
   readonly sideChat?: boolean;
+  readonly sideChatContextThreadId?: string | null;
   readonly workflowStep?: boolean;
 }
 
@@ -874,7 +891,12 @@ export interface BackendAdapter {
       | { readonly type: "decline" },
   ): Promise<void>;
   launchThread(options: LaunchThreadOptions): Promise<string>;
-  forkThread(threadId: string, title?: string): Promise<string | null>;
+  forkThread(
+    threadId: string,
+    title?: string,
+    options?: { readonly sideChat?: boolean },
+  ): Promise<string | null>;
+  getThreadFamily?(threadId: string): Promise<ReadonlyArray<ThreadShell>>;
   deleteThread(threadId: string): Promise<void>;
   rollbackCheckpoint(
     threadId: string,
@@ -885,6 +907,7 @@ export interface BackendAdapter {
   searchThreads(query: string): Promise<ReadonlyArray<ThreadSearchHit>>;
   addProject(workspaceRoot: string, title?: string): Promise<void>;
   createNewProject(name: string): Promise<void>;
+  updateProjectScripts?(projectId: string, scripts: ReadonlyArray<ProjectScript>): Promise<void>;
   updateThread(
     threadId: string,
     action:

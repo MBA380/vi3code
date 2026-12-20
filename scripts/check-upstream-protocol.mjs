@@ -18,6 +18,7 @@ const USED_METHODS = [
   "orchestration.subscribeShell",
   "orchestration.getArchivedShellSnapshot",
   "orchestration.subscribeThread",
+  "orchestration.getThreadFamily",
   "orchestration.getThreadProjection",
   "orchestration.getTurnItem",
   "orchestration.subscribeCommandOutput",

@@ -15,6 +15,7 @@ import type {
   TerminalMetadataEvent,
   TerminalSummaryInfo,
   ProjectFileEntry,
+  ProjectScript,
   ProjectShell,
   RuntimeMode,
   ServerConfigSnapshot,
@@ -36,6 +37,10 @@ const DEMO_PROJECTS: ProjectShell[] = [
     title: "vi3code",
     workspaceRoot: "/home/dev/projects/vi3code",
     defaultThreadEnvMode: "worktree",
+    scripts: [
+      { id: "scr-dev", name: "Dev server", command: "pnpm dev", icon: "play", runOnWorktreeCreate: false },
+      { id: "scr-test", name: "Run tests", command: "pnpm test", icon: "test", runOnWorktreeCreate: false },
+    ],
     createdAt: minsAgo(600),
     updatedAt: minsAgo(1),
   },
@@ -235,9 +240,134 @@ const INITIAL_THREADS: ThreadShell[] = [
       updatedAt: minsAgo(40),
     },
   },
+  {
+    id: "thr-sub-audit",
+    projectId: "proj-vi3code",
+    title: "Bug audit of vi3code protocol & Vim focus",
+    providerInstanceId: "codex",
+    modelSelection: { instanceId: "codex", model: "gpt-6.3-astra" },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: "feat/vim-key-engine",
+    worktreePath: "/home/dev/.t3/worktrees/vi3code-vim-engine",
+    lineage: {
+      rootThreadId: "thr-vim-engine",
+      parentThreadId: "thr-vim-engine",
+      relationshipToParent: "subagent",
+    },
+    status: "completed",
+    latestRunCompletedAt: minsAgo(5),
+    createdAt: minsAgo(12),
+    updatedAt: minsAgo(5),
+    latestVisibleMessage: {
+      id: "m-sub-audit-1",
+      role: "assistant",
+      text: "Verified 39/39 upstream RPC contracts and confirmed zero streaming delta drift.",
+      updatedAt: minsAgo(5),
+    },
+  },
+  {
+    id: "thr-sub-tests",
+    projectId: "proj-vi3code",
+    title: "Implement Vim keybinding unit tests",
+    providerInstanceId: "antigravity",
+    modelSelection: { instanceId: "antigravity", model: "gemini-helium" },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: "feat/vim-key-engine",
+    worktreePath: "/home/dev/.t3/worktrees/vi3code-vim-engine",
+    lineage: {
+      rootThreadId: "thr-vim-engine",
+      parentThreadId: "thr-vim-engine",
+      relationshipToParent: "subagent",
+    },
+    status: "completed",
+    latestRunCompletedAt: minsAgo(9),
+    createdAt: minsAgo(15),
+    updatedAt: minsAgo(9),
+    latestVisibleMessage: {
+      id: "m-sub-tests-1",
+      role: "assistant",
+      text: "Added 193 unit tests covering counted motions, leader hints, and Ex commands.",
+      updatedAt: minsAgo(9),
+    },
+  },
+  {
+    id: "thr-side-vim-notes",
+    projectId: "proj-vi3code",
+    title: "Keybinding design & niri ergonomics",
+    providerInstanceId: "antigravity",
+    modelSelection: { instanceId: "antigravity", model: "gemini-4-neon" },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: "feat/vim-key-engine",
+    worktreePath: "/home/dev/.t3/worktrees/vi3code-vim-engine",
+    lineage: {
+      rootThreadId: "thr-vim-engine",
+      parentThreadId: "thr-vim-engine",
+      relationshipToParent: "fork",
+      sideChat: true,
+    },
+    status: "completed",
+    latestRunCompletedAt: minsAgo(7),
+    createdAt: minsAgo(11),
+    updatedAt: minsAgo(7),
+    latestVisibleMessage: {
+      id: "m-side-1",
+      role: "assistant",
+      text: "Confirmed narrow overlay drawers at < 960px and centered 760px transcript reading column.",
+      updatedAt: minsAgo(7),
+    },
+  },
 ];
 
 const INITIAL_ITEMS: Record<string, TurnItem[]> = {
+  "thr-sub-audit": [
+    {
+      id: "item-sa-1",
+      type: "user_message",
+      ordinal: 1,
+      status: "completed",
+      text: "Audit the protocol v2 client and Vim focus handling against upstream contracts.",
+      updatedAt: minsAgo(12),
+    },
+    {
+      id: "item-sa-2",
+      type: "assistant_message",
+      ordinal: 2,
+      status: "completed",
+      text: "All **39 upstream RPC methods** match `pingdotgg/t3code` `main`. Verified streaming Git actions, persisted image attachments, and nested fold handling.",
+      updatedAt: minsAgo(5),
+    },
+  ],
+  "thr-sub-tests": [
+    {
+      id: "item-st-1",
+      type: "assistant_message",
+      ordinal: 1,
+      status: "completed",
+      text: "Implemented 193 passing Vitest specs for `keyEngine.ts` and `commands.ts`.",
+      updatedAt: minsAgo(9),
+    },
+  ],
+  "thr-side-vim-notes": [
+    {
+      id: "item-sc-1",
+      type: "user_message",
+      ordinal: 1,
+      status: "completed",
+      text: "How should narrow tiling WM layouts behave when sidebars open?",
+      updatedAt: minsAgo(11),
+    },
+    {
+      id: "item-sc-2",
+      type: "assistant_message",
+      ordinal: 2,
+      status: "completed",
+      text: "Below 960px, Sidebar and Inspector become mutually exclusive overlay drawers so the conversation pane always keeps 100% width; above 1120px, the transcript centers at `760px` alongside the Thread Context Rail.",
+      updatedAt: minsAgo(7),
+    },
+  ],
   "thr-vim-engine": [
     {
       id: "item-v-1",
@@ -916,15 +1046,24 @@ export class DemoBackend implements BackendAdapter {
     return id;
   }
 
-  async forkThread(threadId: string, title?: string): Promise<string | null> {
+  async forkThread(
+    threadId: string,
+    title?: string,
+    options?: { readonly sideChat?: boolean },
+  ): Promise<string | null> {
     const src = this.findThread(threadId);
     if (!src) return null;
-    const id = `thr-fork-${Date.now().toString(36)}`;
+    const id = options?.sideChat ? `thr-side-${Date.now().toString(36)}` : `thr-fork-${Date.now().toString(36)}`;
     const forked: ThreadShell = {
       ...src,
       id,
-      title: title || `${src.title} (fork)`,
-      lineage: { parentThreadId: src.id, rootThreadId: src.lineage?.rootThreadId ?? src.id, relationshipToParent: "fork" },
+      title: title || (options?.sideChat ? `${src.title} (side chat)` : `${src.title} (fork)`),
+      lineage: {
+        parentThreadId: src.id,
+        rootThreadId: src.lineage?.rootThreadId ?? src.id,
+        relationshipToParent: "fork",
+        ...(options?.sideChat ? { sideChat: true } : {}),
+      },
       status: "idle",
       activeRunId: null,
       createdAt: new Date().toISOString(),
@@ -934,6 +1073,24 @@ export class DemoBackend implements BackendAdapter {
     this.itemsByThread.set(id, (this.itemsByThread.get(threadId) ?? []).map((i) => ({ ...i })));
     this.emitShell({ kind: "thread.updated", location: "active", thread: forked });
     return id;
+  }
+
+  async getThreadFamily(threadId: string): Promise<ReadonlyArray<ThreadShell>> {
+    const target = this.findThread(threadId);
+    const rootId = target?.lineage?.rootThreadId ?? threadId;
+    return this.threads.filter(
+      (t) =>
+        t.id === rootId ||
+        t.lineage?.rootThreadId === rootId ||
+        t.lineage?.parentThreadId === threadId ||
+        t.lineage?.parentThreadId === rootId,
+    );
+  }
+
+  async updateProjectScripts(projectId: string, scripts: ReadonlyArray<ProjectScript>): Promise<void> {
+    this.projects = this.projects.map((p) => (p.id === projectId ? { ...p, scripts: [...scripts] } : p));
+    const updated = this.projects.find((p) => p.id === projectId);
+    if (updated) this.emitShell({ kind: "project.updated", project: updated });
   }
 
   async deleteThread(threadId: string): Promise<void> {
