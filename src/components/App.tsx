@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ApprovalDecision } from "../protocol/types";
+import { createHoldScroll } from "../vim/holdScroll";
 import { parseExCommand } from "../vim/commands";
 import { INITIAL_KEY_ENGINE_STATE, processNormalKey } from "../vim/keyEngine";
 import type { KeyEngineState, PaneId, VimAction } from "../vim/types";
@@ -78,6 +79,7 @@ export const App: React.FC = () => {
     else if (inspectorOpen) workspaceStore.toggleInspector();
   }, [sidebarOpen, inspectorOpen]);
 
+  const [scroll] = useState(createHoldScroll);
   const [keyState, setKeyState] = useState<KeyEngineState>(INITIAL_KEY_ENGINE_STATE);
   const [commandText, setCommandText] = useState("");
   const [renameThreadId, setRenameThreadId] = useState<string | null>(null);
@@ -360,9 +362,34 @@ export const App: React.FC = () => {
     [state.projects, state.inspectorOpen, state.theme, renameFromContext],
   );
 
+  // Scope motion to the original view, independently of renders from streaming text.
+  React.useLayoutEffect(
+    () => scroll.cancel,
+    [scroll, activePane, focusedThreadId, state.inspectorTab, state.vimMode, state.activeModal],
+  );
+  useEffect(() => {
+    const controller = new AbortController();
+    const options = { signal: controller.signal, capture: true };
+    window.addEventListener("keyup", (event) => scroll.release(event.key), options);
+    window.addEventListener("blur", scroll.reset, { signal: controller.signal });
+    document.addEventListener("visibilitychange", scroll.reset, options);
+    window.addEventListener("pointerdown", scroll.cancel, options);
+    window.addEventListener("wheel", scroll.cancel, { ...options, passive: true });
+    window.addEventListener("focusin", scroll.cancel, options);
+    return () => {
+      controller.abort();
+      scroll.reset();
+    };
+  }, [scroll]);
+
   const dispatchVimAction = useCallback(
     (action: VimAction) => {
       const pane = state.activePane;
+      if (action.type === "cursor.scroll") {
+        const el = document.querySelector<HTMLElement>(`[data-scroll-pane="${pane}"]`);
+        if (el) scroll.start(el, action.delta);
+        return;
+      }
       const paneKey =
         pane === "primary" || pane === "secondary"
           ? pane
@@ -475,14 +502,6 @@ export const App: React.FC = () => {
             } else {
               workspaceStore.setItemCursor(paneKey, next);
             }
-          }
-          break;
-        }
-        case "cursor.scroll": {
-          const target = pane === "sidebar" ? "sidebar" : pane === "inspector" ? "inspector" : paneKey;
-          const el = document.querySelector<HTMLElement>(`[data-scroll-pane="${target}"]`);
-          if (el) {
-            el.scrollBy({ top: action.delta * 96, behavior: "smooth" });
           }
           break;
         }
@@ -817,6 +836,7 @@ export const App: React.FC = () => {
       }
     },
     [
+      scroll,
       state.activePane,
       targetThreadFromContext,
       renameFromContext,
@@ -852,6 +872,11 @@ export const App: React.FC = () => {
   // Global Vim key listener
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.repeat && scroll.isPressed(event.key)) {
+        event.preventDefault();
+        return;
+      }
+      if (!["J", "K", "Shift"].includes(event.key)) scroll.cancel();
       if (state.activeModal !== null) {
         if (event.key === "Escape") {
           event.preventDefault();
@@ -951,7 +976,7 @@ export const App: React.FC = () => {
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [keyState, state.vimMode, state.activePane, state.activeModal, dispatchVimAction, overlay, sidebarOpen, inspectorOpen, closeOverlay]);
+  }, [scroll, keyState, state.vimMode, state.activePane, state.activeModal, dispatchVimAction, overlay, sidebarOpen, inspectorOpen, closeOverlay]);
 
   return (
     <div className="h-dvh w-dvw flex flex-col overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">

@@ -147,7 +147,7 @@ export const ALL_KEYBINDINGS_REFERENCE = [
     { key: "Alt+v", label: "Toggle voice dictation" },
     { key: "[count] j / ↓", label: "Move down" },
     { key: "[count] k / ↑", label: "Move up" },
-    { key: "[count] Shift+J / K", label: "Smooth scroll down / up" },
+    { key: "[count] Shift+J / K", label: "Scroll down / up · hold to accelerate" },
     { key: "Alt+1–9 / g1–9", label: "Select thread" },
     ...hints(common), ...hints(focus).map(h => ({ ...h, key: "Ctrl+" + h.key })),
   ] },

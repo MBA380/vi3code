@@ -17,6 +17,7 @@ import {
   useDevicePreferences,
   type GroupMode,
 } from "../state/preferences";
+import { readScrollAcceleration, SCROLL_SETTING, type ScrollAcceleration } from "../vim/holdScroll";
 import type { ThemeId } from "../vim/types";
 
 export function Settings({ state }: { state: WorkspaceState }) {
@@ -24,6 +25,7 @@ export function Settings({ state }: { state: WorkspaceState }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const prefs = useDevicePreferences();
   const [native, setNative] = useState(state.activeModal==="automations");
+  const [acceleration, setAcceleration] = useState(readScrollAcceleration);
   const [audio, setAudio] = useState(rawAudioChoice);
   const [saving, setSaving] = useState(false);
   const desktop =
@@ -185,6 +187,29 @@ export function Settings({ state }: { state: WorkspaceState }) {
               </select>
             </label>
           )}
+          <h3>Navigation &amp; appearance</h3>
+          <label>
+            <span>
+              Scroll acceleration
+              <small>Hold Shift+J or Shift+K to scroll. A tap always moves the same distance.</small>
+            </span>
+            <select
+              value={acceleration}
+              onChange={(event) => {
+                const mode = event.target.value as ScrollAcceleration;
+                try {
+                  localStorage.setItem(SCROLL_SETTING, mode);
+                  setAcceleration(mode);
+                } catch {
+                  workspaceStore.pushToast("Could not save scroll acceleration", "warning");
+                }
+              }}
+            >
+              <option value="steady">Steady</option>
+              <option value="gentle">Gentle</option>
+              <option value="fast">Fast</option>
+            </select>
+          </label>
           <label>
             Theme
             <select

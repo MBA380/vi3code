@@ -168,6 +168,7 @@ Open `http://127.0.0.1:5173` in any browser:
 | Keys | Action |
 | --- | --- |
 | `[count] j` / `[count] k` | Move cursor down / up (e.g. `5j`, `12k`) |
+| `Shift+J` / `Shift+K` | Scroll down / up without moving the cursor. Tap for one step, use a count for several, or hold for continuous scrolling. Adjust **Settings → Scroll acceleration** to Steady, Gentle (default), or Fast. |
 | `gg` / `G` | Jump to the top or return to the latest message and follow new output |
 | `Ctrl+f` | Find text in the current conversation. Expand folded sections first to include them. |
 | `Enter` / `Shift+Enter` in Find | Next or previous match. Press `Esc` to close and use `n` / `N` to repeat the search. |
