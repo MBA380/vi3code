@@ -212,27 +212,53 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
   const [draftLightboxIdx, setDraftLightboxIdx] = useState<number | null>(null);
 
   const isNearBottomRef = useRef(true);
+  const lastScrollTopRef = useRef(0);
+  const lastScrollHeightRef = useRef(0);
+  const lastClientHeightRef = useRef(0);
+  const programmaticScrollTopRef = useRef<number | null>(null);
   const [showLatest, setShowLatest] = useState(false);
   const contentRef = useRef<HTMLDivElement>(null);
-  const jumpToLatest = () => {
+  const scrollToBottom = React.useCallback((el: HTMLElement) => {
+    el.scrollTop = el.scrollHeight;
+    lastScrollTopRef.current = el.scrollTop;
+    lastScrollHeightRef.current = el.scrollHeight;
+    lastClientHeightRef.current = el.clientHeight;
+    programmaticScrollTopRef.current = el.scrollTop;
+  }, []);
+  const jumpToLatest = React.useCallback(() => {
     const el = scrollContainerRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
     isNearBottomRef.current = true;
+    if (el) scrollToBottom(el);
     setShowLatest(false);
     workspaceStore.setItemCursor(paneId, LATEST_ROW);
-  };
+  }, [paneId, scrollToBottom]);
   React.useLayoutEffect(() => {
+    isNearBottomRef.current = true;
     const el = scrollContainerRef.current;
     if (!el || !contentRef.current) return;
-    // Late media, folded work and a growing composer all change the scroll range.
+    scrollToBottom(el);
+    setShowLatest(false);
+    // Late media, folded work, streaming output and a resizing composer all change the scroll range.
     const observer = new ResizeObserver(() => {
-      if (isNearBottomRef.current) el.scrollTop = el.scrollHeight;
-      setShowLatest(el.scrollHeight - el.clientHeight - el.scrollTop > 80);
+      if (isNearBottomRef.current) {
+        scrollToBottom(el);
+        setShowLatest(false);
+      } else {
+        lastScrollHeightRef.current = el.scrollHeight;
+        lastClientHeightRef.current = el.clientHeight;
+        setShowLatest(el.scrollHeight - el.clientHeight - el.scrollTop > 80);
+      }
     });
     observer.observe(el);
     observer.observe(contentRef.current);
     return () => observer.disconnect();
-  }, [thread?.id]);
+  }, [thread?.id, scrollToBottom]);
+  React.useLayoutEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el || !isNearBottomRef.current) return;
+    scrollToBottom(el);
+    setShowLatest(false);
+  }, [rows.length, execution.queuedMessages.length, items.length, running, thread?.id, scrollToBottom]);
   const previousIndex = useRef(selectedIndex);
   React.useLayoutEffect(() => {
     const scroller = scrollContainerRef.current;
@@ -243,20 +269,26 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
       if (clampedSelectedIndex >= totalNavigableRows - 1) {
         // Reaching the last row (including a live "Working for X" block + thinking stages)
         // reveals everything through the bottom and re-engages live auto-follow.
-        scroller.scrollTop = scroller.scrollHeight;
         isNearBottomRef.current = true;
+        scrollToBottom(scroller);
         setShowLatest(false);
       } else {
         scroller.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(selectedRowId)}"]`)
           ?.scrollIntoView({ block: "nearest" });
-        isNearBottomRef.current =
-          scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 24;
+        programmaticScrollTopRef.current = null;
+        lastScrollTopRef.current = scroller.scrollTop;
+        lastScrollHeightRef.current = scroller.scrollHeight;
+        lastClientHeightRef.current = scroller.clientHeight;
+        const distance = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+        isNearBottomRef.current = distance <= 24;
+        setShowLatest(!isNearBottomRef.current && distance > 80);
       }
     } else if (moved && selectedIndex === LATEST_ROW) {
       isNearBottomRef.current = true;
-      scroller.scrollTop = scroller.scrollHeight;
+      scrollToBottom(scroller);
+      setShowLatest(false);
     }
-  }, [active, selectedIndex, selectedRowId, clampedSelectedIndex, totalNavigableRows]);
+  }, [active, selectedIndex, selectedRowId, clampedSelectedIndex, totalNavigableRows, scrollToBottom]);
 
   const cwd = workspaceStore.getThreadCwd(thread?.id ?? null);
   const picker = useRef<HTMLInputElement>(null);
@@ -355,18 +387,22 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
     if(recordingNote && !await toggleVoiceDictation())return;
     const pending = { ...readDraft(), sending: true };
     saveDraft(draftKey, pending);
+    // Arm bottom-following immediately so incoming user messages and composer shrinkage never disarm it.
+    if (scrollContainerRef.current) jumpToLatest();
     try {
       const ok = await workspaceStore.sendMessage(thread.id, pending.draft, {
         steer,
         attachments: pending.attachments,
       });
       if (ok !== true) return;
-      // Re-arm following even if the Vim cursor is already at LATEST_ROW.
-      // The existing resize observer follows late queue entries, images and composer shrinkage.
       if (scrollContainerRef.current) jumpToLatest();
       // Preserve edits made while awaiting the backend.
       if (readDraft() !== pending) return;
       saveDraft(draftKey, emptyDraft);
+      requestAnimationFrame(() => {
+        const el = scrollContainerRef.current;
+        if (el && isNearBottomRef.current) scrollToBottom(el);
+      });
       if (!input?.isConnected || input !== textareaRef.current) return;
       setMention(null);
       if (document.activeElement === input) {
@@ -619,13 +655,42 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
           {/* Transcript Scroll Area — centered reading column matching T3 Code */}
           <div
             ref={scrollContainerRef}
+            onWheel={(e) => {
+              if (e.deltaY < 0) {
+                isNearBottomRef.current = false;
+                programmaticScrollTopRef.current = null;
+              }
+            }}
             onScroll={({ currentTarget: el }) => {
               const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
-              isNearBottomRef.current = distance <= 24;
+              const heightChanged =
+                el.scrollHeight !== lastScrollHeightRef.current ||
+                el.clientHeight !== lastClientHeightRef.current;
+              const wasProgrammatic =
+                programmaticScrollTopRef.current !== null &&
+                Math.abs(el.scrollTop - programmaticScrollTopRef.current) <= 2;
+              const scrolledUp = el.scrollTop < lastScrollTopRef.current - 2;
+
+              programmaticScrollTopRef.current = null;
+              lastScrollTopRef.current = el.scrollTop;
+              lastScrollHeightRef.current = el.scrollHeight;
+              lastClientHeightRef.current = el.clientHeight;
+
+              if (distance <= 24) {
+                isNearBottomRef.current = true;
+                setShowLatest(false);
+                return;
+              }
+              if (isNearBottomRef.current && (wasProgrammatic || heightChanged || !scrolledUp)) {
+                scrollToBottom(el);
+                setShowLatest(false);
+                return;
+              }
+              isNearBottomRef.current = false;
               setShowLatest(distance > 80);
             }}
             data-scroll-pane={paneId}
-            className="flex-1 overflow-y-auto overscroll-contain px-4 sm:px-6 py-5"
+            className="flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none] px-4 sm:px-6 py-5"
           >
             <div ref={contentRef} style={{maxWidth:width}} className="mx-auto w-full space-y-3">
               {rows.length === 0 && !execution.queuedMessages.length && !execution.pendingApprovals.length && !execution.latestRunError && !execution.latestTerminalNotice ? (
