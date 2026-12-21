@@ -9,6 +9,7 @@ import {
   extractToolOutputImages,
 } from "./HtmlRenderCard";
 import { workspaceStore } from "../state/store";
+import { formatMessageTimestamp } from "./transcriptRows";
 import {
   AlertTriangle,
   Bot,
@@ -43,6 +44,7 @@ import type {
 interface TurnItemCardProps {
   readonly item: TurnItem;
   readonly checkpoint?: CheckpointTurnItem;
+  readonly timestampFormat?: "locale" | "12-hour" | "24-hour";
   readonly selected: boolean;
   readonly expanded: boolean;
   readonly compact?: boolean;
@@ -430,6 +432,7 @@ function renderDiffSnippet(diffStr: string) {
 export const TurnItemCard: React.FC<TurnItemCardProps> = ({
   item,
   checkpoint,
+  timestampFormat = "locale",
   selected,
   expanded,
   compact = false,
@@ -491,27 +494,63 @@ export const TurnItemCard: React.FC<TurnItemCardProps> = ({
     : "hover:bg-[var(--bg-hover)]/40";
 
   if (item.type === "user_message") {
-    if(!item.text?.trim() && item.attachments?.length===1 && item.attachments[0].mimeType?.startsWith("audio/"))
-      return <div className="flex justify-end py-1" data-item-id={item.id} onClick={onSelect}><AudioNote file={item.attachments[0]}/></div>;
+    const timeText = formatMessageTimestamp(
+      item.createdAt ?? item.startedAt ?? item.updatedAt,
+      Date.now(),
+      timestampFormat,
+    );
+    const isAudioOnly =
+      !item.text?.trim() &&
+      item.attachments?.length === 1 &&
+      item.attachments[0]!.mimeType?.startsWith("audio/");
     return (
       <div
         onClick={onSelect}
         data-item-id={item.id}
-        className="flex justify-end py-1"
+        className="group/user flex flex-col items-end py-1"
       >
-        <div
-          className={`max-w-[82%] rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border)]/70 px-4 py-2.5 text-[14px] leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap break-words cursor-pointer transition-colors ${
-            selected ? "ring-1 ring-[var(--border-focus)]" : ""
-          }`}
-        >
-          {item.text}
-          {!!item.attachments?.length && (
-            <AttachmentGallery
-              threadId={threadId}
-              attachments={item.attachments}
-            />
-          )}
-        </div>
+        {isAudioOnly ? (
+          <AudioNote file={item.attachments![0]!} />
+        ) : (
+          <div
+            className={`max-w-[82%] rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border)]/70 px-4 py-2.5 text-[14px] leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap break-words cursor-pointer transition-colors ${
+              selected ? "ring-1 ring-[var(--border-focus)]" : ""
+            }`}
+          >
+            {item.text}
+            {!!item.attachments?.length && (
+              <AttachmentGallery
+                threadId={threadId}
+                attachments={item.attachments}
+              />
+            )}
+          </div>
+        )}
+        {(timeText || item.text?.trim()) && (
+          <div
+            className={`mt-1 pr-1 flex items-center gap-2 text-[11.5px] text-[var(--text-muted)] transition-opacity ${
+              selected ? "opacity-100" : "opacity-80 group-hover/user:opacity-100"
+            }`}
+          >
+            {timeText && <span data-message-time="true">{timeText}</span>}
+            {item.text?.trim() && (
+              <button
+                type="button"
+                title="Copy prompt (yy)"
+                aria-label="Copy prompt"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void workspaceStore.copyMessage(item.text);
+                }}
+                className={`p-1 rounded hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer transition-opacity ${
+                  selected ? "opacity-100" : "opacity-0 group-hover/user:opacity-100 focus-visible:opacity-100"
+                }`}
+              >
+                <Copy size={12.5} />
+              </button>
+            )}
+          </div>
+        )}
       </div>
     );
   }

@@ -15,6 +15,7 @@ export interface DevicePreferences extends Partial<SpeechTranscriptionOptions> {
   sidebarProjectGroupingOverrides?: Record<string, GroupMode>;
   sidebarThreadSortOrder?: "updated_at" | "created_at";
   sidebarProjectSortOrder?: string;
+  timestampFormat?: "locale" | "12-hour" | "24-hour";
   voiceMicrophones?: Array<{ deviceId?: string }>;
 }
 const RAW = "t3code:voice-raw-audio:v1";

@@ -166,7 +166,14 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
     const timer = setInterval(() => setTickNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [running]);
-  const rows = buildTranscriptRows(items, expandedItems, tickNow, pendingRequestIds);
+  const preferences = useDevicePreferences();
+  const rows = buildTranscriptRows(
+    items,
+    expandedItems,
+    tickNow,
+    pendingRequestIds,
+    preferences.timestampFormat,
+  );
   const selectedRowId = rows[Math.min(selectedIndex, Math.max(0, rows.length - 1))]?.id ?? null;
 
   const isNearBottomRef = useRef(true);
@@ -290,7 +297,6 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
   const [voiceState, setVoiceState] = useState<"idle" | "starting" | "recording" | "transcribing">("idle");
   const [levels,setLevels]=useState<number[]>(Array(48).fill(0));
   const captureRaw=useRef(false);
-  const preferences=useDevicePreferences();
   const width = preferences.chatWidth==="full"?"100%":preferences.chatWidth==="wide"?1024:760;
   const requiresModifier = preferences.sendShortcut==="mod-enter" ||
     (preferences.sendShortcut==="mod-enter-multiline" && draft.includes("\n"));
@@ -643,6 +649,7 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
                       <TurnItemCard
                         item={item}
                         checkpoint={row.checkpoint}
+                        timestampFormat={preferences.timestampFormat}
                         compact={row.nested}
                         selected={isSelected}
                         expanded={Boolean(expandedItems[item.id])}

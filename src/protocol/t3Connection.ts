@@ -180,13 +180,21 @@ function normalizeTurnItems(projection: Record<string, unknown>): TurnItem[] {
   const hydrateItem = (candidate: TurnItem): TurnItem => {
     if (
       (candidate.type === "user_message" || candidate.type === "assistant_message") &&
-      (!candidate.text || !candidate.attachments?.length) &&
       candidate.messageId
     ) {
       const message = messages.get(candidate.messageId);
       if (message) {
-        return { ...candidate, text:candidate.text || message.text,
-          ...(!candidate.attachments?.length && message.attachments?.length ? {attachments:message.attachments}: {}) };
+        return {
+          ...candidate,
+          text: candidate.text || message.text,
+          ...(!candidate.attachments?.length && message.attachments?.length
+            ? { attachments: message.attachments }
+            : {}),
+          ...(!candidate.createdAt && message.createdAt ? { createdAt: message.createdAt } : {}),
+          ...(!candidate.updatedAt && (message.updatedAt ?? message.createdAt)
+            ? { updatedAt: message.updatedAt ?? message.createdAt }
+            : {}),
+        };
       }
     }
     return candidate;

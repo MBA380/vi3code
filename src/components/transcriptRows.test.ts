@@ -3,6 +3,7 @@ import type { TurnItem } from "../protocol/types";
 import {
   buildTranscriptRows,
   collectFoldableIds,
+  formatMessageTimestamp,
   formatWorkDuration,
   isWorkLogItem,
 } from "./transcriptRows";
@@ -215,5 +216,28 @@ describe("live work and runtime requests", () => {
     expect(rows).toHaveLength(2);
     expect(rows[1]).toMatchObject({ kind: "item", id: "a1", checkpoint: cp });
     expect(collectFoldableIds(items)).toEqual(["u1", "a1"]);
+  });
+
+  it("formats timestamps as time today, 'yesterday at <time>', and '<date> <time>' on earlier days", () => {
+    const now = new Date(2026, 11, 21, 14, 58, 0).getTime();
+    const today = new Date(2026, 11, 21, 9, 15, 0).getTime();
+    const yesterday = new Date(2026, 11, 20, 16, 22, 0).getTime();
+    const earlierThisYear = new Date(2026, 11, 13, 22, 35, 0).getTime();
+    const lastYear = new Date(2025, 11, 13, 22, 35, 0).getTime();
+
+    const todayStr = formatMessageTimestamp(today, now, "12-hour")!;
+    expect(todayStr).toMatch(/9:15/);
+    expect(todayStr).not.toContain("yesterday");
+
+    const yestStr = formatMessageTimestamp(yesterday, now, "12-hour")!;
+    expect(yestStr).toMatch(/^yesterday at .*4:22/);
+
+    const earlierStr = formatMessageTimestamp(earlierThisYear, now, "12-hour")!;
+    expect(earlierStr).toMatch(/12.*13.*10:35|13.*12.*10:35/);
+    expect(earlierStr).not.toContain("2026");
+
+    const lastYearStr = formatMessageTimestamp(lastYear, now, "24-hour")!;
+    expect(lastYearStr).toContain("2025");
+    expect(lastYearStr).toContain("22:35");
   });
 });

@@ -115,13 +115,47 @@ export function formatWorkDuration(seconds: number): string {
   return remMin > 0 ? `${hrs}h ${remMin}m` : `${hrs}h`;
 }
 
-function formatTimeLabel(ms: number | null): string | null {
-  if (ms === null) return null;
+function localDayInfo(date: Date): { year: number; dayIndex: number } {
+  const year = date.getFullYear();
+  return {
+    year,
+    dayIndex: Date.UTC(year, date.getMonth(), date.getDate()) / 86_400_000,
+  };
+}
+
+/**
+ * Formats a message/workgroup timestamp matching normal T3 Code:
+ * - Same day: `4:22 PM`
+ * - Yesterday: `yesterday at 4:22 PM`
+ * - Earlier this year: `12/13 10:35 PM`
+ * - Earlier year: `12/13/2025 10:35 PM`
+ */
+export function formatMessageTimestamp(
+  value: number | string | null | undefined,
+  nowMs: number = Date.now(),
+  format: "locale" | "12-hour" | "24-hour" = "locale",
+): string | null {
+  const ms = typeof value === "number" ? value : value ? Date.parse(value) : NaN;
+  if (!Number.isFinite(ms)) return null;
   try {
-    return new Date(ms).toLocaleTimeString([], {
+    const date = new Date(ms);
+    const now = new Date(nowMs);
+    const hour12 = format === "12-hour" ? true : format === "24-hour" ? false : undefined;
+    const timeStr = date.toLocaleTimeString([], {
       hour: "numeric",
       minute: "2-digit",
+      ...(hour12 !== undefined ? { hour12 } : {}),
     });
+    const nowDay = localDayInfo(now);
+    const targetDay = localDayInfo(date);
+    const diff = nowDay.dayIndex - targetDay.dayIndex;
+    if (diff <= 0) return timeStr;
+    if (diff === 1) return `yesterday at ${timeStr}`;
+    const dateStr =
+      targetDay.year === nowDay.year
+        ? date.toLocaleDateString([], { month: "numeric", day: "numeric" })
+        : date.toLocaleDateString([], { year: "numeric", month: "numeric", day: "numeric" });
+    return `${dateStr} ${timeStr}`;
   } catch {
     return null;
   }
@@ -161,6 +195,7 @@ function buildWorkGroup(
   followingStandalone: TurnItem | null,
   nowMs: number,
   expanded: boolean,
+  timestampFormat: "locale" | "12-hour" | "24-hour" = "locale",
 ): WorkGroup {
   const id = `workgroup:${groupItems[0]!.id}`;
   const isRunning = groupItems.some(
@@ -245,7 +280,7 @@ function buildWorkGroup(
     verb,
     durationSec,
     label,
-    timeLabel: formatTimeLabel(displayTimeMs),
+    timeLabel: formatMessageTimestamp(displayTimeMs, nowMs, timestampFormat),
     isRunning,
     livePreviews: isRunning && !expanded ? livePreviews(groupItems) : [],
   };
@@ -260,6 +295,7 @@ export function buildTranscriptRows(
   expandedItems: Readonly<Record<string, boolean>>,
   nowMs: number = Date.now(),
   pendingRequestIds?: ReadonlySet<string>,
+  timestampFormat: "locale" | "12-hour" | "24-hour" = "locale",
 ): ReadonlyArray<TranscriptRow> {
   const rows: TranscriptRow[] = [];
   let i = 0;
@@ -293,7 +329,7 @@ export function buildTranscriptRows(
 
     const nextStandalone = i < items.length ? items[i]! : null;
     const expanded = Boolean(expandedItems[`workgroup:${item.id}`]);
-    const group = buildWorkGroup(groupItems, lastStandalone, nextStandalone, nowMs, expanded);
+    const group = buildWorkGroup(groupItems, lastStandalone, nextStandalone, nowMs, expanded, timestampFormat);
 
     rows.push({ kind: "workgroup", id: group.id, group, expanded });
     if (expanded) {

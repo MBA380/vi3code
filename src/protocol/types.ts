@@ -399,6 +399,7 @@ export interface TurnItemBase {
   readonly title?: string | null;
   readonly startedAt?: string | null;
   readonly completedAt?: string | null;
+  readonly createdAt?: string;
   readonly updatedAt?: string;
 }
 
@@ -715,6 +716,7 @@ export interface ThreadMessageRecord {
   readonly role: string;
   readonly text: string;
   readonly streaming?: boolean;
+  readonly createdAt?: string;
   readonly updatedAt?: string;
   readonly attachments?: ReadonlyArray<TurnItemAttachment>;
   readonly delegatedCompletion?: unknown;
