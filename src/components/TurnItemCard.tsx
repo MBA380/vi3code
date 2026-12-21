@@ -527,11 +527,7 @@ export const TurnItemCard: React.FC<TurnItemCardProps> = ({
           </div>
         )}
         {(timeText || item.text?.trim()) && (
-          <div
-            className={`mt-1 pr-1 flex items-center gap-2 text-[11.5px] text-[var(--text-muted)] transition-opacity ${
-              selected ? "opacity-100" : "opacity-80 group-hover/user:opacity-100"
-            }`}
-          >
+          <div className="mt-1 pr-1 flex items-center gap-2 text-[11.5px] text-[var(--text-muted)] opacity-0 group-hover/user:opacity-100 focus-within:opacity-100 transition-opacity">
             {timeText && <span data-message-time="true">{timeText}</span>}
             {item.text?.trim() && (
               <button
@@ -542,9 +538,7 @@ export const TurnItemCard: React.FC<TurnItemCardProps> = ({
                   e.stopPropagation();
                   void workspaceStore.copyMessage(item.text);
                 }}
-                className={`p-1 rounded hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer transition-opacity ${
-                  selected ? "opacity-100" : "opacity-0 group-hover/user:opacity-100 focus-visible:opacity-100"
-                }`}
+                className="p-1 rounded hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
               >
                 <Copy size={12.5} />
               </button>
