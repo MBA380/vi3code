@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { currentContext } from "../protocol/threadDetails";
 import type { ThreadShell } from "../protocol/types";
-import { formatEditorLabel, partitionThreadFamily } from "./ThreadContextRail";
+import { formatEditorLabel, partitionThreadFamily, selectThreadTasks } from "./ThreadContextRail";
 
 function makeThread(overrides: Partial<ThreadShell> & { id: string; title: string }): ThreadShell {
   return {
@@ -96,5 +96,83 @@ describe("ThreadContextRail helpers", () => {
     expect(family.previousAgents.map((t) => t.id)).toEqual(["t-sub-2", "t-sub-1"]);
     expect(family.sideChats.map((t) => t.id)).toEqual(["t-side"]);
     expect(family.forks.map((t) => t.id)).toEqual(["t-fork"]);
+  });
+
+  it("downgrades stale in_progress/running task steps to pending once their reporting run is no longer active", () => {
+    const idleThread = makeThread({ id: "t-1", title: "Chat", status: "idle" });
+    const projection = {
+      thread: idleThread,
+      items: [],
+      runs: [
+        { id: "run-1", ordinal: 1, status: "completed" as const },
+        { id: "run-2", ordinal: 2, status: "running" as const },
+      ],
+      plans: [
+        {
+          id: "plan-1",
+          kind: "todo_list",
+          status: "active",
+          runId: "run-1",
+          reportedByRunId: "run-1",
+          steps: [
+            { text: "Step 1", status: "completed" },
+            { text: "Step 2", status: "running" },
+            { text: "Step 3", status: "in_progress" },
+          ],
+        },
+      ],
+    };
+
+    // Even when a newer run (run-2) is active, plan-1 was reported by completed run-1 -> no stale spinners
+    expect(selectThreadTasks(idleThread, projection)).toEqual([
+      { step: "Step 1", status: "completed" },
+      { step: "Step 2", status: "pending" },
+      { step: "Step 3", status: "pending" },
+    ]);
+
+    // When the reporting run itself is active, keep running/in_progress live
+    const activeProjection = {
+      ...projection,
+      runs: [{ id: "run-1", ordinal: 1, status: "running" as const }],
+    };
+    expect(selectThreadTasks(idleThread, activeProjection)).toEqual([
+      { step: "Step 1", status: "completed" },
+      { step: "Step 2", status: "running" },
+      { step: "Step 3", status: "in_progress" },
+    ]);
+
+    // Prefers the todo_list from the highest run ordinal over an earlier run or proposed_plan
+    const multiPlan = {
+      thread: idleThread,
+      items: [],
+      runs: [
+        { id: "run-1", ordinal: 1, status: "completed" as const },
+        { id: "run-2", ordinal: 2, status: "completed" as const },
+      ],
+      plans: [
+        {
+          id: "plan-newer",
+          kind: "todo_list",
+          status: "active",
+          runId: "run-2",
+          steps: [{ text: "Newer step", status: "completed" }],
+        },
+        {
+          id: "plan-older",
+          kind: "todo_list",
+          status: "active",
+          runId: "run-1",
+          steps: [{ text: "Older step", status: "in_progress" }],
+        },
+        {
+          id: "plan-md",
+          kind: "proposed_plan",
+          status: "active",
+          runId: "run-2",
+          markdown: "- [~] Proposed markdown step",
+        },
+      ],
+    };
+    expect(selectThreadTasks(idleThread, multiPlan)).toEqual([{ step: "Newer step", status: "completed" }]);
   });
 });

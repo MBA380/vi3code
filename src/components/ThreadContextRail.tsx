@@ -40,8 +40,97 @@ import {
   Terminal,
   Trash2,
 } from "lucide-react";
-import type { ProjectScript, ProjectShell, ThreadProjection, ThreadShell } from "../protocol/types";
+import type {
+  ProjectScript,
+  ProjectShell,
+  ThreadPlanRecord,
+  ThreadProjection,
+  ThreadRunRecord,
+  ThreadShell,
+} from "../protocol/types";
 import { isThreadRunning, workspaceStore } from "../state/store";
+
+const ACTIVE_RUN_STATUSES = new Set<string>(["queued", "preparing", "starting", "running", "waiting"]);
+const isRunActive = (run: ThreadRunRecord) => ACTIVE_RUN_STATUSES.has(run.status);
+const isStepCompleted = (status: string) => status === "completed" || status === "done";
+const isStepRunning = (status: string) => status === "running" || status === "in_progress";
+
+function arePlanStepsLive(
+  thread: ThreadShell,
+  runs: ReadonlyArray<ThreadRunRecord>,
+  runId?: string | null,
+  reportedByRunId?: string | null,
+): boolean {
+  const reportingRunId = reportedByRunId ?? runId;
+  if (reportingRunId) {
+    const reportingRun = runs.find((r) => r.id === reportingRunId);
+    if (reportingRun) {
+      return isRunActive(reportingRun) || (reportedByRunId == null && runs.some(isRunActive));
+    }
+  }
+  if (runs.length > 0) return runs.some(isRunActive);
+  return isThreadRunning(thread) || thread.status === "waiting";
+}
+
+export function selectThreadTasks(
+  thread: ThreadShell,
+  projection: ThreadProjection | null,
+): Array<{ step: string; status: string }> {
+  const runs = projection?.runs ?? [];
+  const runOrdinals = new Map(runs.map((r) => [r.id, r.ordinal]));
+  const plans = projection?.plans ?? [];
+
+  let latestTodoPlan: ThreadPlanRecord | null = null;
+  for (const plan of plans) {
+    if (plan.status === "superseded") continue;
+    if (plan.kind !== "todo_list" && !(plan.steps && plan.steps.length > 0)) continue;
+    if (!plan.steps || plan.steps.length === 0) continue;
+    const planOrd = plan.runId ? (runOrdinals.get(plan.runId) ?? -1) : -1;
+    const bestOrd = latestTodoPlan?.runId ? (runOrdinals.get(latestTodoPlan.runId) ?? -1) : -1;
+    if (!latestTodoPlan || planOrd >= bestOrd) {
+      latestTodoPlan = plan;
+    }
+  }
+
+  if (latestTodoPlan?.steps?.length) {
+    const live = arePlanStepsLive(thread, runs, latestTodoPlan.runId, latestTodoPlan.reportedByRunId);
+    return latestTodoPlan.steps.map((s) => ({
+      step: s.title || s.text || "",
+      status: !live && isStepRunning(s.status) ? "pending" : s.status,
+    }));
+  }
+
+  const items = projection?.items ?? [];
+  for (let i = items.length - 1; i >= 0; i--) {
+    const it = items[i];
+    if (it && it.type === "todo_list" && Array.isArray(it.steps) && it.steps.length > 0) {
+      const live = arePlanStepsLive(thread, runs, it.runId, null);
+      return it.steps.map((s) => ({
+        step: s.title || s.text || "",
+        status: !live && isStepRunning(s.status) ? "pending" : s.status,
+      }));
+    }
+  }
+
+  const latestMarkdownPlan = plans.findLast((plan) => plan.status !== "superseded" && Boolean(plan.markdown));
+  if (latestMarkdownPlan?.markdown) {
+    const live = arePlanStepsLive(thread, runs, latestMarkdownPlan.runId, latestMarkdownPlan.reportedByRunId);
+    const parsed: Array<{ step: string; status: string }> = [];
+    for (const line of latestMarkdownPlan.markdown.split("\n")) {
+      const m = line.match(/^\s*[-*]\s+\[([ xX~])\]\s+(.+)$/);
+      if (m) {
+        const rawStatus = m[1] === "x" || m[1] === "X" ? "completed" : m[1] === "~" ? "in_progress" : "pending";
+        parsed.push({
+          step: m[2]!.trim(),
+          status: !live && isStepRunning(rawStatus) ? "pending" : rawStatus,
+        });
+      }
+    }
+    if (parsed.length > 0) return parsed;
+  }
+
+  return [];
+}
 
 const EDITOR_LABELS: Readonly<Record<string, string>> = {
   zed: "Zed",
@@ -214,34 +303,7 @@ export const ThreadContextRail: React.FC<ThreadContextRailProps> = ({
   const openOptions = () => workspaceStore.setActiveModal("details");
   const issues = thread.issues ?? [];
   const scripts = project?.scripts ?? [];
-  const latestPlan = projection?.plans?.findLast(
-    (plan) => plan.status !== "superseded" && (plan.steps?.length || plan.markdown),
-  );
-  const planSteps = useMemo<Array<{ step: string; status: string }>>(() => {
-    if (latestPlan?.steps?.length)
-      return latestPlan.steps.map((s) => ({ step: s.title || s.text || "", status: s.status }));
-    const items = projection?.items ?? [];
-    for (let i = items.length - 1; i >= 0; i--) {
-      const it = items[i];
-      if (it && it.type === "todo_list" && Array.isArray(it.steps) && it.steps.length > 0) {
-        return it.steps.map((s) => ({ step: s.title || s.text || "", status: s.status }));
-      }
-    }
-    if (latestPlan?.markdown) {
-      const parsed: Array<{ step: string; status: string }> = [];
-      for (const line of latestPlan.markdown.split("\n")) {
-        const m = line.match(/^\s*[-*]\s+\[([ xX~])\]\s+(.+)$/);
-        if (m) {
-          parsed.push({
-            step: m[2]!.trim(),
-            status: m[1] === "x" || m[1] === "X" ? "completed" : m[1] === "~" ? "in_progress" : "pending",
-          });
-        }
-      }
-      if (parsed.length > 0) return parsed;
-    }
-    return [] as Array<{ step: string; status: string }>;
-  }, [projection?.items, latestPlan]);
+  const planSteps = useMemo(() => selectThreadTasks(thread, projection), [thread, projection]);
 
   const handleOpenInEditor = (editorId: string) => {
     setEditorMenuOpen(false);
@@ -828,7 +890,7 @@ export const ThreadContextRail: React.FC<ThreadContextRailProps> = ({
                 Tasks
               </span>
               <span className="font-mono text-[10px] text-[var(--text-muted)]">
-                {planSteps.filter((s) => s.status === "completed").length}/{planSteps.length}
+                {planSteps.filter((s) => isStepCompleted(s.status)).length}/{planSteps.length}
               </span>
               {tasksOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
             </button>
@@ -836,21 +898,21 @@ export const ThreadContextRail: React.FC<ThreadContextRailProps> = ({
               {(tasksOpen
                 ? planSteps
                 : [
-                    planSteps.find((s) => s.status === "running" || s.status === "in_progress") ??
-                      planSteps.find((s) => s.status !== "completed") ?? { step: "All done", status: "done" },
+                    planSteps.find((s) => isStepRunning(s.status)) ??
+                      planSteps.find((s) => !isStepCompleted(s.status)) ?? { step: "All done", status: "done" },
                   ]
               ).map((step, idx) => (
                 <div key={idx} className="flex items-start gap-1.5 text-[11.5px] leading-snug">
-                  {step.status === "completed" || step.status === "done" ? (
+                  {isStepCompleted(step.status) ? (
                     <CheckCircle2 className="w-3.5 h-3.5 text-[var(--green)] shrink-0 mt-0.5" />
-                  ) : step.status === "in_progress" || step.status === "running" ? (
+                  ) : isStepRunning(step.status) ? (
                     <LoaderCircle className="w-3.5 h-3.5 text-[var(--accent)] animate-spin shrink-0 mt-0.5" />
                   ) : (
                     <Circle className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0 mt-0.5" />
                   )}
                   <span
                     className={
-                      step.status === "completed"
+                      isStepCompleted(step.status)
                         ? "text-[var(--text-muted)] line-through"
                         : "text-[var(--text-secondary)]"
                     }

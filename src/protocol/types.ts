@@ -749,6 +749,8 @@ export interface ThreadPlanRecord {
   readonly id: string;
   readonly kind?: string;
   readonly status?: string;
+  readonly runId?: string | null;
+  readonly reportedByRunId?: string | null;
   readonly markdown?: string;
   readonly updatedAt?: string;
 }
