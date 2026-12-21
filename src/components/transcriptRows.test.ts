@@ -196,4 +196,24 @@ describe("live work and runtime requests", () => {
     ]);
     expect(buildTranscriptRows(items, {}).map(row => row.kind)).toEqual(["workgroup", "item"]);
   });
+
+  it("hides lone trailing checkpoint workgroups and attaches checkpoint metadata to the preceding assistant reply", () => {
+    const cp: TurnItem = {
+      id: "cp-1",
+      type: "checkpoint",
+      ordinal: 5,
+      status: "completed",
+      checkpointId: "chk-1",
+      scopeId: "scope-1",
+    };
+    const items: TurnItem[] = [
+      { id: "u1", type: "user_message", ordinal: 1, status: "completed", text: "Hi" },
+      { id: "a1", type: "assistant_message", ordinal: 2, status: "completed", text: "Done." },
+      cp,
+    ];
+    const rows = buildTranscriptRows(items, {});
+    expect(rows).toHaveLength(2);
+    expect(rows[1]).toMatchObject({ kind: "item", id: "a1", checkpoint: cp });
+    expect(collectFoldableIds(items)).toEqual(["u1", "a1"]);
+  });
 });

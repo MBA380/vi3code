@@ -642,6 +642,7 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
                     <div key={row.id} className={row.nested ? "pl-1 -mt-1" : ""}>
                       <TurnItemCard
                         item={item}
+                        checkpoint={row.checkpoint}
                         compact={row.nested}
                         selected={isSelected}
                         expanded={Boolean(expandedItems[item.id])}

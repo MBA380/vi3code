@@ -24,6 +24,7 @@ import {
   Globe,
   Info,
   LoaderCircle,
+  RotateCcw,
   Square,
   ShieldAlert,
   Sparkles,
@@ -32,6 +33,7 @@ import {
 } from "lucide-react";
 import type {
   ApprovalDecision,
+  CheckpointTurnItem,
   TurnItem,
   TurnItemAttachment,
   AssetResourceRequest,
@@ -40,6 +42,7 @@ import type {
 
 interface TurnItemCardProps {
   readonly item: TurnItem;
+  readonly checkpoint?: CheckpointTurnItem;
   readonly selected: boolean;
   readonly expanded: boolean;
   readonly compact?: boolean;
@@ -426,6 +429,7 @@ function renderDiffSnippet(diffStr: string) {
 
 export const TurnItemCard: React.FC<TurnItemCardProps> = ({
   item,
+  checkpoint,
   selected,
   expanded,
   compact = false,
@@ -531,9 +535,32 @@ export const TurnItemCard: React.FC<TurnItemCardProps> = ({
         <div className="mt-1 flex items-center gap-2 text-xs text-[var(--text-muted)]">
           <button type="button" title="Copy message (yy)" aria-label="Copy message"
             onClick={e => { e.stopPropagation(); void workspaceStore.copyMessage(item.text); }}
-            className={`inline-flex items-center gap-1.5 px-1.5 py-1 -ml-1.5 rounded-md hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${selected ? "" : "opacity-0 group-hover/reply:opacity-100 focus-visible:opacity-100"}`}>
+            className={`inline-flex items-center gap-1.5 px-1.5 py-1 -ml-1.5 rounded-md hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer ${selected ? "" : "opacity-0 group-hover/reply:opacity-100 focus-visible:opacity-100"}`}>
             <Copy size={13} /> Copy
           </button>
+          {checkpoint && onRollbackCheckpoint && (
+            <button
+              type="button"
+              title="Revert workspace to this turn's checkpoint"
+              aria-label={confirm ? "Confirm revert to checkpoint" : "Revert to checkpoint"}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (!confirm) {
+                  setConfirm(true);
+                  return;
+                }
+                setConfirm(false);
+                onRollbackCheckpoint(checkpoint.scopeId, checkpoint.checkpointId);
+              }}
+              className={`inline-flex items-center gap-1.5 px-1.5 py-1 rounded-md cursor-pointer transition-colors ${
+                confirm
+                  ? "bg-[var(--amber)]/15 text-[var(--amber)] opacity-100"
+                  : `hover:bg-[var(--bg-hover)] hover:text-[var(--amber)] ${selected ? "" : "opacity-0 group-hover/reply:opacity-100 focus-visible:opacity-100"}`
+              }`}
+            >
+              <RotateCcw size={13} /> {confirm ? "Confirm revert?" : "Revert"}
+            </button>
+          )}
           {item.streaming && <span role="status" className="inline-flex items-center gap-1.5">
             <span className="size-1.5 rounded-full bg-current motion-safe:animate-pulse" /> Streaming
           </span>}

@@ -1,4 +1,4 @@
-import type { TurnItem } from "../protocol/types";
+import type { CheckpointTurnItem, TurnItem } from "../protocol/types";
 import {
   extractHtmlRenderRef,
   extractMcpAppRef,
@@ -34,6 +34,7 @@ export type TranscriptRow =
       readonly item: TurnItem;
       readonly nested: boolean;
       readonly parentGroupId?: string;
+      readonly checkpoint?: CheckpointTurnItem;
     };
 
 function isPendingInteractive(item: TurnItem): boolean {
@@ -278,6 +279,18 @@ export function buildTranscriptRows(
       groupItems.push(items[i]!);
       i += 1;
     }
+
+    // Trailing/standalone checkpoint-only runs are turn metadata (not a "Continued · 1 step" workgroup).
+    // Attach the latest checkpoint to the preceding assistant message so rollback remains available on hover.
+    if (groupItems.every((it): it is CheckpointTurnItem => it.type === "checkpoint")) {
+      const latestCp = groupItems[groupItems.length - 1]!;
+      const prevRow = rows[rows.length - 1];
+      if (prevRow && prevRow.kind === "item" && prevRow.item.type === "assistant_message") {
+        rows[rows.length - 1] = { ...prevRow, checkpoint: latestCp };
+      }
+      continue;
+    }
+
     const nextStandalone = i < items.length ? items[i]! : null;
     const expanded = Boolean(expandedItems[`workgroup:${item.id}`]);
     const group = buildWorkGroup(groupItems, lastStandalone, nextStandalone, nowMs, expanded);
@@ -310,10 +323,15 @@ export function collectFoldableIds(items: ReadonlyArray<TurnItem>): ReadonlyArra
       i += 1;
       continue;
     }
-    ids.push(`workgroup:${item.id}`);
+    const groupItems: TurnItem[] = [];
     while (i < items.length && isWorkLogItem(items[i]!)) {
-      ids.push(items[i]!.id);
+      groupItems.push(items[i]!);
       i += 1;
+    }
+    if (groupItems.every((it) => it.type === "checkpoint")) continue;
+    ids.push(`workgroup:${groupItems[0]!.id}`);
+    for (const child of groupItems) {
+      ids.push(child.id);
     }
   }
   return ids;
