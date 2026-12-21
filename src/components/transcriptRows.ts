@@ -6,8 +6,14 @@ import {
 } from "./HtmlRenderCard";
 
 interface LivePreview {
-  readonly kind: "reasoning" | "command" | "tool";
+  readonly kind: "reasoning" | "thinking" | "command" | "tool";
   readonly text: string;
+}
+
+export interface ActiveRunContext {
+  readonly running: boolean;
+  readonly waiting?: boolean;
+  readonly startedAt?: string | null;
 }
 
 export interface WorkGroup {
@@ -161,32 +167,65 @@ export function formatMessageTimestamp(
   }
 }
 
-function livePreviews(items: ReadonlyArray<TurnItem>): LivePreview[] {
-  let reasoning: LivePreview | undefined;
+function cleanReasoningPreview(item: Extract<TurnItem, { type: "reasoning" }>): string {
+  if (item.title?.trim()) return item.title.trim().replace(/\s+/g, " ").slice(0, 120);
+  const text = (item.text || "").trim();
+  if (!text) return "";
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (lines.length > 1 && (/^(#{1,6}\s|\*\*)/.test(lines[0]!) || lines[0]!.length >= 24)) {
+    return lines[0]!.replace(/^#+\s*/, "").replace(/\*\*/g, "").trim().slice(0, 120);
+  }
+  return text.replace(/\s+/g, " ").replace(/\*\*/g, "").slice(0, 120);
+}
+
+function livePreviews(items: ReadonlyArray<TurnItem>, forceThinkingTail = false): LivePreview[] {
+  const reasoningLines: string[] = [];
   let activity: LivePreview | undefined;
   const compact = (text: string) => text.trim().replace(/\s+/g, " ");
-  for (let i = items.length - 1; i >= 0 && !(reasoning && activity); i--) {
+
+  for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i]!;
-    if (!reasoning && item.type === "reasoning") {
-      const text = compact(item.title?.trim() || item.text).slice(0, 110);
-      if (text) reasoning = { kind: "reasoning", text };
+    if (item.type === "reasoning" && reasoningLines.length < 2) {
+      const text = cleanReasoningPreview(item);
+      if (text && !reasoningLines.includes(text)) {
+        reasoningLines.unshift(text);
+      }
     }
-    if (activity || item.status !== "running") continue;
-    let summary: string;
-    switch (item.type) {
-      case "command_execution":
-        activity = { kind: "command", text: `Running ${compact(item.input).slice(0, 80)}` };
-        continue;
-      case "dynamic_tool": summary = `Running ${item.toolName || "tool"}`; break;
-      case "file_change": summary = `Editing ${item.fileName}`; break;
-      case "file_search": summary = `Searching files ${item.pattern ?? ""}`; break;
-      case "web_search": summary = `Searching web ${item.patterns?.join(", ") ?? ""}`; break;
-      case "subagent": summary = `Subagent working ${item.prompt ?? ""}`; break;
-      default: continue;
+    if (!activity && item.status === "running") {
+      switch (item.type) {
+        case "command_execution":
+          activity = { kind: "command", text: `Running ${compact(item.input).slice(0, 80)}` };
+          break;
+        case "dynamic_tool":
+          activity = { kind: "tool", text: compact(item.title || `Running ${item.toolName || "tool"}`).slice(0, 110) };
+          break;
+        case "file_change":
+          activity = { kind: "tool", text: compact(item.title || `Editing ${item.fileName}`).slice(0, 110) };
+          break;
+        case "file_search":
+          activity = { kind: "tool", text: compact(item.title || `Searching files ${item.pattern ?? ""}`).slice(0, 110) };
+          break;
+        case "web_search":
+          activity = { kind: "tool", text: compact(item.title || `Searching web ${item.patterns?.join(", ") ?? ""}`).slice(0, 110) };
+          break;
+        case "subagent":
+          activity = { kind: "tool", text: compact(item.title || `Subagent working ${item.prompt ?? ""}`).slice(0, 110) };
+          break;
+      }
     }
-    activity = { kind: "tool", text: compact(item.title || summary).slice(0, 110) };
   }
-  return [reasoning, activity].filter((line): line is LivePreview => !!line);
+
+  const lines: LivePreview[] = reasoningLines.map((text) => ({ kind: "reasoning", text }));
+  if (activity) {
+    lines.push(activity);
+  } else if (
+    forceThinkingTail ||
+    lines.length === 0 ||
+    items.some((it) => it.type === "reasoning" && (it.status === "running" || it.streaming))
+  ) {
+    lines.push({ kind: "thinking", text: "Thinking" });
+  }
+  return lines;
 }
 
 function buildWorkGroup(
@@ -196,19 +235,22 @@ function buildWorkGroup(
   nowMs: number,
   expanded: boolean,
   timestampFormat: "locale" | "12-hour" | "24-hour" = "locale",
+  activeRun?: ActiveRunContext,
 ): WorkGroup {
-  const id = `workgroup:${groupItems[0]!.id}`;
-  const isRunning = groupItems.some(
+  const id = groupItems.length > 0 ? `workgroup:${groupItems[0]!.id}` : "workgroup:live-active-run";
+  const hasRunningItem = groupItems.some(
     (item) =>
       // Grouped requests have resolved even if their item status is stale.
       (item.status === "running" && item.type !== "approval_request" && item.type !== "user_input_request") ||
       ("streaming" in item && Boolean(item.streaming)),
   );
-  const onlyReasoning = groupItems.every((item) => item.type === "reasoning");
+  const isLiveTail = Boolean(activeRun?.running && !activeRun.waiting && followingStandalone === null);
+  const isRunning = hasRunningItem || isLiveTail;
+  const onlyReasoning = groupItems.length > 0 && groupItems.every((item) => item.type === "reasoning");
   const isContinuation =
     precedingStandalone !== null && precedingStandalone.type !== "user_message";
 
-  let startMs: number | null = null;
+  let startMs: number | null = isLiveTail ? parseTimestamp(activeRun?.startedAt) : null;
   let endMs: number | null = null;
 
   for (const item of groupItems) {
@@ -222,7 +264,7 @@ function buildWorkGroup(
   // user message or end to the immediately following assistant response when plausible.
   const prevMs =
     precedingStandalone?.type === "user_message"
-      ? parseTimestamp(precedingStandalone.updatedAt)
+      ? parseTimestamp(precedingStandalone.createdAt ?? precedingStandalone.startedAt ?? precedingStandalone.updatedAt)
       : null;
   const nextMs =
     followingStandalone?.type === "assistant_message"
@@ -253,7 +295,7 @@ function buildWorkGroup(
 
   let verb: WorkGroup["verb"];
   if (isRunning) {
-    verb = onlyReasoning ? "Thinking" : "Working";
+    verb = "Working";
   } else if (onlyReasoning) {
     verb = "Thought";
   } else if (isContinuation) {
@@ -264,7 +306,7 @@ function buildWorkGroup(
 
   const label = isRunning
     ? durationSec !== null
-      ? `${verb} for ${formatWorkDuration(durationSec)}…`
+      ? `${verb} for ${formatWorkDuration(durationSec)}`
       : `${verb}…`
     : durationSec !== null
       ? `${verb} for ${formatWorkDuration(durationSec)}`
@@ -282,7 +324,7 @@ function buildWorkGroup(
     label,
     timeLabel: formatMessageTimestamp(displayTimeMs, nowMs, timestampFormat),
     isRunning,
-    livePreviews: isRunning && !expanded ? livePreviews(groupItems) : [],
+    livePreviews: isRunning && !expanded ? livePreviews(groupItems, isLiveTail) : [],
   };
 }
 
@@ -296,6 +338,7 @@ export function buildTranscriptRows(
   nowMs: number = Date.now(),
   pendingRequestIds?: ReadonlySet<string>,
   timestampFormat: "locale" | "12-hour" | "24-hour" = "locale",
+  activeRun?: ActiveRunContext,
 ): ReadonlyArray<TranscriptRow> {
   const rows: TranscriptRow[] = [];
   let i = 0;
@@ -329,7 +372,15 @@ export function buildTranscriptRows(
 
     const nextStandalone = i < items.length ? items[i]! : null;
     const expanded = Boolean(expandedItems[`workgroup:${item.id}`]);
-    const group = buildWorkGroup(groupItems, lastStandalone, nextStandalone, nowMs, expanded, timestampFormat);
+    const group = buildWorkGroup(
+      groupItems,
+      lastStandalone,
+      nextStandalone,
+      nowMs,
+      expanded,
+      timestampFormat,
+      activeRun,
+    );
 
     rows.push({ kind: "workgroup", id: group.id, group, expanded });
     if (expanded) {
@@ -342,6 +393,36 @@ export function buildTranscriptRows(
           parentGroupId: group.id,
         });
       }
+    }
+  }
+
+  // If the thread has an active running turn and there is no live tail workgroup yet
+  // (nor an actively streaming assistant reply/plan at the end), render T3 Code's
+  // live "Working for Xs / Thinking" indicator at the bottom of the transcript.
+  if (activeRun?.running && !activeRun.waiting) {
+    const tail = rows[rows.length - 1];
+    const hasLiveTailWorkgroup =
+      tail?.kind === "workgroup" && tail.group.isRunning;
+    const hasExpandedLiveWorkgroup =
+      tail?.kind === "item" && tail.nested && Boolean(tail.parentGroupId) &&
+      rows.some((r) => r.kind === "workgroup" && r.id === tail.parentGroupId && r.group.isRunning);
+    const hasStreamingReply =
+      tail?.kind === "item" &&
+      !tail.nested &&
+      ((tail.item.type === "assistant_message" && Boolean(tail.item.streaming) && Boolean(tail.item.text.trim())) ||
+        (tail.item.type === "proposed_plan" && Boolean(tail.item.streaming) && Boolean(tail.item.markdown.trim())));
+
+    if (!hasLiveTailWorkgroup && !hasExpandedLiveWorkgroup && !hasStreamingReply) {
+      const group = buildWorkGroup(
+        [],
+        lastStandalone,
+        null,
+        nowMs,
+        false,
+        timestampFormat,
+        activeRun,
+      );
+      rows.push({ kind: "workgroup", id: group.id, group, expanded: false });
     }
   }
 

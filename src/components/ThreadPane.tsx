@@ -167,12 +167,25 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
     return () => clearInterval(timer);
   }, [running]);
   const preferences = useDevicePreferences();
+  const activeRunStartedAt =
+    execution.activeRun?.workStartedAt ??
+    execution.activeRun?.startedAt ??
+    execution.activeRun?.requestedAt ??
+    thread?.activityRunStartedAt ??
+    thread?.latestRunStartedAt ??
+    thread?.latestRunRequestedAt ??
+    null;
+  const activeRunWaiting =
+    thread?.status === "waiting" ||
+    execution.pendingApprovals.length > 0 ||
+    execution.pendingUserInputs.length > 0;
   const rows = buildTranscriptRows(
     items,
     expandedItems,
     tickNow,
     pendingRequestIds,
     preferences.timestampFormat,
+    running ? { running: true, waiting: activeRunWaiting, startedAt: activeRunStartedAt } : undefined,
   );
   const selectedRowId = rows[Math.min(selectedIndex, Math.max(0, rows.length - 1))]?.id ?? null;
 
@@ -600,33 +613,33 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
                   const isSelected = active && vimMode === "NORMAL" && idx === Math.min(selectedIndex, rows.length - 1);
                   if (row.kind === "workgroup") {
                     const { group, expanded } = row;
+                    const expandable = group.items.length > 0;
                     return (
-                      <div key={row.id}>
+                      <div key={row.id} data-live-workgroup={group.isRunning ? "true" : undefined}>
                         <div
                           data-item-id={row.id}
                           onClick={() => {
                             workspaceStore.setActivePane(paneId);
                             workspaceStore.setItemCursor(paneId, idx);
-                            workspaceStore.toggleItemExpanded(row.id);
+                            if (expandable) workspaceStore.toggleItemExpanded(row.id);
                           }}
-                          className={`group select-none cursor-pointer rounded-md px-2 pt-1.5 pb-2 border-b border-[var(--border)]/80 transition-colors ${
+                          className={`group select-none ${expandable ? "cursor-pointer" : "cursor-default"} rounded-md px-2 pt-1.5 pb-2 border-b border-[var(--border)]/80 transition-colors ${
                             isSelected
                               ? "ring-1 ring-[var(--border-focus)] bg-[var(--accent-soft)]/30"
-                              : "hover:bg-[var(--bg-hover)]/35"
+                              : expandable
+                                ? "hover:bg-[var(--bg-hover)]/35"
+                                : ""
                           }`}
                         >
                           <div className="flex items-center gap-1.5 text-[13px] text-[var(--text-muted)] group-hover:text-[var(--text-secondary)]">
-                            {group.isRunning && (
-                              <span className="w-1.5 h-1.5 rounded-full bg-[var(--amber)] animate-pulse mr-0.5 shrink-0" />
-                            )}
-                            <span className={group.isRunning ? "text-[var(--text-secondary)]" : ""}>
+                            <span className={group.isRunning ? "text-[var(--text-secondary)] tabular-nums" : "tabular-nums"}>
                               {group.label}
                             </span>
-                            {expanded ? (
+                            {expandable && (expanded ? (
                               <ChevronDown className="w-3.5 h-3.5 shrink-0 opacity-75" />
                             ) : (
                               <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-75" />
-                            )}
+                            ))}
                             {group.timeLabel && (
                               <span className="ml-auto font-mono text-[11px] text-[var(--text-muted)]/85 shrink-0">
                                 {group.timeLabel}
@@ -634,12 +647,28 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
                             )}
                           </div>
                         </div>
-                        {!expanded && group.isRunning && group.livePreviews.map(line => (
-                          <div key={line.kind} className="mt-1.5 flex items-center gap-2 px-2 text-xs text-[var(--text-muted)]">
-                            {line.kind === "reasoning" ? <Brain size={13} /> : <Terminal size={13} />}
-                            <span className="truncate">{line.text}</span>
+                        {!expanded && group.isRunning && group.livePreviews.length > 0 && (
+                          <div className="mt-2 space-y-1.5 px-2">
+                            {group.livePreviews.map((line, lineIdx) => (
+                              <div
+                                key={`${line.kind}-${lineIdx}`}
+                                data-live-preview={line.kind}
+                                className={`flex items-center gap-2 text-[13px] ${
+                                  line.kind === "thinking"
+                                    ? "text-[var(--text-muted)] motion-safe:animate-pulse"
+                                    : "text-[var(--text-secondary)]"
+                                }`}
+                              >
+                                {line.kind === "reasoning" || line.kind === "thinking" ? (
+                                  <Brain size={14} className="shrink-0 opacity-80" />
+                                ) : (
+                                  <Terminal size={14} className="shrink-0 opacity-80" />
+                                )}
+                                <span className="truncate">{line.text}</span>
+                              </div>
+                            ))}
                           </div>
-                        ))}
+                        )}
                       </div>
                     );
                   }

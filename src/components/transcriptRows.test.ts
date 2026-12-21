@@ -240,4 +240,56 @@ describe("live work and runtime requests", () => {
     expect(lastYearStr).toContain("2025");
     expect(lastYearStr).toContain("22:35");
   });
+
+  it("renders live Working for Xs + reasoning summary + Thinking tail while activeRun is running", () => {
+    const startIso = "2026-12-21T11:00:00.000Z";
+    const nowMs = Date.parse("2026-12-21T11:00:28.000Z");
+
+    // 1) Immediately after sending a prompt (before any turn items arrive)
+    const justSent: TurnItem[] = [
+      { id: "u1", type: "user_message", ordinal: 1, status: "completed", text: "Explain voice", updatedAt: startIso },
+    ];
+    const rowsEarly = buildTranscriptRows(justSent, {}, nowMs, undefined, "locale", {
+      running: true,
+      startedAt: startIso,
+    });
+    expect(rowsEarly).toHaveLength(2);
+    expect(rowsEarly[1]).toMatchObject({
+      kind: "workgroup",
+      group: {
+        isRunning: true,
+        label: "Working for 28s",
+        livePreviews: [{ kind: "thinking", text: "Thinking" }],
+      },
+    });
+
+    // 2) After a completed reasoning summary while model is still thinking
+    const withThought: TurnItem[] = [
+      ...justSent,
+      {
+        id: "r1",
+        type: "reasoning",
+        ordinal: 2,
+        status: "completed",
+        text: "Audio transcription routes directly to the core backend endpoints.",
+        startedAt: startIso,
+        completedAt: "2026-12-21T11:00:12.000Z",
+      },
+    ];
+    const rowsThinking = buildTranscriptRows(withThought, {}, nowMs, undefined, "locale", {
+      running: true,
+      startedAt: startIso,
+    });
+    expect(rowsThinking[1]).toMatchObject({
+      kind: "workgroup",
+      group: {
+        isRunning: true,
+        label: "Working for 28s",
+        livePreviews: [
+          { kind: "reasoning", text: "Audio transcription routes directly to the core backend endpoints." },
+          { kind: "thinking", text: "Thinking" },
+        ],
+      },
+    });
+  });
 });

@@ -11,7 +11,8 @@
     "preview": "vite preview --host 127.0.0.1 --port 4173",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "check:upstream": "node scripts/check-upstream-protocol.mjs"
+    "check:upstream": "node scripts/check-upstream-protocol.mjs",
+    "audit:upstream": "node scripts/check-upstream-protocol.mjs --audit"
   },
   "dependencies": {
     "@xterm/addon-fit": "^0.10.0",
