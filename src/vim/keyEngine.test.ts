@@ -36,6 +36,10 @@ describe("normal mode", () => {
   bindings("primary", {
     "5 j": { type: "cursor.move", delta: 5 },
     "1 2 k": { type: "cursor.move", delta: -12 },
+    J: { type: "cursor.scroll", delta: 1 },
+    K: { type: "cursor.scroll", delta: -1 },
+    "3 J": { type: "cursor.scroll", delta: 3 },
+    "5 K": { type: "cursor.scroll", delta: -5 },
     "1 0 ArrowDown": { type: "cursor.move", delta: 10 },
     ArrowUp: { type: "cursor.move", delta: -1 },
     "Ctrl+d": { type: "cursor.halfPage", direction: 1 },

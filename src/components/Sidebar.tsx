@@ -1320,7 +1320,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       )}
 
       {/* Main Scrollable Top Area: Pinned + Active (Inbox) Threads (or Project Tree / Archived) */}
-      <div className="flex-1 min-h-0 overflow-y-auto px-2 py-2 space-y-1">
+      <div data-scroll-pane="sidebar" className="flex-1 min-h-0 overflow-y-auto px-2 py-2 space-y-1">
         {topRows.length === 0 && bottomRows.length === 0 && (
           <div className="px-3 py-8 text-center text-[13px] text-[var(--text-muted)]">
             {search || filter !== "all" ? (

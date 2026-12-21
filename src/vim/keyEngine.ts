@@ -145,6 +145,7 @@ export const ALL_KEYBINDINGS_REFERENCE = [
     { key: "Alt+v", label: "Toggle voice dictation" },
     { key: "[count] j / ↓", label: "Move down" },
     { key: "[count] k / ↑", label: "Move up" },
+    { key: "[count] Shift+J / K", label: "Smooth scroll down / up" },
     { key: "Alt+1–9 / g1–9", label: "Select thread" },
     ...hints(common), ...hints(focus).map(h => ({ ...h, key: "Ctrl+" + h.key })),
   ] },
@@ -211,6 +212,10 @@ export function processNormalKey(
   if (["j", "k", "ArrowDown", "ArrowUp"].includes(stroke)) {
     const count = Math.min(Number(countBuffer || "1"), Number.MAX_SAFE_INTEGER);
     return finish({ type: "cursor.move", delta: stroke === "j" || stroke === "ArrowDown" ? count : -count });
+  }
+  if (stroke === "J" || stroke === "K") {
+    const count = Math.min(Number(countBuffer || "1"), Number.MAX_SAFE_INTEGER);
+    return finish({ type: "cursor.scroll", delta: stroke === "J" ? count : -count });
   }
   return finish(lookup(common, stroke) ?? lookup(pane, stroke));
 }

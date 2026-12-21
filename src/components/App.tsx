@@ -448,7 +448,33 @@ export const App: React.FC = () => {
           } else {
             const max = Math.max(0, totalActiveRows - 1);
             const curr = Math.min(max, state.itemCursorByPane[paneKey]);
-            workspaceStore.setItemCursor(paneKey, Math.min(max, Math.max(0, curr + action.delta)));
+            const next = Math.min(max, Math.max(0, curr + action.delta));
+            if (next === curr) {
+              const el = document.querySelector<HTMLElement>(`[data-scroll-pane="${paneKey}"]`);
+              if (el) {
+                if (action.delta > 0) {
+                  const remaining = el.scrollHeight - el.clientHeight - el.scrollTop;
+                  if (remaining <= 180) {
+                    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+                    workspaceStore.setItemCursor(paneKey, LATEST_ROW);
+                  } else {
+                    el.scrollBy({ top: action.delta * 120, behavior: "smooth" });
+                  }
+                } else if (action.delta < 0) {
+                  el.scrollBy({ top: action.delta * 120, behavior: "smooth" });
+                }
+              }
+            } else {
+              workspaceStore.setItemCursor(paneKey, next);
+            }
+          }
+          break;
+        }
+        case "cursor.scroll": {
+          const target = pane === "sidebar" ? "sidebar" : pane === "inspector" ? "inspector" : paneKey;
+          const el = document.querySelector<HTMLElement>(`[data-scroll-pane="${target}"]`);
+          if (el) {
+            el.scrollBy({ top: action.delta * 96, behavior: "smooth" });
           }
           break;
         }

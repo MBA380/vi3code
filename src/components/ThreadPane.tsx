@@ -229,15 +229,23 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
     previousIndex.current = selectedIndex;
     if (!scroller) return;
     if (active && moved && selectedRowId && selectedIndex !== LATEST_ROW) {
-      scroller.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(selectedRowId)}"]`)
-        ?.scrollIntoView({ block: "nearest" });
-      isNearBottomRef.current = selectedIndex >= totalNavigableRows - 1 &&
-        scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 24;
+      if (clampedSelectedIndex >= totalNavigableRows - 1) {
+        // Reaching the last row (including a live "Working for X" block + thinking stages)
+        // reveals everything through the bottom and re-engages live auto-follow.
+        scroller.scrollTop = scroller.scrollHeight;
+        isNearBottomRef.current = true;
+        setShowLatest(false);
+      } else {
+        scroller.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(selectedRowId)}"]`)
+          ?.scrollIntoView({ block: "nearest" });
+        isNearBottomRef.current =
+          scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 24;
+      }
     } else if (moved && selectedIndex === LATEST_ROW) {
       isNearBottomRef.current = true;
       scroller.scrollTop = scroller.scrollHeight;
     }
-  }, [active, selectedIndex, selectedRowId, totalNavigableRows]);
+  }, [active, selectedIndex, selectedRowId, clampedSelectedIndex, totalNavigableRows]);
 
   const cwd = workspaceStore.getThreadCwd(thread?.id ?? null);
   const picker = useRef<HTMLInputElement>(null);
@@ -626,9 +634,8 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
                     const { group, expanded } = row;
                     const expandable = group.items.length > 0;
                     return (
-                      <div key={row.id} data-live-workgroup={group.isRunning ? "true" : undefined}>
+                      <div key={row.id} data-item-id={row.id} data-live-workgroup={group.isRunning ? "true" : undefined}>
                         <div
-                          data-item-id={row.id}
                           onClick={() => {
                             workspaceStore.setActivePane(paneId);
                             workspaceStore.setItemCursor(paneId, idx);

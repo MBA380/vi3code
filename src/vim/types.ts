@@ -14,6 +14,7 @@ export type VimAction =
   | { type: "workspace.selectThreadIndex"; index: number }
   | { type: "workspace.nextAttention"; direction: 1 | -1 }
   | { type: "cursor.move"; delta: number }
+  | { type: "cursor.scroll"; delta: number }
   | { type: "cursor.top" }
   | { type: "cursor.bottom" }
   | { type: "cursor.halfPage"; direction: 1 | -1 }
