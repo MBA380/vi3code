@@ -462,6 +462,6 @@ option { background: var(--bg-panel); color: var(--text-primary); }
   font-variant-numeric:tabular-nums; border-radius: 32px; background: var(--accent); color: var(--bg-app); width: 240px; max-width: 100%; }
 .vi-note-draft { background:var(--accent-soft);color:var(--accent);padding:4px 10px 4px 4px; }
 .vi-note button { display:grid; place-items:center; cursor:pointer; }
-.vi-note button:first-of-type { background:var(--bg-app); color:var(--accent); width:32px; height:32px; border-radius:50%; }
-.vi-note-draft button:first-of-type { background:var(--accent);color:var(--bg-app); }
+.vi-note .vi-note-play { background:var(--bg-app); color:var(--accent); width:32px; height:32px; border-radius:50%; flex-shrink:0; }
+.vi-note-draft .vi-note-play { background:var(--accent);color:var(--bg-app); }
 .vi-note span:has(input:focus-visible) { outline: solid 1px; }

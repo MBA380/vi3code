@@ -1006,6 +1006,7 @@ export const App: React.FC = () => {
         open={state.activeModal === "fuzzy"}
         threads={state.threads}
         projects={state.projects}
+        threadGroupsEnabled={threadGroupsEnabled}
         onClose={() => workspaceStore.setActiveModal(null)}
         onSelectThread={(id, split) => workspaceStore.openThread(id, { split, focus: true })}
         onRunCommand={(cmd) => executeExCommand(cmd)}

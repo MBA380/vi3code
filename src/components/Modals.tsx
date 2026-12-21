@@ -593,10 +593,10 @@ export const ModelPickerModal: React.FC<{
       onClose={onClose}
       className="w-full max-w-[600px] rounded-2xl border border-[var(--border)] bg-[var(--bg-panel)] shadow-2xl overflow-hidden flex flex-col"
     >
-      {/* Main 3-Column Body */}
-      <div className="flex min-h-[300px] max-h-[420px]">
+      {/* Main 3-Column Body — fixed height prevents modal jumping when hovering between models */}
+      <div className="flex h-[min(440px,70vh)]">
         {/* Column 1: Left Provider & Favorites Rail */}
-        <div className="w-12 shrink-0 border-r border-[var(--border)] bg-[var(--bg-sidebar)]/60 flex flex-col items-center py-2.5 gap-1">
+        <div className="w-12 shrink-0 min-h-0 overflow-y-auto border-r border-[var(--border)] bg-[var(--bg-sidebar)]/60 flex flex-col items-center py-2.5 gap-1">
           <button
             type="button"
             title="Favorites"
@@ -661,7 +661,7 @@ export const ModelPickerModal: React.FC<{
         </div>
 
         {/* Column 2: Search + Model List */}
-        <div className="flex-1 min-w-0 flex flex-col">
+        <div className="flex-1 min-w-0 min-h-0 flex flex-col">
           <div className="px-3.5 pt-2.5 pb-1.5 shrink-0">
             <div className="flex items-center gap-2 pb-1.5 border-b border-[var(--border-focus)]/80">
               <Search className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
@@ -792,7 +792,7 @@ export const ModelPickerModal: React.FC<{
         </div>
 
         {/* Column 3: Right Options Panel (Thinking Level / Reasoning / Extras) */}
-        <div className="w-[204px] shrink-0 border-l border-[var(--border)] flex flex-col">
+        <div className="w-[204px] shrink-0 min-h-0 border-l border-[var(--border)] flex flex-col">
           <div className="px-3.5 py-2.5 border-b border-[var(--border)] flex items-baseline justify-between gap-2 shrink-0">
             <span className="text-[12px] font-medium text-[var(--text-secondary)] truncate">
               {primaryOpt?.label ?? (primaryOpt?.id ? primaryOpt.id : "Options")}

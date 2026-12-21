@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
   concatFloat32Chunks,
+  decodeDataUrlBytes,
   encodeSpeechPcmRequest,
   encodeWav,
+  parseWavPcm,
   waveform,
   resampleTo16kHz,
 } from "./voice";
@@ -56,4 +58,19 @@ it("records mono 16 kHz PCM16 WAV with clipped samples", () => {
   );
   expect(waveform(new Float32Array([0, 0, 1, 0]), 2)).toEqual([0, 1]);
   expect(waveform(new Float32Array(2), 2)).toEqual([0, 0]);
+});
+
+it("decodes data URL WAV bytes and parses PCM samples and duration without OfflineAudioContext", () => {
+  const samples = new Float32Array(16_000);
+  for (let i = 0; i < samples.length; i++) samples[i] = Math.sin((2 * Math.PI * 440 * i) / 16_000) * 0.5;
+  const wav = encodeWav(samples);
+  const b64 = Buffer.from(wav).toString("base64");
+  const decoded = decodeDataUrlBytes(`data:audio/wav;base64,${b64}`);
+  expect(decoded?.mimeType).toBe("audio/wav");
+  expect(decoded?.bytes.byteLength).toBe(wav.byteLength);
+  const parsed = parseWavPcm(decoded!.bytes);
+  expect(parsed).not.toBeNull();
+  expect(parsed!.duration).toBeCloseTo(1.0, 3);
+  expect(parsed!.samples.length).toBe(16_000);
+  expect(Math.max(...waveform(parsed!.samples, 40))).toBeGreaterThan(0.5);
 });

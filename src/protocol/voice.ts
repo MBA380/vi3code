@@ -307,7 +307,8 @@ export function encodeWav(samples: Float32Array) {
 }
 
 export function waveform(data: Float32Array, count = 40) {
-  const size = Math.ceil(data.length / count);
+  if (data.length === 0) return Array(count).fill(0);
+  const size = Math.max(1, Math.ceil(data.length / count));
   const peaks = Array.from({ length: count }, (_, i) => {
     let max = 0;
     for (let n = i * size; n < Math.min(data.length, (i + 1) * size); n++)
@@ -316,6 +317,80 @@ export function waveform(data: Float32Array, count = 40) {
   });
   const top = Math.max(0.01, ...peaks);
   return peaks.map((p) => Math.sqrt(p / top));
+}
+
+/** Decodes a base64 `data:` URI directly into bytes without `fetch()` (safe under strict CSP). */
+export function decodeDataUrlBytes(dataUrl: string): { bytes: Uint8Array<ArrayBuffer>; mimeType: string } | null {
+  const comma = dataUrl.indexOf(",");
+  if (!dataUrl.startsWith("data:") || comma < 0) return null;
+  const header = dataUrl.slice(5, comma);
+  const isBase64 = header.endsWith(";base64");
+  const mimeType = (isBase64 ? header.slice(0, -7) : header.split(";")[0]) || "application/octet-stream";
+  const body = dataUrl.slice(comma + 1);
+  if (isBase64) {
+    const binary = atob(body);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return { bytes, mimeType };
+  }
+  const decoded = decodeURIComponent(body);
+  const bytes = new Uint8Array(decoded.length);
+  for (let i = 0; i < decoded.length; i++) bytes[i] = decoded.charCodeAt(i) & 0xff;
+  return { bytes, mimeType };
+}
+
+/** Parses standard RIFF/WAVE PCM16 or Float32 audio directly without requiring OfflineAudioContext. */
+export function parseWavPcm(bytes: Uint8Array): { samples: Float32Array; duration: number } | null {
+  if (bytes.byteLength < 44) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const ascii = (off: number) =>
+    String.fromCharCode(bytes[off]!, bytes[off + 1]!, bytes[off + 2]!, bytes[off + 3]!);
+  if (ascii(0) !== "RIFF" || ascii(8) !== "WAVE") return null;
+
+  let audioFormat = 1;
+  let channels = 1;
+  let sampleRate = SPEECH_SAMPLE_RATE;
+  let bitsPerSample = 16;
+  let dataOffset = -1;
+  let dataSize = 0;
+
+  let offset = 12;
+  while (offset + 8 <= bytes.byteLength) {
+    const id = ascii(offset);
+    const size = view.getUint32(offset + 4, true);
+    const chunkStart = offset + 8;
+    if (id === "fmt " && chunkStart + 16 <= bytes.byteLength) {
+      audioFormat = view.getUint16(chunkStart, true);
+      channels = Math.max(1, view.getUint16(chunkStart + 2, true));
+      sampleRate = Math.max(1, view.getUint32(chunkStart + 4, true));
+      bitsPerSample = view.getUint16(chunkStart + 14, true);
+    } else if (id === "data") {
+      dataOffset = chunkStart;
+      dataSize = Math.min(size, bytes.byteLength - chunkStart);
+      break;
+    }
+    offset = chunkStart + size + (size % 2);
+  }
+
+  if (dataOffset < 0 || dataSize <= 0) return null;
+  const bytesPerSample = bitsPerSample / 8;
+  if ((audioFormat !== 1 && audioFormat !== 3) || (bytesPerSample !== 2 && bytesPerSample !== 4)) {
+    return null;
+  }
+  const frameBytes = bytesPerSample * channels;
+  const frameCount = Math.floor(dataSize / frameBytes);
+  if (frameCount <= 0) return null;
+
+  const samples = new Float32Array(frameCount);
+  for (let i = 0; i < frameCount; i++) {
+    const pos = dataOffset + i * frameBytes;
+    if (audioFormat === 3 && bytesPerSample === 4) {
+      samples[i] = view.getFloat32(pos, true);
+    } else if (bytesPerSample === 2) {
+      samples[i] = view.getInt16(pos, true) / 32768;
+    }
+  }
+  return { samples, duration: frameCount / sampleRate };
 }
 
 export async function recordingAttachment(pcm: Float32Array) {

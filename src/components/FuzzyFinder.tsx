@@ -1,22 +1,62 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { GitBranch, Search, Sparkles, Terminal } from "lucide-react";
-import type { ProjectShell, ThreadShell } from "../protocol/types";
+import {
+  AlertCircle,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  GitBranch,
+  LoaderCircle,
+  Pin,
+  Search,
+  Sparkles,
+  Terminal,
+} from "lucide-react";
+import type { ProjectShell, ThreadGroup, ThreadShell } from "../protocol/types";
+import { isThreadAttention } from "../state/store";
 import { EX_COMMANDS } from "../vim/commands";
+import { buildSidebarRows, isListedSidebarThread, isSidebarWorkingThread, type SidebarSection } from "./Sidebar";
+import { ThreadGroupBadgeIcon } from "./ThreadGroupModal";
 
-interface FuzzyItem {
-  readonly id: string;
-  readonly kind: "thread" | "command";
-  readonly title: string;
-  readonly subtitle: string;
-  readonly badge?: string;
-  readonly threadId?: string;
-  readonly commandName?: string;
-}
+type FuzzyActionItem =
+  | {
+      readonly id: string;
+      readonly kind: "thread";
+      readonly title: string;
+      readonly subtitle: string;
+      readonly badge?: string;
+      readonly threadId: string;
+      readonly section: SidebarSection;
+      readonly pinned: boolean;
+      readonly working: boolean;
+      readonly waiting: boolean;
+      readonly attention: boolean;
+      readonly settled: boolean;
+      readonly group?: ThreadGroup;
+    }
+  | {
+      readonly id: string;
+      readonly kind: "settled-toggle";
+      readonly count: number;
+      readonly open: boolean;
+    }
+  | {
+      readonly id: string;
+      readonly kind: "command";
+      readonly title: string;
+      readonly subtitle: string;
+      readonly badge: string;
+      readonly commandName: string;
+    };
+
+type FuzzyDisplayRow =
+  | { readonly kind: "header"; readonly id: string; readonly label: string; readonly count: number }
+  | { readonly kind: "item"; readonly item: FuzzyActionItem; readonly actionIndex: number };
 
 interface FuzzyFinderProps {
   readonly open: boolean;
   readonly threads: ReadonlyArray<ThreadShell>;
   readonly projects: ReadonlyArray<ProjectShell>;
+  readonly threadGroupsEnabled?: boolean;
   readonly onClose: () => void;
   readonly onSelectThread: (threadId: string, split: boolean) => void;
   readonly onRunCommand: (command: string) => void;
@@ -43,12 +83,14 @@ export const FuzzyFinder: React.FC<FuzzyFinderProps> = ({
   open,
   threads,
   projects,
+  threadGroupsEnabled = false,
   onClose,
   onSelectThread,
   onRunCommand,
 }) => {
   const [query, setQuery] = useState("");
   const [cursor, setCursor] = useState(0);
+  const [settledExpanded, setSettledExpanded] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
 
@@ -56,66 +98,208 @@ export const FuzzyFinder: React.FC<FuzzyFinderProps> = ({
     if (open) {
       setQuery("");
       setCursor(0);
+      setSettledExpanded(false);
       setTimeout(() => inputRef.current?.focus(), 0);
     }
   }, [open]);
 
   const projectMap = useMemo(() => new Map(projects.map((p) => [p.id, p.title])), [projects]);
 
-  const items = useMemo(() => {
-    const all: FuzzyItem[] = [
-      ...threads.map((t) => ({
-        id: `t:${t.id}`,
-        kind: "thread" as const,
-        title: t.title,
-        subtitle: `${projectMap.get(t.projectId) ?? "workspace"} ${t.branch ? `· ${t.branch}` : ""}`,
-        badge: t.modelSelection?.model,
-        threadId: t.id,
-      })),
-      ...EX_COMMANDS.filter((c, i, arr) => arr.findIndex((x) => x.description === c.description) === i).map(
-        (cmd) => ({
+  const uniqueCommands = useMemo(
+    () =>
+      EX_COMMANDS.filter((c, i, arr) => arr.findIndex((x) => x.description === c.description) === i).map(
+        (cmd): Extract<FuzzyActionItem, { kind: "command" }> => ({
           id: `c:${cmd.name}`,
-          kind: "command" as const,
+          kind: "command",
           title: cmd.usage,
           subtitle: cmd.description,
           badge: "ex",
           commandName: cmd.name,
         }),
       ),
-    ];
+    [],
+  );
+
+  const { displayRows, actionItems } = useMemo(() => {
+    const toThreadItem = (
+      t: ThreadShell,
+      section: SidebarSection,
+    ): Extract<FuzzyActionItem, { kind: "thread" }> => {
+      const projTitle = projectMap.get(t.projectId) ?? "No project";
+      return {
+        id: `t:${t.id}`,
+        kind: "thread",
+        title: t.title,
+        subtitle: t.branch ? `${projTitle} · ${t.branch}` : projTitle,
+        badge: t.modelSelection?.model,
+        threadId: t.id,
+        section,
+        pinned: Boolean(t.pinnedAt),
+        working: isSidebarWorkingThread(t),
+        waiting: Boolean(t.pendingRuntimeRequest || t.status === "waiting"),
+        attention: isThreadAttention(t),
+        settled: Boolean(t.settledAt),
+        group: threadGroupsEnabled && t.group ? t.group : undefined,
+      };
+    };
 
     const q = query.trim();
-    if (!q) return all.slice(0, 80);
-    return all
-      .map((item) => ({
-        item,
-        score: fuzzyScore(`${item.title} ${item.subtitle} ${item.badge ?? ""}`, q),
-      }))
-      .filter((entry) => entry.score >= 0)
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 80)
-      .map((e) => e.item);
-  }, [threads, projectMap, query]);
 
-  const clampedCursor = Math.min(cursor, Math.max(0, items.length - 1));
+    // Empty query: mirror the Sidebar layout (Pinned -> Active -> Working -> collapsible Settled)
+    if (!q) {
+      const { rows } = buildSidebarRows(
+        projects,
+        threads,
+        [],
+        "all",
+        "",
+        {},
+        "activity",
+        true,
+        true,
+        {},
+        undefined,
+        threadGroupsEnabled,
+      );
+
+      const pinned: Extract<FuzzyActionItem, { kind: "thread" }>[] = [];
+      const active: Extract<FuzzyActionItem, { kind: "thread" }>[] = [];
+      const working: Extract<FuzzyActionItem, { kind: "thread" }>[] = [];
+      const settled: Extract<FuzzyActionItem, { kind: "thread" }>[] = [];
+
+      for (const row of rows) {
+        if (row.kind !== "thread") continue;
+        const item = toThreadItem(row.thread, row.section);
+        if (row.section === "pinned") pinned.push(item);
+        else if (row.section === "working") working.push(item);
+        else if (row.section === "settled") settled.push(item);
+        else active.push(item);
+      }
+
+      const display: FuzzyDisplayRow[] = [];
+      const actions: FuzzyActionItem[] = [];
+      const pushSection = (id: string, label: string, list: FuzzyActionItem[]) => {
+        if (list.length === 0) return;
+        display.push({ kind: "header", id, label, count: list.length });
+        for (const item of list) {
+          display.push({ kind: "item", item, actionIndex: actions.length });
+          actions.push(item);
+        }
+      };
+
+      pushSection("hdr-pinned", "Pinned", pinned);
+      pushSection("hdr-active", "Active", active);
+      pushSection("hdr-working", "Working", working);
+
+      if (settled.length > 0) {
+        const toggleItem: Extract<FuzzyActionItem, { kind: "settled-toggle" }> = {
+          id: "settled-toggle",
+          kind: "settled-toggle",
+          count: settled.length,
+          open: settledExpanded,
+        };
+        display.push({ kind: "item", item: toggleItem, actionIndex: actions.length });
+        actions.push(toggleItem);
+        if (settledExpanded) {
+          for (const item of settled.slice(0, 60)) {
+            display.push({ kind: "item", item, actionIndex: actions.length });
+            actions.push(item);
+          }
+        }
+      }
+
+      return { displayRows: display, actionItems: actions };
+    }
+
+    // Command search (`:...`)
+    if (q.startsWith(":")) {
+      const matches = uniqueCommands
+        .map((item) => ({ item, score: fuzzyScore(`${item.title} ${item.subtitle}`, q) }))
+        .filter((e) => e.score >= 0)
+        .sort((a, b) => b.score - a.score)
+        .map((e) => e.item);
+      const display: FuzzyDisplayRow[] = [];
+      if (matches.length > 0) {
+        display.push({ kind: "header", id: "hdr-cmd", label: "Commands", count: matches.length });
+      }
+      matches.forEach((item, idx) => display.push({ kind: "item", item, actionIndex: idx }));
+      return { displayRows: display, actionItems: matches };
+    }
+
+    // Fuzzy query across all listed threads (Pinned/Active/Working prioritized over Settled) + commands
+    const listedThreads = threads.filter((t) => isListedSidebarThread(t));
+    const scoredThreads = listedThreads
+      .map((t) => {
+        const section: SidebarSection = t.settledAt
+          ? "settled"
+          : t.pinnedAt
+            ? "pinned"
+            : isSidebarWorkingThread(t)
+              ? "working"
+              : "active";
+        const item = toThreadItem(t, section);
+        const hay = `${item.title} ${item.subtitle} ${item.badge ?? ""} ${item.group?.name ?? ""}`;
+        const raw = fuzzyScore(hay, q);
+        if (raw < 0) return null;
+        const boost = section === "settled" ? 0 : section === "pinned" ? 14 : 10;
+        return { item, score: raw + boost };
+      })
+      .filter((e): e is NonNullable<typeof e> => e !== null)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 50)
+      .map((e) => e.item);
+
+    const scoredCommands = uniqueCommands
+      .map((item) => ({ item, score: fuzzyScore(`${item.title} ${item.subtitle}`, q) }))
+      .filter((e) => e.score >= 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 12)
+      .map((e) => e.item);
+
+    const activeMatches = scoredThreads.filter((t) => !t.settled);
+    const settledMatches = scoredThreads.filter((t) => t.settled);
+
+    const display: FuzzyDisplayRow[] = [];
+    const actions: FuzzyActionItem[] = [];
+    const pushSection = (id: string, label: string, list: FuzzyActionItem[]) => {
+      if (list.length === 0) return;
+      display.push({ kind: "header", id, label, count: list.length });
+      for (const item of list) {
+        display.push({ kind: "item", item, actionIndex: actions.length });
+        actions.push(item);
+      }
+    };
+
+    pushSection("hdr-active-q", "Active & Working", activeMatches);
+    pushSection("hdr-settled-q", "Settled", settledMatches);
+    pushSection("hdr-cmd-q", "Commands", scoredCommands);
+
+    return { displayRows: display, actionItems: actions };
+  }, [projects, threads, projectMap, query, settledExpanded, threadGroupsEnabled, uniqueCommands]);
+
+  const clampedCursor = Math.min(cursor, Math.max(0, actionItems.length - 1));
 
   // Keep keyboard-selected item visible inside the scrollable results list
   useEffect(() => {
     if (!open || !listRef.current) return;
     const el = listRef.current.querySelector<HTMLElement>(`[data-fuzzy-idx="${clampedCursor}"]`);
     el?.scrollIntoView({ block: "nearest" });
-  }, [open, clampedCursor, items.length]);
+  }, [open, clampedCursor, actionItems.length]);
 
   if (!open) return null;
 
-  const selected = items[clampedCursor];
+  const selected = actionItems[clampedCursor];
 
-  const activate = (item: FuzzyItem | undefined, split = false) => {
+  const activate = (item: FuzzyActionItem | undefined, split = false) => {
     if (!item) return;
+    if (item.kind === "settled-toggle") {
+      setSettledExpanded((v) => !v);
+      return;
+    }
     onClose();
-    if (item.kind === "thread" && item.threadId) {
+    if (item.kind === "thread") {
       onSelectThread(item.threadId, split);
-    } else if (item.kind === "command" && item.commandName) {
+    } else if (item.kind === "command") {
       onRunCommand(item.commandName);
     }
   };
@@ -143,15 +327,18 @@ export const FuzzyFinder: React.FC<FuzzyFinderProps> = ({
               if (e.key === "Escape" || (e.ctrlKey && e.key === "[")) {
                 e.preventDefault();
                 onClose();
+              } else if (e.key === "Tab" && !query.trim()) {
+                e.preventDefault();
+                setSettledExpanded((v) => !v);
               } else if (e.key === "ArrowDown" || (e.ctrlKey && (e.key === "j" || e.key === "n"))) {
                 e.preventDefault();
-                setCursor((c) => Math.min(items.length - 1, c + 1));
+                setCursor((c) => Math.min(actionItems.length - 1, c + 1));
               } else if (e.key === "ArrowUp" || (e.ctrlKey && (e.key === "k" || e.key === "p"))) {
                 e.preventDefault();
                 setCursor((c) => Math.max(0, c - 1));
               } else if (e.key === "PageDown" || (e.ctrlKey && e.key === "d")) {
                 e.preventDefault();
-                setCursor((c) => Math.min(items.length - 1, c + 6));
+                setCursor((c) => Math.min(actionItems.length - 1, c + 6));
               } else if (e.key === "PageUp" || (e.ctrlKey && e.key === "u")) {
                 e.preventDefault();
                 setCursor((c) => Math.max(0, c - 6));
@@ -171,36 +358,100 @@ export const FuzzyFinder: React.FC<FuzzyFinderProps> = ({
           </kbd>
         </div>
 
-        <div ref={listRef} className="max-h-[min(420px,55vh)] overflow-y-auto p-1.5 space-y-0.5">
-          {items.length === 0 ? (
+        <div ref={listRef} className="max-h-[min(440px,58vh)] overflow-y-auto p-1.5 space-y-0.5">
+          {actionItems.length === 0 ? (
             <div className="py-8 text-center font-mono text-xs text-[var(--text-muted)]">
               No matches for "{query}"
             </div>
           ) : (
-            items.map((item, idx) => {
-              const isSelected = idx === clampedCursor;
+            displayRows.map((row) => {
+              if (row.kind === "header") {
+                return (
+                  <div
+                    key={row.id}
+                    data-fuzzy-section={row.label}
+                    className="px-2.5 pt-2 pb-1 first:pt-1 flex items-center justify-between text-[10.5px] font-mono uppercase tracking-wider text-[var(--text-muted)]"
+                  >
+                    <span>{row.label}</span>
+                    <span>{row.count}</span>
+                  </div>
+                );
+              }
+
+              const { item, actionIndex } = row;
+              const isSelected = actionIndex === clampedCursor;
+
+              if (item.kind === "settled-toggle") {
+                return (
+                  <button
+                    key={item.id}
+                    data-fuzzy-idx={actionIndex}
+                    data-fuzzy-settled-toggle="true"
+                    type="button"
+                    onMouseEnter={() => setCursor(actionIndex)}
+                    onClick={() => setSettledExpanded((v) => !v)}
+                    className={`w-full mt-1 text-left px-3 py-2 rounded-lg flex items-center justify-between text-xs font-mono transition-colors cursor-pointer border-t border-[var(--border)]/60 ${
+                      isSelected
+                        ? "bg-[var(--bg-active)] text-[var(--text-primary)] ring-1 ring-[var(--border-focus)]/60"
+                        : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      {item.open ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                      <CheckCircle2 className="w-3.5 h-3.5 opacity-75" />
+                      <span>Settled</span>
+                    </span>
+                    <span className="text-[10.5px] opacity-80">{item.count}</span>
+                  </button>
+                );
+              }
+
               return (
                 <button
                   key={item.id}
-                  data-fuzzy-idx={idx}
+                  data-fuzzy-idx={actionIndex}
                   type="button"
-                  onMouseEnter={() => setCursor(idx)}
+                  onMouseEnter={() => setCursor(actionIndex)}
                   onClick={() => activate(item, false)}
                   className={`w-full text-left px-3 py-2 rounded-lg flex items-center gap-2.5 transition-colors cursor-pointer ${
                     isSelected
                       ? "bg-[var(--bg-active)] text-[var(--text-primary)] ring-1 ring-[var(--border-focus)]/60"
-                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                      : item.kind === "thread" && item.settled
+                        ? "text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
+                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                   }`}
                 >
                   {item.kind === "thread" ? (
-                    <GitBranch className="w-3.5 h-3.5 text-[var(--cyan)] shrink-0" />
+                    item.working ? (
+                      <LoaderCircle className="w-3.5 h-3.5 text-[var(--accent)] animate-spin shrink-0" />
+                    ) : item.waiting ? (
+                      <AlertCircle className="w-3.5 h-3.5 text-[var(--amber)] shrink-0" />
+                    ) : item.pinned ? (
+                      <Pin className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+                    ) : item.settled ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                    ) : (
+                      <GitBranch className="w-3.5 h-3.5 text-[var(--cyan)] shrink-0" />
+                    )
                   ) : (
                     <Terminal className="w-3.5 h-3.5 text-[var(--purple)] shrink-0" />
                   )}
                   <div className="min-w-0 flex-1">
-                    <div className="text-xs font-mono font-medium truncate">{item.title}</div>
-                    <div className="text-[10.5px] font-mono text-[var(--text-muted)] truncate">
-                      {item.subtitle}
+                    <div className="text-xs font-mono font-medium truncate flex items-center gap-1.5">
+                      <span className="truncate">{item.title}</span>
+                      {item.kind === "thread" && item.attention && !item.settled && (
+                        <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent)] shrink-0" />
+                      )}
+                    </div>
+                    <div className="text-[10.5px] font-mono text-[var(--text-muted)] truncate flex items-center gap-1.5">
+                      {item.kind === "thread" && item.group && (
+                        <span className="inline-flex items-center gap-1 text-[var(--text-secondary)] shrink-0">
+                          <ThreadGroupBadgeIcon icon={item.group.icon} size={11} />
+                          <span>{item.group.name}</span>
+                          <span>·</span>
+                        </span>
+                      )}
+                      <span className="truncate">{item.subtitle}</span>
                     </div>
                   </div>
                   {item.badge && (
@@ -216,9 +467,12 @@ export const FuzzyFinder: React.FC<FuzzyFinderProps> = ({
         </div>
 
         <div className="px-3 py-1.5 border-t border-[var(--border)] bg-[var(--bg-status)] flex items-center justify-between font-mono text-[10px] text-[var(--text-muted)]">
-          <span>Ctrl+j/k or ↑/↓ navigate · Enter open · Ctrl+v split</span>
           <span>
-            {items.length > 0 ? `${clampedCursor + 1} / ${items.length}` : "0"}
+            Ctrl+j/k or ↑/↓ navigate · Enter open · Ctrl+v split
+            {!query.trim() ? " · Tab settled" : ""}
+          </span>
+          <span>
+            {actionItems.length > 0 ? `${clampedCursor + 1} / ${actionItems.length}` : "0"}
           </span>
         </div>
       </div>
