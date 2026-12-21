@@ -22,6 +22,7 @@ import type {
   ServerConfigSnapshot,
   ShellEvent,
   TerminalEvent,
+  ThreadGroup,
   ThreadMessageRecord,
   ThreadRunRecord,
   ThreadSearchHit,
@@ -181,6 +182,11 @@ const INITIAL_THREADS: ThreadShell[] = [
     interactionMode: "default",
     branch: "feat/rpc-v2-client",
     worktreePath: "/home/dev/.t3/worktrees/vi3code-rpc-v2",
+    group: {
+      id: "grp_protocol_v2",
+      name: "Protocol v2 & Tracing",
+      icon: { kind: "lucide", name: "layers", color: "violet" },
+    },
     status: "idle",
     latestRunId: "run-rpc-1",
     latestRunCompletedAt: minsAgo(6),
@@ -203,6 +209,11 @@ const INITIAL_THREADS: ThreadShell[] = [
     interactionMode: "plan",
     branch: "feat/otel-traceparent",
     worktreePath: "/home/dev/.t3/worktrees/edge-gateway-otel",
+    group: {
+      id: "grp_protocol_v2",
+      name: "Protocol v2 & Tracing",
+      icon: { kind: "lucide", name: "layers", color: "violet" },
+    },
     status: "waiting",
     pendingRuntimeRequest: {
       id: "req-otel-q",
@@ -707,6 +718,8 @@ export class DemoBackend implements BackendAdapter {
   readonly label = "Interactive Sandbox";
   private projects = [...DEMO_PROJECTS];
   private threads = INITIAL_THREADS.map((t) => ({ ...t }));
+  private threadGroupsEnabled = true;
+  private configListeners = new Set<(config: ServerConfigSnapshot) => void>();
   private archivedThreads: ThreadShell[] = [];
   private itemsByThread = new Map<string, TurnItem[]>(
     Object.entries(INITIAL_ITEMS).map(([k, v]) => [k, v.map((i) => ({ ...i }))]),
@@ -790,6 +803,8 @@ export class DemoBackend implements BackendAdapter {
         { provider: "codex", model: "gpt-6.3-astra" },
         { provider: "antigravity", model: "gemini-4-neon" },
       ],
+      threadGroupsEnabled: this.threadGroupsEnabled,
+      threadGroupsSupported: true,
       providers: [
         {
           instanceId: "antigravity",
@@ -800,6 +815,7 @@ export class DemoBackend implements BackendAdapter {
           models: [
             {
               id: "gemini-4-neon",
+              supportsAudioInput: true,
               label: "Gemini Neon",
               favorite: true,
               options: [
@@ -965,6 +981,7 @@ export class DemoBackend implements BackendAdapter {
       type: "user_message",
       ordinal: nextOrd,
       status: "completed",
+      attachments:options?.attachments?.map(a=>({...a,path:a.dataUrl})),
       text,
       updatedAt: new Date().toISOString(),
     };
@@ -1125,6 +1142,21 @@ export class DemoBackend implements BackendAdapter {
     });
   }
 
+  async updateServerSettings(patch: Record<string, unknown>): Promise<void> {
+    if (typeof patch.threadGroupsEnabled === "boolean") {
+      this.threadGroupsEnabled = patch.threadGroupsEnabled;
+    }
+    const cfg = await this.getServerConfig();
+    for (const fn of this.configListeners) fn(cfg);
+  }
+
+  subscribeServerConfig(onUpdate: (config: ServerConfigSnapshot) => void): () => void {
+    this.configListeners.add(onUpdate);
+    return () => {
+      this.configListeners.delete(onUpdate);
+    };
+  }
+
   async launchThread(options: LaunchThreadOptions): Promise<string> {
     const id = `thr-demo-${Date.now().toString(36)}`;
     const slug = (options.title || "new-task")
@@ -1142,6 +1174,7 @@ export class DemoBackend implements BackendAdapter {
       interactionMode: options.interactionMode ?? "default",
       branch: options.worktree ? `feat/${slug || "worktree"}` : "main",
       worktreePath: options.worktree ? `/home/dev/.t3/worktrees/${slug || id}` : null,
+      ...(options.group ? { group: options.group } : {}),
       status: "idle",
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
@@ -1328,6 +1361,7 @@ export class DemoBackend implements BackendAdapter {
       | { readonly type: "archive"; readonly archived: boolean }
       | { readonly type: "markUnread" }
       | { readonly type: "rename"; readonly title: string }
+      | { readonly type: "group"; readonly group: ThreadGroup | null; readonly expectedGroup?: ThreadGroup | null }
       | { readonly type: "model"; readonly modelSelection: ModelSelection }
       | { readonly type: "runtimeMode"; readonly mode: RuntimeMode }
       | { readonly type: "interactionMode"; readonly mode: "default" | "plan" }
@@ -1366,6 +1400,9 @@ export class DemoBackend implements BackendAdapter {
       }
       case "rename":
         this.patchThread(threadId, { title: action.title });
+        break;
+      case "group":
+        this.patchThread(threadId, { group: action.group });
         break;
       case "model":
         this.patchThread(threadId, {

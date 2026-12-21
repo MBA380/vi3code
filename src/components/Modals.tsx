@@ -23,9 +23,11 @@ import type {
   RuntimeMode,
   ServerConfigSnapshot,
   ServerProviderInfo,
+  ThreadGroup,
   ThreadSearchHit,
   ThreadShell,
 } from "../protocol/types";
+import { ThreadGroupBadgeIcon } from "./ThreadGroupModal";
 import { detectDesktopBootstrap } from "../protocol/t3Connection";
 import { RUNTIME_MODE_LABELS, loadSavedRemoteConfig, workspaceStore } from "../state/store";
 import { ALL_KEYBINDINGS_REFERENCE } from "../vim/keyEngine";
@@ -170,6 +172,7 @@ function pickerStep(event: React.KeyboardEvent) {
 interface NewThreadProps extends DialogProps {
   readonly defaultWorktree: boolean;
   readonly projects: ReadonlyArray<ProjectShell>;
+  readonly group?: ThreadGroup | null;
 }
 
 export const NewThreadModal: React.FC<NewThreadProps> = ({ open, ...props }) =>
@@ -179,8 +182,8 @@ function isScratchProject({ title, workspaceRoot }: ProjectShell) {
   return ["scratch", "no project"].includes(title.trim().toLowerCase()) || workspaceRoot.includes("/.t3/scratch");
 }
 
-function ProjectPicker({ defaultWorktree, projects, onClose }: Omit<NewThreadProps, "open">) {
-  const [worktree, setWorktree] = useState(defaultWorktree);
+function ProjectPicker({ defaultWorktree, projects, group, onClose }: Omit<NewThreadProps, "open">) {
+  const [override, setWorktree] = useState<boolean|undefined>(defaultWorktree || undefined);
   const [query, setQuery] = useState("");
   const [cursor, setCursor] = useState(0);
   const activeRef = useRef<HTMLButtonElement>(null);
@@ -193,6 +196,9 @@ function ProjectPicker({ defaultWorktree, projects, onClose }: Omit<NewThreadPro
   const showScratch = "no project".includes(search) || "scratch".includes(search);
   const rows = showScratch ? [null, ...visible] : visible;
   const active = Math.min(cursor, rows.length - 1);
+  const config=workspaceStore.getState().serverConfig;
+  const useWorktree=(p:ProjectShell|null)=>override ?? ((config?.projectDefaults?.[p?.id ?? ""]?.defaultThreadEnvMode ?? p?.defaultThreadEnvMode ?? config?.defaults?.defaultThreadEnvMode)==="worktree");
+  const worktree=useWorktree(rows[active]);
 
   useEffect(() => {
     activeRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
@@ -200,10 +206,19 @@ function ProjectPicker({ defaultWorktree, projects, onClose }: Omit<NewThreadPro
 
   function launch(project: ProjectShell | null) {
     onClose();
+    const worktree=useWorktree(project);
     if (project) {
-      void workspaceStore.launchThread({ projectId: project.id, title: "", worktree });
+      void workspaceStore.launchThread({
+        projectId: project.id,
+        title: "",
+        worktree,
+        ...(group ? { group } : {}),
+      });
     } else {
-      void workspaceStore.launchScratchThread({ worktree });
+      void workspaceStore.launchScratchThread({
+        worktree,
+        ...(group ? { group } : {}),
+      });
     }
   }
 
@@ -249,6 +264,13 @@ function ProjectPicker({ defaultWorktree, projects, onClose }: Omit<NewThreadPro
           />
         </div>
         <div className="px-2 py-2 max-h-80 overflow-y-auto">
+          {group && (
+            <div className="mx-1.5 mb-2 flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--accent-soft)] border border-[var(--border)] text-[12px]">
+              <ThreadGroupBadgeIcon icon={group.icon} size={13} />
+              <span className="text-[var(--text-muted)]">Adding to group:</span>
+              <span className="font-medium text-[var(--text-primary)] truncate">{group.name}</span>
+            </div>
+          )}
           <div className="px-2.5 py-1 text-[11px] font-medium text-[var(--text-muted)]">Projects</div>
           {rows.map((project, index) => {
             const number = index + (showScratch ? 0 : 1);
@@ -268,7 +290,7 @@ function ProjectPicker({ defaultWorktree, projects, onClose }: Omit<NewThreadPro
                   <span className="block truncate text-[13.5px] font-medium text-[var(--text-primary)]">{project?.title ?? "No project"}</span>
                   {project && (
                     <span className="block truncate text-[11.5px] text-[var(--text-muted)]">
-                      {worktree ? "Worktree" : "Local"} · {project.workspaceRoot}
+                      {useWorktree(project) ? "Worktree" : "Local"} · {project.workspaceRoot}
                     </span>
                   )}
                 </span>

@@ -1,6 +1,7 @@
+import { devicePreferences } from "../state/preferences";
 import { parseUsageProviders, type UsageProvider } from "./usage";
 import { EffectRpcSocket } from "./rpcClient";
-import { encodeSpeechPcmRequest } from "./voice";
+import { DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS, encodeSpeechPcmRequest } from "./voice";
 import {
   ORCHESTRATION_PROTOCOL_VERSION,
   type ApprovalDecision,
@@ -35,6 +36,7 @@ import {
   type ServerProviderInfo,
   type ShellEvent,
   type TerminalEvent,
+  type ThreadGroup,
   type ThreadSearchHit,
   type ThreadShell,
   type ThreadStreamEvent,
@@ -163,13 +165,13 @@ function normalizeRawTurnItems(proj: Record<string, unknown>): TurnItem[] {
 }
 
 function normalizeTurnItems(projection: Record<string, unknown>): TurnItem[] {
-  const messageTextById = new Map<string, string>();
+  const messages = new Map<string, ThreadMessageRecord>();
   if (Array.isArray(projection.messages)) {
     for (const msg of projection.messages) {
       if (msg && typeof msg === "object") {
         const rec = msg as Record<string, unknown>;
         if (typeof rec.id === "string" && typeof rec.text === "string") {
-          messageTextById.set(rec.id, rec.text);
+          messages.set(rec.id, msg as ThreadMessageRecord);
         }
       }
     }
@@ -178,12 +180,13 @@ function normalizeTurnItems(projection: Record<string, unknown>): TurnItem[] {
   const hydrateItem = (candidate: TurnItem): TurnItem => {
     if (
       (candidate.type === "user_message" || candidate.type === "assistant_message") &&
-      !candidate.text &&
+      (!candidate.text || !candidate.attachments?.length) &&
       candidate.messageId
     ) {
-      const text = messageTextById.get(candidate.messageId);
-      if (text !== undefined) {
-        return { ...candidate, text };
+      const message = messages.get(candidate.messageId);
+      if (message) {
+        return { ...candidate, text:candidate.text || message.text,
+          ...(!candidate.attachments?.length && message.attachments?.length ? {attachments:message.attachments}: {}) };
       }
     }
     return candidate;
@@ -331,16 +334,25 @@ function parseProviderModels(rawModels: unknown, profiles?: Record<string, unkno
             ? rec.name
             : undefined,
       favorite: Boolean(rec.favorite),
+      ...(typeof rec.supportsAudioInput==="boolean"?{supportsAudioInput:rec.supportsAudioInput}:{}),
       ...(options ? { options } : {}),
     });
   }
   return models;
 }
 
+function threadDefaults(value:unknown) {
+  const {defaultRuntimeMode,defaultModelSelection,defaultThreadEnvMode} = (value ?? {}) as import("./types").ThreadDefaults;
+  return {defaultRuntimeMode,defaultModelSelection,defaultThreadEnvMode};
+}
+
 function parseServerConfig(raw: unknown): ServerConfigSnapshot {
   const data = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   const env = (data.environment && typeof data.environment === "object"
     ? data.environment
+    : {}) as Record<string, unknown>;
+  const capabilities = (env.capabilities && typeof env.capabilities === "object"
+    ? env.capabilities
     : {}) as Record<string, unknown>;
   const rawProviders = data.providers;
   const providers: ServerProviderInfo[] = [];
@@ -403,7 +415,11 @@ function parseServerConfig(raw: unknown): ServerConfigSnapshot {
       ? data.availableEditors.filter((e): e is string => typeof e === "string")
       : undefined,
     usageProviders: parseUsageProviders(rawProviders),
+    defaults: threadDefaults(settings),
+    projectDefaults: Object.fromEntries(Object.entries(settings.projectSettingsOverrides ?? {}).map(([id,value])=>[id,threadDefaults(value)])),
     ...(favoriteModels.length > 0 ? { favoriteModels } : {}),
+    threadGroupsEnabled: settings.threadGroupsEnabled === true,
+    threadGroupsSupported: capabilities.threadGroups === true,
     providers,
   };
 }
@@ -503,11 +519,29 @@ export class T3LiveBackend implements BackendAdapter {
     return this.socket;
   }
 
-  async getServerConfig(): Promise<ServerConfigSnapshot> {
-    if (this.cachedConfig) return this.cachedConfig;
+  async getServerConfig(refresh=false): Promise<ServerConfigSnapshot> {
+    if (!refresh && this.cachedConfig) return this.cachedConfig;
     const raw = await this.requireSocket().call("server.getConfig", {});
     this.cachedConfig = parseServerConfig(raw);
     return this.cachedConfig;
+  }
+
+  async updateServerSettings(patch: Record<string, unknown>): Promise<void> {
+    await this.requireSocket().call("server.updateSettings", { patch });
+    this.cachedConfig = null;
+  }
+
+  subscribeServerConfig(onUpdate: (config: ServerConfigSnapshot) => void): () => void {
+    return this.subscribeWithRetry("subscribeServerConfig", { workspaceSnapshotsOnDemand: true }, (event) => {
+      if (event.type === "snapshot" && event.config && typeof event.config === "object") {
+        this.cachedConfig = parseServerConfig(event.config);
+        onUpdate(this.cachedConfig);
+      } else if (event.type === "settingsUpdated") {
+        void this.getServerConfig(true)
+          .then((cfg) => onUpdate(cfg))
+          .catch(() => {});
+      }
+    });
   }
 
   subscribeUsage(onUpdate: (providers: readonly UsageProvider[]) => void): () => void {
@@ -829,7 +863,8 @@ export class T3LiveBackend implements BackendAdapter {
           ? { type: "queue_after_active" }
           : { type: "start_immediately" };
 
-    const uploads = (options?.attachments ?? []).filter((a) => a.dataUrl)
+    const files = options?.attachments ?? [];
+    const uploads = files.filter((a) => a.dataUrl && !a.mimeType.startsWith("audio/"))
       .map(({ id, name, mimeType, sizeBytes, dataUrl }) => ({ id, type: "image", name, mimeType, sizeBytes, dataUrl }));
     let attachments: unknown[] = [];
     if (uploads.length) {
@@ -841,6 +876,25 @@ export class T3LiveBackend implements BackendAdapter {
         throw new Error("Failed to persist message attachments");
       }
       attachments = result.attachments;
+    }
+    const pending:string[]=[];
+    try {
+      for(const file of files.filter(a=>a.mimeType.startsWith("audio/"))) {
+        const {name,mimeType,dataUrl}=file;
+        const prefix="data:audio/wav;base64,";
+        if(mimeType!=="audio/wav" || !dataUrl?.startsWith(prefix))throw Error("Invalid WAV recording");
+        const bytes=Uint8Array.from(atob(dataUrl.slice(prefix.length)),c=>c.charCodeAt(0));
+        const meta={type:"file",name,mimeType,sizeBytes:bytes.length};
+        const {relativeUrl,attachmentId}=await socket.call<{relativeUrl:string;attachmentId:string}>("attachments.createUploadUrl",meta);
+        if(!attachmentId || !/^\/api\/attachments\/upload\/[\w.-]+$/.test(relativeUrl)) throw Error("Invalid attachment upload URL");
+        pending.push(attachmentId);
+        const response=await fetch(this.httpBaseUrl+relativeUrl,{method:"POST",headers:{"Content-Type":mimeType},body:bytes,redirect:"error"});
+        if(!response.ok) throw Error("Voice upload failed ("+response.status+")");
+        attachments.push({...meta,id:attachmentId});
+      }
+    } catch(error) {
+      for(const attachmentId of pending)void socket.call("attachments.delete",{attachmentId}).catch(()=>{});
+      throw error;
     }
     await socket.call("orchestration.dispatchCommand", {
       type: "message.dispatch",
@@ -954,12 +1008,13 @@ export class T3LiveBackend implements BackendAdapter {
   async launchThread(options: LaunchThreadOptions): Promise<string> {
     const config = await this.getServerConfig().catch(() => null);
     const defaultProvider = config?.providers.find((p) => p.enabled !== false && p.models.length > 0);
-    const fallbackModel: ModelSelection = options.modelSelection ?? {
+    const project=config?.projectDefaults?.[options.projectId];
+    const fallbackModel: ModelSelection = options.modelSelection ?? project?.defaultModelSelection ?? config?.defaults?.defaultModelSelection ?? {
       instanceId: defaultProvider?.instanceId ?? "default",
       model: defaultProvider?.models[0]?.id ?? "default",
     };
 
-    const workspaceStrategy = options.worktree
+    const workspaceStrategy = (options.worktree ?? ((project?.defaultThreadEnvMode ?? config?.defaults?.defaultThreadEnvMode)==="worktree"))
       ? {
           type: "worktree",
           ...(options.baseRef ? { baseRef: options.baseRef } : {}),
@@ -973,7 +1028,7 @@ export class T3LiveBackend implements BackendAdapter {
       title: options.title.trim() || "New thread",
       generateTitle: !options.title.trim(),
       modelSelection: encodeModelSelection(fallbackModel),
-      runtimeMode: options.runtimeMode ?? "full-access",
+      runtimeMode: options.runtimeMode ?? project?.defaultRuntimeMode ?? config?.defaults?.defaultRuntimeMode ?? "full-access",
       interactionMode: options.interactionMode ?? "default",
       workspaceStrategy,
       ...(options.initialPrompt?.trim()
@@ -989,6 +1044,13 @@ export class T3LiveBackend implements BackendAdapter {
 
     if (!result?.threadId) {
       throw new Error("Server did not return a threadId");
+    }
+    if (options.group) {
+      await this.updateThread(result.threadId, {
+        type: "group",
+        group: options.group,
+        expectedGroup: null,
+      }).catch(() => {});
     }
     return result.threadId;
   }
@@ -1143,7 +1205,8 @@ export class T3LiveBackend implements BackendAdapter {
     if (this.bearerToken) {
       headers.Authorization = `Bearer ${this.bearerToken}`;
     }
-    const body = encodeSpeechPcmRequest(pcm16k);
+    const {speechLanguage,speechTranslateToEnglish,speechCustomWords,speechSilenceFiltering,speechRemoveFillerWords}={...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,...devicePreferences()};
+    const body = encodeSpeechPcmRequest(pcm16k,{speechLanguage,speechTranslateToEnglish,speechCustomWords,speechSilenceFiltering,speechRemoveFillerWords});
 
     const postTranscribe = async (path: string) => {
       const res = await fetch(`${this.httpBaseUrl}${path}`, {
@@ -1188,6 +1251,7 @@ export class T3LiveBackend implements BackendAdapter {
       | { readonly type: "archive"; readonly archived: boolean }
       | { readonly type: "markUnread" }
       | { readonly type: "rename"; readonly title: string }
+      | { readonly type: "group"; readonly group: ThreadGroup | null; readonly expectedGroup?: ThreadGroup | null }
       | { readonly type: "model"; readonly modelSelection: ModelSelection }
       | { readonly type: "runtimeMode"; readonly mode: RuntimeMode }
       | { readonly type: "interactionMode"; readonly mode: "default" | "plan" }
@@ -1231,6 +1295,15 @@ export class T3LiveBackend implements BackendAdapter {
           commandId,
           threadId,
           title: action.title,
+        });
+        break;
+      case "group":
+        await socket.call("orchestration.dispatchCommand", {
+          type: "thread.group.set",
+          commandId,
+          threadId,
+          group: action.group,
+          ...(action.expectedGroup !== undefined ? { expectedGroup: action.expectedGroup } : {}),
         });
         break;
       case "model":

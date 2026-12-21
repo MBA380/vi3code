@@ -3,13 +3,18 @@ import {
   DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
   concatFloat32Chunks,
   encodeSpeechPcmRequest,
+  encodeWav,
+  waveform,
   resampleTo16kHz,
 } from "./voice";
 
 describe("voice PCM wire encoding", () => {
   it("encodes 4-byte LE metadata length + JSON options + Float32 PCM bytes", () => {
     const pcm = new Float32Array([0.25, -0.5, 0.75, 0]);
-    const body = encodeSpeechPcmRequest(pcm, DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS);
+    const body = encodeSpeechPcmRequest(
+      pcm,
+      DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+    );
     const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
     const metaLen = view.getUint32(0, true);
     const metaJson = new TextDecoder().decode(body.subarray(4, 4 + metaLen));
@@ -31,7 +36,24 @@ describe("voice PCM wire encoding", () => {
   });
 
   it("concatenates Float32 chunks in order", () => {
-    const merged = concatFloat32Chunks([new Float32Array([1, 2]), new Float32Array([3])]);
+    const merged = concatFloat32Chunks([
+      new Float32Array([1, 2]),
+      new Float32Array([3]),
+    ]);
     expect(Array.from(merged)).toEqual([1, 2, 3]);
   });
+});
+
+it("records mono 16 kHz PCM16 WAV with clipped samples", () => {
+  const wav = encodeWav(new Float32Array([-2, 0, 0.5, 2]));
+  const view = new DataView(wav.buffer);
+  expect(wav.length).toBe(52);
+  expect(new TextDecoder().decode(wav.slice(0, 4))).toBe("RIFF");
+  expect(view.getUint32(24, true)).toBe(16000);
+  expect(view.getUint32(40, true)).toBe(8);
+  expect([44, 46, 48, 50].map((offset) => view.getInt16(offset, true))).toEqual(
+    [-32768, 0, 16384, 32767],
+  );
+  expect(waveform(new Float32Array([0, 0, 1, 0]), 2)).toEqual([0, 1]);
+  expect(waveform(new Float32Array(2), 2)).toEqual([0, 0]);
 });

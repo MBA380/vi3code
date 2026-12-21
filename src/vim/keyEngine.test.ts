@@ -155,6 +155,7 @@ describe("pane bindings", () => {
     Enter: { type: "fold.toggle" }, n: { type: "search.next", direction: 1 },
     N: { type: "search.next", direction: -1 },
     "Space V": { type: "thread.voiceToggle" },
+    "Space ,": { type: "modal.open", modal: "settings" },
   });
 });
 
@@ -178,7 +179,7 @@ describe("Ex commands", () => {
     "model m": { kind: "model" },
     plan: { kind: "mode", mode: "plan" },
     default: { kind: "mode", mode: "default" },
-    theme: { kind: "theme" }, voice: { kind: "voice" }, connect: { kind: "connect" },
+    theme: { kind: "theme" }, settings: { kind: "settings" }, voice: { kind: "voice" }, connect: { kind: "connect" },
     usage: { kind: "usage" },
     demo: { kind: "demo" }, "help h": { kind: "help" },
   };
@@ -232,5 +233,9 @@ describe("Ex commands", () => {
     expect(filterExCommands(":Te").map(item => item.name).sort()).toEqual(["term", "terminal"]);
     expect(filterExCommands("theme gru").map(item => item.name)).toEqual(["theme"]);
     expect(filterExCommands("zzz")).toEqual([]);
+  });
+  it("parses :group and :ungroup commands", () => {
+    expect(parseExCommand(":group")).toEqual({ kind: "thread", action: "group" });
+    expect(parseExCommand(":ungroup")).toEqual({ kind: "thread", action: "ungroup" });
   });
 });

@@ -13,10 +13,13 @@ const EXPECTED_PROTOCOL_VERSION = 2;
 
 const USED_METHODS = [
   "server.getConfig",
+  "server.updateSettings",
   "subscribeServerConfig",
   "server.refreshProviders",
   "assets.createUrl",
   "assets.persistChatAttachments",
+  "attachments.createUploadUrl",
+  "attachments.delete",
   "orchestration.subscribeShell",
   "orchestration.getArchivedShellSnapshot",
   "orchestration.subscribeThread",

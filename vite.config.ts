@@ -1,3 +1,4 @@
+import { installedSettings } from "./vite/installedSettings";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
@@ -7,7 +8,7 @@ export default defineConfig({
   // Keep asset URLs origin-relative (`/assets/...`) so T3 Code Desktop serves
   // `dist/` cleanly at `t3code://app` per docs/user/custom-frontends.md.
   base: "/",
-  plugins: [react(), tailwindcss(), t3DesktopFrontendPlugin()],
+  plugins: [installedSettings(), react(), tailwindcss(), t3DesktopFrontendPlugin()],
   build: {
     outDir: "dist",
     sourcemap: false,

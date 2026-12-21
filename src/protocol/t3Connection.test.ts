@@ -216,6 +216,63 @@ describe("T3LiveBackend", () => {
     return ws.sent.map((frame) => JSON.parse(frame)).filter((frame) => frame.tag === tag);
   }
 
+  it("uploads a recording through a signed URL before dispatching its file reference", async () => {
+    const { backend, ws } = await connect();
+    const meta = { name: "recording-1.wav", mimeType: "audio/wav", sizeBytes: 3 };
+    const sending = backend.sendMessage("t", "", {
+      attachments: [{ ...meta, dataUrl: "data:audio/wav;base64,YWJj" }],
+    });
+    const [upload] = requestsFor(ws, "attachments.createUploadUrl");
+    expect(upload.payload).toEqual({ ...meta, type: "file" });
+    complete(ws, upload.id, { relativeUrl: "/api/attachments/upload/test", attachmentId: "file-1" });
+    await vi.waitFor(() => expect(requestsFor(ws, "orchestration.dispatchCommand")).toHaveLength(1));
+    expect(fetch).toHaveBeenCalledWith("http://127.0.0.1:3773/api/attachments/upload/test",
+      expect.objectContaining({ method: "POST", body: new Uint8Array([97,98,99]) }));
+    const [dispatch] = requestsFor(ws, "orchestration.dispatchCommand");
+    expect(dispatch.payload.attachments).toEqual([{ ...meta, type: "file", id: "file-1" }]);
+    complete(ws, dispatch.id);
+    await sending;
+    backend.disconnect();
+  });
+
+  it("aborts dispatch and releases a failed voice upload", async () => {
+    const { backend, ws } = await connect();
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(null, {status: 500}));
+    const sending = backend.sendMessage("t", "keep me", {
+      attachments: [{ name: "test.wav", mimeType: "audio/wav", dataUrl: "data:audio/wav;base64,YQ==" }],
+    });
+    const [upload] = requestsFor(ws, "attachments.createUploadUrl");
+    complete(ws, upload.id, { relativeUrl: "/api/attachments/upload/test", attachmentId: "file-2" });
+    await expect(sending).rejects.toThrow("Voice upload failed");
+    expect(requestsFor(ws, "orchestration.dispatchCommand")).toHaveLength(0);
+    const [cleanup] = requestsFor(ws, "attachments.delete");
+    expect(cleanup.payload).toEqual({ attachmentId: "file-2" });
+    complete(ws, cleanup.id);
+    backend.disconnect();
+  });
+
+  it("reads audio support and applies project and server defaults to new threads", async () => {
+    const { backend, ws } = await connect();
+    const reading = backend.getServerConfig();
+    complete(ws, requestsFor(ws, "server.getConfig")[0].id, {
+      providers: [{ instanceId: "codex", models: [{ slug: "astra", supportsAudioInput: true }] }],
+      settings: {
+        defaultRuntimeMode: "approval-required",
+        defaultModelSelection: { instanceId: "codex", model: "astra" },
+        projectSettingsOverrides: { p: { defaultThreadEnvMode: "worktree" } },
+      },
+    });
+    expect((await reading).providers[0].models[0].supportsAudioInput).toBe(true);
+    const launched = backend.launchThread({projectId:"p", title:"New"});
+    await vi.waitFor(() => expect(requestsFor(ws, "orchestration.launchThread")).toHaveLength(1));
+    const [launch] = requestsFor(ws, "orchestration.launchThread");
+    expect(launch.payload).toMatchObject({runtimeMode:"approval-required",workspaceStrategy:{type:"worktree"},
+      modelSelection:{model:"astra",instanceId:"codex"}});
+    complete(ws, launch.id, {threadId:"new"});
+    await launched;
+    backend.disconnect();
+  });
+
   it("persists image bytes before dispatch and encodes model options", async () => {
     const { backend, ws } = await connect();
     const image = { id: "i", name: "photo.png", mimeType: "image/png", sizeBytes: 3, type: "image" };
@@ -661,6 +718,36 @@ describe("T3LiveBackend", () => {
       event: { type: "run.updated", payload: { id: "run-q1", ordinal: 2, status: "running", userMessageId: "m-q1" } },
     });
     expect(store.getState().projections.t1?.items.filter((i) => i.id === "u-q1")).toHaveLength(1);
+
+    // Thread group dispatch + server.updateSettings for threadGroupsEnabled
+    const grouping = store.setThreadGroup("t1", {
+      id: "grp_release",
+      name: "Release v2",
+      icon: { kind: "lucide", name: "rocket", color: "purple" },
+    });
+    const groupCmd = cmds().at(-1)!;
+    expect(groupCmd.payload).toMatchObject({
+      type: "thread.group.set",
+      threadId: "t1",
+      group: { id: "grp_release", name: "Release v2", icon: { kind: "lucide", name: "rocket", color: "purple" } },
+      expectedGroup: null,
+    });
+    ws.receive({ _tag: "Exit", requestId: groupCmd.id, exit: { _tag: "Success", value: {} } });
+    await grouping;
+
+    const enabling = store.setThreadGroupsEnabled(true);
+    const updateReq = requests("server.updateSettings").at(-1)!;
+    expect(updateReq?.payload).toEqual({ patch: { threadGroupsEnabled: true } });
+    ws.receive({ _tag: "Exit", requestId: updateReq.id, exit: { _tag: "Success", value: {} } });
+    await vi.waitFor(() => expect(requests("server.getConfig").length).toBeGreaterThan(1));
+    const refreshReq = requests("server.getConfig").at(-1)!;
+    ws.receive({
+      _tag: "Exit",
+      requestId: refreshReq.id,
+      exit: { _tag: "Success", value: { settings: { threadGroupsEnabled: true }, providers: [] } },
+    });
+    await enabling;
+    expect(store.getState().serverConfig?.threadGroupsEnabled).toBe(true);
 
     store.getBackend()?.disconnect();
   });

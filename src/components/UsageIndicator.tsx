@@ -1,3 +1,4 @@
+import {useDevicePreferences,updatePreferences} from "../state/preferences";
 import React, { useEffect, useRef, useState } from "react";
 import { ChevronUp, Gauge, RefreshCw, X } from "lucide-react";
 import type { BackendAdapter, ServerConfigSnapshot, ThreadShell } from "../protocol/types";
@@ -51,6 +52,10 @@ export function UsageIndicator({
   storageKey: string;
 }) {
   const [prefs, setPrefs] = useState(() => readPreferences(storageKey));
+  const {usageLimitsShowUsed}=useDevicePreferences();
+  useEffect(()=>{
+    if(usageLimitsShowUsed!==undefined)setPrefs(value=>({...value,used:usageLimitsShowUsed}));
+  },[usageLimitsShowUsed]);
   const [live, setLive] = useState<readonly UsageProvider[]>();
   const [now, setNow] = useState(Date.now);
   const [busy, setBusy] = useState(false);
@@ -61,6 +66,8 @@ export function UsageIndicator({
   function save(patch: Partial<Preferences>) {
     const value = { ...prefs, ...patch };
     setPrefs(value);
+    if(patch.used!==undefined)void updatePreferences({usageLimitsShowUsed:patch.used})
+      .catch(()=>workspaceStore.pushToast("Could not sync display mode with T3 Code","warning"));
     try {
       localStorage.setItem(storageKey, JSON.stringify(value));
     } catch {

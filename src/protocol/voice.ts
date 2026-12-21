@@ -12,21 +12,28 @@ export const SPEECH_SAMPLE_RATE = 16_000;
 export interface SpeechTranscriptionOptions {
   readonly speechLanguage: string;
   readonly speechTranslateToEnglish: boolean;
-  readonly speechCustomWords: ReadonlyArray<{ readonly term: string; readonly aliases: ReadonlyArray<string> }>;
+  readonly speechCustomWords: ReadonlyArray<{
+    readonly term: string;
+    readonly aliases: ReadonlyArray<string>;
+  }>;
   readonly speechRemoveFillerWords: boolean;
   readonly speechSilenceFiltering: boolean;
 }
 
-export const DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS: SpeechTranscriptionOptions = {
-  speechLanguage: "auto",
-  speechTranslateToEnglish: false,
-  speechCustomWords: [],
-  speechRemoveFillerWords: true,
-  speechSilenceFiltering: true,
-};
+export const DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS: SpeechTranscriptionOptions =
+  {
+    speechLanguage: "auto",
+    speechTranslateToEnglish: false,
+    speechCustomWords: [],
+    speechRemoveFillerWords: true,
+    speechSilenceFiltering: true,
+  };
 
 /** Linearly resamples mono Float32 PCM from `sourceRate` to 16 kHz. */
-export function resampleTo16kHz(input: Float32Array, sourceRate: number): Float32Array {
+export function resampleTo16kHz(
+  input: Float32Array,
+  sourceRate: number,
+): Float32Array {
   if (input.length === 0 || sourceRate <= 0) return new Float32Array(0);
   if (sourceRate === SPEECH_SAMPLE_RATE) return input;
   const ratio = sourceRate / SPEECH_SAMPLE_RATE;
@@ -53,7 +60,11 @@ export function encodeSpeechPcmRequest(
   options: SpeechTranscriptionOptions = DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
 ): Uint8Array<ArrayBuffer> {
   const metadata = new TextEncoder().encode(JSON.stringify(options));
-  const audioBytes = new Uint8Array(pcm16k.buffer, pcm16k.byteOffset, pcm16k.byteLength);
+  const audioBytes = new Uint8Array(
+    pcm16k.buffer,
+    pcm16k.byteOffset,
+    pcm16k.byteLength,
+  );
   const body = new Uint8Array(4 + metadata.byteLength + audioBytes.byteLength);
   new DataView(body.buffer).setUint32(0, metadata.byteLength, true);
   body.set(metadata, 4);
@@ -61,7 +72,9 @@ export function encodeSpeechPcmRequest(
   return body;
 }
 
-export function concatFloat32Chunks(chunks: ReadonlyArray<Float32Array>): Float32Array {
+export function concatFloat32Chunks(
+  chunks: ReadonlyArray<Float32Array>,
+): Float32Array {
   let total = 0;
   for (const c of chunks) total += c.length;
   const out = new Float32Array(total);
@@ -82,7 +95,11 @@ interface SpeechRecognitionLike {
   continuous: boolean;
   interimResults: boolean;
   lang: string;
-  onresult: ((ev: { results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
+  onresult:
+    | ((ev: {
+        results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }>;
+      }) => void)
+    | null;
   onerror: ((ev: { error?: string }) => void) | null;
   onend: (() => void) | null;
   start: () => void;
@@ -93,19 +110,28 @@ interface SpeechRecognitionLike {
 export function isBrowserSpeechAvailable(): boolean {
   if (typeof window === "undefined") return false;
   const w = window as unknown as Record<string, unknown>;
-  return typeof w.SpeechRecognition === "function" || typeof w.webkitSpeechRecognition === "function";
+  return (
+    typeof w.SpeechRecognition === "function" ||
+    typeof w.webkitSpeechRecognition === "function"
+  );
 }
 
-export function startBrowserSpeech(onInterim?: (text: string) => void): BrowserSpeechHandle | null {
+export function startBrowserSpeech(
+  onInterim?: (text: string) => void,
+): BrowserSpeechHandle | null {
   if (!isBrowserSpeechAvailable()) return null;
-  const w = window as unknown as Record<string, new () => SpeechRecognitionLike>;
+  const w = window as unknown as Record<
+    string,
+    new () => SpeechRecognitionLike
+  >;
   const Ctor = w.SpeechRecognition ?? w.webkitSpeechRecognition;
   if (!Ctor) return null;
 
   const rec = new Ctor();
   rec.continuous = true;
   rec.interimResults = true;
-  rec.lang = typeof navigator !== "undefined" ? navigator.language || "en-US" : "en-US";
+  rec.lang =
+    typeof navigator !== "undefined" ? navigator.language || "en-US" : "en-US";
 
   let finalText = "";
   let interimText = "";
@@ -167,12 +193,19 @@ export class PcmVoiceRecorder {
   private chunks: Float32Array[] = [];
   private sampleRate = SPEECH_SAMPLE_RATE;
 
-  async start(): Promise<void> {
-    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+  async start(
+    onLevel?: (levels: number[]) => void,
+    deviceId?: string,
+  ): Promise<void> {
+    if (
+      typeof navigator === "undefined" ||
+      !navigator.mediaDevices?.getUserMedia
+    ) {
       throw new Error("Microphone capture is unavailable in this browser.");
     }
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: {
+        ...(deviceId ? { deviceId: { ideal: deviceId } } : {}),
         channelCount: 1,
         echoCancellation: true,
         noiseSuppression: true,
@@ -180,16 +213,28 @@ export class PcmVoiceRecorder {
       },
     });
     this.stream = stream;
-    const AudioCtx = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext ??
+      (window as unknown as { webkitAudioContext: typeof AudioContext })
+        .webkitAudioContext;
     const ctx = new AudioCtx({ sampleRate: SPEECH_SAMPLE_RATE });
     this.ctx = ctx;
     this.sampleRate = ctx.sampleRate || SPEECH_SAMPLE_RATE;
     this.chunks = [];
 
     const source = ctx.createMediaStreamSource(stream);
-    const processor = ctx.createScriptProcessor(4096, 1, 1);
+    const processor = ctx.createScriptProcessor(1024, 1, 1);
     processor.onaudioprocess = (event) => {
       const channel = event.inputBuffer.getChannelData(0);
+      if (onLevel) {
+        const values = Array.from({ length: 4 }, (_, i) => {
+          let sum = 0;
+          for (const v of channel.subarray(i * 256, (i + 1) * 256))
+            sum += v * v;
+          return Math.min(1, Math.sqrt(sum / 256) * 7);
+        });
+        onLevel(values);
+      }
       this.chunks.push(new Float32Array(channel));
     };
     source.connect(processor);
@@ -212,6 +257,7 @@ export class PcmVoiceRecorder {
   private async cleanup(): Promise<void> {
     this.chunks = [];
     try {
+      if (this.processor) this.processor.onaudioprocess = null;
       this.processor?.disconnect();
     } catch {}
     try {
@@ -230,4 +276,62 @@ export class PcmVoiceRecorder {
     this.stream = null;
     this.ctx = null;
   }
+}
+
+/** Standard mono PCM16 WAV, playable both as a draft and as a T3 file. */
+export function encodeWav(samples: Float32Array) {
+  const bytes = new Uint8Array(44 + samples.length * 2);
+  const view = new DataView(bytes.buffer);
+  const tag = (offset: number, value: string) =>
+    bytes.set(new TextEncoder().encode(value), offset);
+  tag(0, "RIFF");
+  view.setUint32(4, bytes.length - 8, true);
+  tag(8, "WAVEfmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, SPEECH_SAMPLE_RATE, true);
+  view.setUint32(28, SPEECH_SAMPLE_RATE * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  tag(36, "data");
+  view.setUint32(40, samples.length * 2, true);
+  samples.forEach((value, index) =>
+    view.setInt16(
+      44 + index * 2,
+      Math.max(-32768, Math.min(32767, Math.round(value * 32768))),
+      true,
+    ),
+  );
+  return bytes;
+}
+
+export function waveform(data: Float32Array, count = 40) {
+  const size = Math.ceil(data.length / count);
+  const peaks = Array.from({ length: count }, (_, i) => {
+    let max = 0;
+    for (let n = i * size; n < Math.min(data.length, (i + 1) * size); n++)
+      max = Math.max(max, Math.abs(data[n]));
+    return max;
+  });
+  const top = Math.max(0.01, ...peaks);
+  return peaks.map((p) => Math.sqrt(p / top));
+}
+
+export async function recordingAttachment(pcm: Float32Array) {
+  if (!pcm.length) throw Error("No audio captured. Try recording for longer.");
+  const bytes = encodeWav(pcm);
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(new Blob([bytes], { type: "audio/wav" }));
+  });
+  return {
+    id: crypto.randomUUID(),
+    name: "recording-" + Date.now() + ".wav",
+    mimeType: "audio/wav",
+    sizeBytes: bytes.length,
+    dataUrl,
+  };
 }

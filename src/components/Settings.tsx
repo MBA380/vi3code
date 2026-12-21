@@ -1,0 +1,260 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  ArrowLeft,
+  ChevronRight,
+  Gauge,
+  Keyboard,
+  Network,
+  Settings2,
+  X,
+} from "lucide-react";
+import { workspaceStore, type WorkspaceState } from "../state/store";
+import {
+  loadPreferences,
+  rawAudioChoice,
+  setRawAudio,
+  updatePreferences,
+  useDevicePreferences,
+  type GroupMode,
+} from "../state/preferences";
+import type { ThemeId } from "../vim/types";
+
+export function Settings({ state }: { state: WorkspaceState }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const frame = useRef<HTMLIFrameElement>(null);
+  const prefs = useDevicePreferences();
+  const [native, setNative] = useState(false);
+  const [audio, setAudio] = useState(rawAudioChoice);
+  const [saving, setSaving] = useState(false);
+  const desktop =
+    import.meta.env.VI3_SETTINGS &&
+    window.desktopBridge &&
+    state.connection.status === "connected" &&
+    state.connection.mode === "desktop";
+  const tree = state.sidebarViewMode === "tree";
+  const threadGroupsEnabled = state.serverConfig?.threadGroupsEnabled === true;
+  const groupTintEnabled = prefs.sidebarThreadGroupTint === true;
+  const close = () => workspaceStore.setActiveModal(null);
+  useEffect(() => {
+    dialog.current?.showModal();
+  }, []);
+  useEffect(() => {
+    if (!native) return;
+    const timer = setInterval(() => {
+      try {
+        const hash = frame.current?.contentWindow?.location.hash;
+        if (hash && !hash.startsWith("#/settings")) setNative(false);
+      } catch {
+        // An external authentication redirect may temporarily change origins.
+      }
+    }, 250);
+    return () => {
+      clearInterval(timer);
+      void loadPreferences().catch(() =>
+        workspaceStore.pushToast("Could not reload preferences", "warning"),
+      );
+      setAudio(rawAudioChoice());
+      void workspaceStore
+        .refreshSettings()
+        .catch(() =>
+          workspaceStore.pushToast("Could not refresh T3 settings", "warning"),
+        );
+    };
+  }, [native]);
+  return (
+    <dialog
+      ref={dialog}
+      aria-label="Settings"
+      onCancel={close}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) close();
+      }}
+      className={native ? "vi-settings vi-settings-native" : "vi-settings"}
+    >
+      {native ? (
+        <div className="h-full flex flex-col">
+          <button
+            className="flex items-center gap-2 px-4 py-2 text-xs hover:text-[var(--accent)]"
+            onClick={() => setNative(false)}
+          >
+            <ArrowLeft size={14} /> Back to vi3code
+          </button>
+          <iframe
+            title="T3 Code settings"
+            ref={frame}
+            className="flex-1 w-full border-none"
+            src="/t3-settings.html#/settings/general"
+          />
+        </div>
+      ) : (
+        <div className="p-5">
+          <div className="flex items-center justify-between mb-4">
+            <h2 className="font-semibold text-lg">Settings</h2>
+            <button
+              className="vi-tool"
+              aria-label="Close settings"
+              onClick={close}
+            >
+              <X size={16} />
+            </button>
+          </div>
+          <h3>Sidebar &amp; Thread groups</h3>
+          <label>
+            <span>
+              Thread groups
+              <small>
+                Group related threads in the sidebar (Add/Move to group, forks &amp;
+                agent-started threads). Syncs with T3 Code Labs.
+              </small>
+            </span>
+            <input
+              type="checkbox"
+              checked={threadGroupsEnabled}
+              disabled={saving}
+              onChange={(e) => {
+                setSaving(true);
+                void workspaceStore
+                  .setThreadGroupsEnabled(e.target.checked)
+                  .finally(() => setSaving(false));
+              }}
+            />
+          </label>
+          <label>
+            <span>
+              Group color background
+              <small>
+                Tint a thread group and its threads with the group&apos;s icon color.
+              </small>
+            </span>
+            <input
+              type="checkbox"
+              checked={groupTintEnabled}
+              disabled={saving}
+              onChange={(e) => {
+                setSaving(true);
+                void updatePreferences({
+                  sidebarThreadGroupTint: e.target.checked,
+                })
+                  .catch(() =>
+                    workspaceStore.pushToast(
+                      "Could not save group background preference",
+                      "error",
+                    ),
+                  )
+                  .finally(() => setSaving(false));
+              }}
+            />
+          </label>
+          <label>
+            <span>
+              Boring sidebar (group by project)
+              <small>
+                Group sidebar threads into project folders instead of the activity
+                list. Press M to toggle.
+              </small>
+            </span>
+            <input
+              type="checkbox"
+              checked={tree}
+              onChange={() => workspaceStore.toggleSidebarViewMode()}
+            />
+          </label>
+          {tree && (
+            <label>
+              Project grouping
+              <select
+                value={prefs.sidebarProjectGroupingMode ?? "repository"}
+                disabled={saving}
+                onChange={(e) => {
+                  setSaving(true);
+                  void updatePreferences({
+                    sidebarProjectGroupingMode: e.target.value as GroupMode,
+                  })
+                    .catch(() =>
+                      workspaceStore.pushToast(
+                        "Could not save grouping",
+                        "error",
+                      ),
+                    )
+                    .finally(() => setSaving(false));
+                }}
+              >
+                <option value="repository">By repository</option>
+                <option value="repository_path">By repository path</option>
+                <option value="separate">Keep separate</option>
+              </select>
+            </label>
+          )}
+          <label>
+            Theme
+            <select
+              value={state.theme}
+              onChange={(e) =>
+                workspaceStore.setTheme(e.target.value as ThemeId)
+              }
+            >
+              {["catppuccin", "tokyo-night", "gruvbox", "obsidian"].map((t) => (
+                <option key={t}>{t}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            <span>
+              Raw audio
+              <small>
+                Attach WAV recordings on supported models. Other models use
+                dictation.
+              </small>
+            </span>
+            <input
+              type="checkbox"
+              checked={audio !== "false"}
+              onChange={(e) => {
+                setRawAudio(e.target.checked);
+                setAudio(rawAudioChoice());
+              }}
+            />
+          </label>
+          <h3>Tools</h3>
+          {desktop && (
+            <button
+              className="vi-settings-link"
+              onClick={() => setNative(true)}
+            >
+              <Settings2 size={16} />
+              T3 Code settings
+              <ChevronRight size={15} />
+            </button>
+          )}
+          <button
+            className="vi-settings-link"
+            onClick={() => workspaceStore.setActiveModal("usage")}
+          >
+            <Gauge size={16} />
+            Usage indicator<kbd>Space u</kbd>
+          </button>
+          <button
+            className="vi-settings-link"
+            onClick={() => workspaceStore.setActiveModal("connection")}
+          >
+            <Network size={16} />
+            Connection<kbd>Space c</kbd>
+          </button>
+          <button
+            className="vi-settings-link"
+            onClick={() => workspaceStore.setActiveModal("help")}
+          >
+            <Keyboard size={16} />
+            Keyboard shortcuts<kbd>?</kbd>
+          </button>
+          {!desktop && (
+            <p className="mt-4 text-xs text-[var(--text-muted)]">
+              The full T3 settings panel requires a desktop connection and a
+              build with the installed T3 Code app.
+            </p>
+          )}
+        </div>
+      )}
+    </dialog>
+  );
+}

@@ -1,4 +1,6 @@
+import {projectGroupKey, type DevicePreferences} from "../state/preferences";
 import React, { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   AlertCircle,
   Archive,
@@ -11,7 +13,9 @@ import {
   GitBranch,
   GitPullRequest,
   Laptop,
+  Layers,
   ListFilter,
+  Pencil,
   Rows3,
   PanelLeft,
   ListTree,
@@ -23,15 +27,30 @@ import {
   SlidersHorizontal,
   SplitSquareHorizontal,
   SquarePen,
+  Ungroup,
 } from "lucide-react";
-import type { ProjectShell, ThreadShell } from "../protocol/types";
+import { getThreadGroupTint } from "../protocol/threadGroups";
+import type { ProjectShell, ThreadGroup, ThreadShell } from "../protocol/types";
 import { SIDEBAR_FILTERS, isThreadAttention, isThreadRunning, workspaceStore } from "../state/store";
 import type { SidebarFilter, SidebarViewMode } from "../vim/types";
+import { ThreadGroupBadgeIcon } from "./ThreadGroupModal";
 
 export type SidebarSection = "pinned" | "active" | "working" | "settled" | "archived" | "tree";
 
 export type SidebarRow =
   | { readonly kind: "project"; readonly project: ProjectShell; readonly count: number }
+  | {
+      readonly kind: "group";
+      readonly groupKey: string;
+      readonly group: ThreadGroup;
+      readonly section: SidebarSection;
+      readonly count: number;
+      readonly collapsed: boolean;
+      readonly hasVisibleMembers: boolean;
+      readonly hasRunning: boolean;
+      readonly hasAttention: boolean;
+      readonly members: ReadonlyArray<ThreadShell>;
+    }
   | {
       readonly kind: "shelf";
       readonly shelf: "working" | "settled";
@@ -45,6 +64,8 @@ export type SidebarRow =
       readonly project: ProjectShell | undefined;
       readonly section: SidebarSection;
       readonly quickIndex: number | null;
+      readonly group?: ThreadGroup;
+      readonly isLastInGroup?: boolean;
     };
 
 /**
@@ -143,6 +164,11 @@ export function buildSidebarRows(
   viewMode: SidebarViewMode = "activity",
   workingShelfOpen = true,
   settledShelfOpen = false,
+  prefs: DevicePreferences = {},
+  environmentId?: string,
+  threadGroupsEnabled = false,
+  collapsedGroups: Readonly<Record<string, boolean>> = {},
+  activeThreadId: string | null = null,
 ): { rows: SidebarRow[]; indexedThreads: ThreadShell[] } {
   const source = filter === "archived" ? archivedThreads : threads;
   const q = search.trim().toLowerCase();
@@ -162,26 +188,40 @@ export function buildSidebarRows(
   });
 
   // Project Tree view (toggleable via `M` — still hides subagents cleanly)
-  if (viewMode === "tree" && filter !== "archived") {
+  if (viewMode === "tree") {
     const sorted = [...listed].sort((a, b) => {
       const pinDiff = Number(Boolean(b.pinnedAt)) - Number(Boolean(a.pinnedAt));
       if (pinDiff !== 0) return pinDiff;
       const settledDiff = Number(Boolean(a.settledAt)) - Number(Boolean(b.settledAt));
       if (settledDiff !== 0) return settledDiff;
+      if (prefs.sidebarThreadSortOrder==="created_at") return parseMs(b.createdAt)-parseMs(a.createdAt);
       return activeReturnMs(b) - activeReturnMs(a);
     });
     const indexedThreads: ThreadShell[] = [];
     function quickIndex(thread: ThreadShell) {
       return indexedThreads.length < 9 ? indexedThreads.push(thread) : null;
     }
+    const representatives = new Map<string,ProjectShell>();
+    const keys = new Map<string,string>();
+    for(const p of projects) {
+      const key = projectGroupKey(p,prefs,environmentId);
+      keys.set(p.id,key);
+      if(!representatives.has(key) || p.repositoryIdentity?.rootPath===p.workspaceRoot) representatives.set(key,p);
+    }
     const groups = new Map<string, ThreadShell[]>();
     for (const t of sorted) {
-      const group = groups.get(t.projectId) ?? [];
+      const id = representatives.get(keys.get(t.projectId) ?? "")?.id ?? t.projectId;
+      const group = groups.get(id) ?? [];
       group.push(t);
-      groups.set(t.projectId, group);
+      groups.set(id, group);
     }
     const rows: SidebarRow[] = [];
-    for (const project of projects) {
+    const ordered = [...representatives.values()];
+    if (prefs.sidebarProjectSortOrder && prefs.sidebarProjectSortOrder !== "manual") {
+      const timestamp = prefs.sidebarProjectSortOrder==="created_at" ? "createdAt" : "updatedAt";
+      ordered.sort((a,b)=>Number(!!b.pinnedAt)-Number(!!a.pinnedAt) || parseMs(b[timestamp])-parseMs(a[timestamp]));
+    }
+    for (const project of ordered) {
       const group = groups.get(project.id) ?? [];
       if ((q || filter !== "all") && !group.length) continue;
       rows.push({ kind: "project", project, count: group.length });
@@ -190,7 +230,7 @@ export function buildSidebarRows(
           rows.push({
             kind: "thread",
             thread: t,
-            project,
+            project: projectMap.get(t.projectId),
             section: "tree",
             quickIndex: quickIndex(t),
           });
@@ -241,7 +281,7 @@ export function buildSidebarRows(
       settled.push(t);
     } else if (t.pinnedAt) {
       pinned.push(t);
-    } else if (isSidebarWorkingThread(t)) {
+    } else if (prefs.sidebarWorkingShelfEnabled !== false && isSidebarWorkingThread(t)) {
       working.push(t);
     } else {
       active.push(t);
@@ -253,34 +293,95 @@ export function buildSidebarRows(
   working.sort(compareWorkingSend);
   settled.sort(compareSettled);
 
-  const orderedForIndex = [
-    ...pinned,
-    ...active,
-    ...(workingShelfOpen ? working : []),
-    ...(settledShelfOpen ? settled : []),
-  ];
-  const indexedThreads = orderedForIndex.slice(0, 9);
-  const indexById = new Map(indexedThreads.map((t, idx) => [t.id, idx + 1]));
+  const indexedThreads: ThreadShell[] = [];
+  function nextQuickIndex(thread: ThreadShell): number | null {
+    return indexedThreads.length < 9 ? indexedThreads.push(thread) : null;
+  }
 
   const rows: SidebarRow[] = [];
-  for (const t of pinned) {
-    rows.push({
-      kind: "thread",
-      thread: t,
-      project: projectMap.get(t.projectId),
-      section: "pinned",
-      quickIndex: indexById.get(t.id) ?? null,
-    });
+
+  function pushSectionThreads(sectionThreads: ThreadShell[], section: SidebarSection): void {
+    if (!threadGroupsEnabled) {
+      for (const t of sectionThreads) {
+        rows.push({
+          kind: "thread",
+          thread: t,
+          project: projectMap.get(t.projectId),
+          section,
+          quickIndex: nextQuickIndex(t),
+        });
+      }
+      return;
+    }
+
+    // Group threads sharing a thread.group.id into contiguous outlines positioned at their first member
+    const membersByGroupId = new Map<string, ThreadShell[]>();
+    for (const t of sectionThreads) {
+      const gid = t.group?.id;
+      if (!gid) continue;
+      const list = membersByGroupId.get(gid) ?? [];
+      list.push(t);
+      membersByGroupId.set(gid, list);
+    }
+
+    const emittedGroupIds = new Set<string>();
+    for (const t of sectionThreads) {
+      const gid = t.group?.id;
+      if (!gid) {
+        rows.push({
+          kind: "thread",
+          thread: t,
+          project: projectMap.get(t.projectId),
+          section,
+          quickIndex: nextQuickIndex(t),
+        });
+        continue;
+      }
+      if (emittedGroupIds.has(gid)) continue;
+      emittedGroupIds.add(gid);
+
+      const members = membersByGroupId.get(gid) ?? [t];
+      const icon = members.find((m) => m.group?.icon)?.group?.icon;
+      const group: ThreadGroup = {
+        id: gid,
+        name: t.group!.name,
+        ...(icon ? { icon } : {}),
+      };
+      const groupKey = `${section}:${gid}`;
+      const collapsed = Boolean(collapsedGroups[groupKey]);
+      const visibleMembers = collapsed
+        ? members.filter((m) => m.id === activeThreadId)
+        : members;
+
+      rows.push({
+        kind: "group",
+        groupKey,
+        group,
+        section,
+        count: members.length,
+        collapsed,
+        hasVisibleMembers: visibleMembers.length > 0,
+        hasRunning: members.some((m) => isSidebarWorkingThread(m)),
+        hasAttention: members.some((m) => isThreadAttention(m)),
+        members,
+      });
+
+      visibleMembers.forEach((member, idx) => {
+        rows.push({
+          kind: "thread",
+          thread: member,
+          project: projectMap.get(member.projectId),
+          section,
+          quickIndex: nextQuickIndex(member),
+          group,
+          isLastInGroup: idx === visibleMembers.length - 1,
+        });
+      });
+    }
   }
-  for (const t of active) {
-    rows.push({
-      kind: "thread",
-      thread: t,
-      project: projectMap.get(t.projectId),
-      section: "active",
-      quickIndex: indexById.get(t.id) ?? null,
-    });
-  }
+
+  pushSectionThreads(pinned, "pinned");
+  pushSectionThreads(active, "active");
 
   if (working.length > 0) {
     rows.push({
@@ -291,15 +392,7 @@ export function buildSidebarRows(
       open: workingShelfOpen,
     });
     if (workingShelfOpen) {
-      for (const t of working) {
-        rows.push({
-          kind: "thread",
-          thread: t,
-          project: projectMap.get(t.projectId),
-          section: "working",
-          quickIndex: indexById.get(t.id) ?? null,
-        });
-      }
+      pushSectionThreads(working, "working");
     }
   }
 
@@ -312,15 +405,7 @@ export function buildSidebarRows(
       open: settledShelfOpen,
     });
     if (settledShelfOpen) {
-      for (const t of settled) {
-        rows.push({
-          kind: "thread",
-          thread: t,
-          project: projectMap.get(t.projectId),
-          section: "settled",
-          quickIndex: indexById.get(t.id) ?? null,
-        });
-      }
+      pushSectionThreads(settled, "settled");
     }
   }
 
@@ -406,7 +491,14 @@ interface SidebarProps {
   readonly collapsedProjects: Readonly<Record<string, boolean>>;
   readonly hostname?: string;
   readonly rows: ReadonlyArray<SidebarRow>;
+  readonly threadGroupsEnabled?: boolean;
+  readonly groupTintEnabled?: boolean;
 }
+
+type SidebarContextMenuState =
+  | { readonly kind: "thread"; readonly thread: ThreadShell; readonly x: number; readonly y: number }
+  | { readonly kind: "group"; readonly group: ThreadGroup; readonly x: number; readonly y: number }
+  | null;
 
 export const Sidebar: React.FC<SidebarProps> = ({
   overlay = false,
@@ -420,9 +512,28 @@ export const Sidebar: React.FC<SidebarProps> = ({
   collapsedProjects,
   hostname,
   rows,
+  threadGroupsEnabled = false,
+  groupTintEnabled = false,
 }) => {
   const asideRef = React.useRef<HTMLElement | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [contextMenu, setContextMenu] = useState<SidebarContextMenuState>(null);
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const close = () => setContextMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
+    window.addEventListener("pointerdown", close);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("resize", close);
+    return () => {
+      window.removeEventListener("pointerdown", close);
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", close);
+    };
+  }, [contextMenu]);
 
   const hasWorking = rows.some(
     (r) => r.kind === "thread" && isSidebarWorkingThread(r.thread),
@@ -445,11 +556,100 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const topRows = firstShelfIdx >= 0 ? rows.slice(0, firstShelfIdx) : rows;
   const bottomRows = firstShelfIdx >= 0 ? rows.slice(firstShelfIdx) : [];
 
+  const renderGroupHeader = (
+    row: Extract<SidebarRow, { kind: "group" }>,
+    index: number,
+  ) => {
+    const isCursor = active && index === cursor;
+    const tint = groupTintEnabled ? getThreadGroupTint(row.group) : undefined;
+    const rounded = row.hasVisibleMembers ? "rounded-t-xl" : "rounded-xl";
+
+    return (
+      <div
+        key={`grp-${row.groupKey}`}
+        data-sidebar-idx={index}
+        data-sidebar-group={row.group.id}
+        onClick={(e) => {
+          e.stopPropagation();
+          workspaceStore.setActivePane("sidebar");
+          workspaceStore.setSidebarCursor(index);
+          workspaceStore.toggleGroupCollapsed(row.groupKey);
+        }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setContextMenu({ kind: "group", group: row.group, x: e.clientX, y: e.clientY });
+        }}
+        style={
+          tint
+            ? {
+                backgroundColor: isCursor ? undefined : tint.tintBg,
+                borderLeftColor: tint.hex,
+              }
+            : undefined
+        }
+        className={`group/grp relative flex items-center gap-1.5 px-2.5 h-8 mt-1.5 first:mt-0 cursor-pointer transition-colors ${rounded} ${
+          row.hasVisibleMembers ? "!mb-0" : ""
+        } ${
+          tint ? "border-l-2" : ""
+        } ${
+          isCursor
+            ? "bg-[var(--bg-active)] text-[var(--text-primary)] ring-1 ring-[var(--border-focus)]"
+            : tint
+              ? "text-[var(--text-primary)] hover:brightness-110"
+              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]/60"
+        }`}
+      >
+        {row.collapsed ? (
+          <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-75" />
+        ) : (
+          <ChevronDown className="w-3.5 h-3.5 shrink-0 opacity-75" />
+        )}
+        <ThreadGroupBadgeIcon icon={row.group.icon} size={14} />
+        <span className="truncate text-[12.5px] font-semibold flex-1">{row.group.name}</span>
+
+        <div className="flex items-center gap-1.5 shrink-0 font-mono text-[11px] text-[var(--text-muted)] group-hover/grp:hidden">
+          {row.collapsed && row.hasRunning && (
+            <LoaderCircle className="w-3 h-3 animate-spin text-[var(--accent)]" />
+          )}
+          {row.collapsed && !row.hasRunning && row.hasAttention && (
+            <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent)]" />
+          )}
+          <span>{row.count}</span>
+        </div>
+
+        <div
+          className="hidden group-hover/grp:flex items-center gap-0.5 shrink-0"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            title={`New thread in "${row.group.name}"`}
+            onClick={() => workspaceStore.openNewThreadInGroup(row.group)}
+            className="p-1 rounded-md text-[var(--text-secondary)] hover:text-[var(--accent)] hover:bg-[var(--bg-hover)] cursor-pointer"
+          >
+            <Plus size={13} />
+          </button>
+          <button
+            type="button"
+            title={`Edit group "${row.group.name}"`}
+            onClick={() =>
+              workspaceStore.openThreadGroupModal({ mode: "edit", group: row.group })
+            }
+            className="p-1 rounded-md text-[var(--text-secondary)] hover:text-[var(--accent)] hover:bg-[var(--bg-hover)] cursor-pointer"
+          >
+            <Pencil size={12} />
+          </button>
+        </div>
+      </div>
+    );
+  };
+
   const renderThreadCard = (
     row: Extract<SidebarRow, { kind: "thread" }>,
     index: number,
   ) => {
-    const { thread, quickIndex, section } = row;
+    const { thread, quickIndex, section, group, isLastInGroup } = row;
     const isCursor = active && index === cursor;
     const isPrimary = thread.id === primaryThreadId;
     const isSecondary = thread.id === secondaryThreadId;
@@ -461,11 +661,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
     const pr = thread.linkedPullRequest ?? thread.branchPullRequest;
     const ageMs = settled ? settledTimestampMs(thread) : activeReturnMs(thread);
     const ageText = formatRelativeAge(ageMs, nowMs);
+    const tint = group && groupTintEnabled ? getThreadGroupTint(group) : undefined;
+    const inGroup = Boolean(group);
 
     return (
       <div
         key={thread.id}
         data-sidebar-idx={index}
+        data-sidebar-grouped={inGroup ? group!.id : undefined}
         title={thread.title}
         onClick={(e) => {
           e.stopPropagation();
@@ -480,12 +683,41 @@ export const Sidebar: React.FC<SidebarProps> = ({
           e.stopPropagation();
           workspaceStore.openThread(thread.id, { focus: true });
         }}
-        className={`group relative rounded-xl px-3 py-2.5 transition-colors cursor-pointer ${
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          workspaceStore.setActivePane("sidebar");
+          workspaceStore.setSidebarCursor(index);
+          setContextMenu({ kind: "thread", thread, x: e.clientX, y: e.clientY });
+        }}
+        style={
+          tint
+            ? {
+                backgroundColor: isCursor
+                  ? undefined
+                  : isPrimary || isSecondary
+                    ? undefined
+                    : tint.tintBg,
+                borderLeftColor: tint.hex,
+              }
+            : undefined
+        }
+        className={`group relative transition-colors cursor-pointer ${
+          inGroup
+            ? tint
+              ? `!mt-0 ${isLastInGroup ? "rounded-b-xl" : "!mb-0 rounded-none"} pl-4 pr-3 py-2 border-l-2`
+              : `!mt-0.5 ${isLastInGroup ? "" : "!mb-0"} ml-2.5 pl-3 pr-2.5 py-2 border-l border-[var(--border)] rounded-r-xl`
+            : "rounded-xl px-3 py-2.5"
+        } ${
           isCursor
             ? "bg-[var(--bg-active)] ring-1 ring-[var(--border-focus)]"
             : isPrimary || isSecondary
-              ? "bg-[var(--bg-elevated)]"
-              : "hover:bg-[var(--bg-hover)]/70"
+              ? tint
+                ? "bg-[var(--bg-elevated)]/90 ring-1 ring-inset ring-[var(--border)]"
+                : "bg-[var(--bg-elevated)]"
+              : tint
+                ? "hover:brightness-110"
+                : "hover:bg-[var(--bg-hover)]/70"
         }`}
       >
         {/* Row 1: Project Monogram + Pin + Project Name | Working timer / Relative Age */}
@@ -584,6 +816,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         {/* Hover quick actions */}
         <div className="invisible group-hover:visible absolute right-2 bottom-1.5 flex items-center gap-1 transition-opacity">
+          {threadGroupsEnabled && (
+            <button
+              type="button"
+              title={thread.group ? `Move to group… (Space g)` : `Add to group… (Space g)`}
+              onClick={(e) => {
+                e.stopPropagation();
+                workspaceStore.openThreadGroupModal({ mode: "assign", threadId: thread.id });
+              }}
+              className="p-1 rounded-md bg-[var(--bg-status)] border border-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--accent)] cursor-pointer"
+            >
+              <Layers size={11} />
+            </button>
+          )}
           <button
             type="button"
             title={thread.archivedAt ? "Restore" : "Archive (dd)"}
@@ -774,9 +1019,27 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </div>
             );
           }
+          if (row.kind === "group") {
+            const previous = topRows[idx - 1];
+            const start =
+              previous &&
+              (previous.kind === "thread" || previous.kind === "group") &&
+              previous.section === "pinned" &&
+              row.section === "active";
+            return (
+              <React.Fragment key={`grp-wrap-${row.groupKey}`}>
+                {start && <div className="mx-2 my-2 border-t border-[var(--border)]" />}
+                {renderGroupHeader(row, idx)}
+              </React.Fragment>
+            );
+          }
           if (row.kind === "thread") {
             const previous = topRows[idx - 1];
-            const start = previous?.kind === "thread" && previous.section === "pinned" && row.section === "active";
+            const start =
+              previous &&
+              (previous.kind === "thread" || previous.kind === "group") &&
+              previous.section === "pinned" &&
+              row.section === "active";
             return (
               <React.Fragment key={row.thread.id}>
                 {start && <div className="mx-2 my-2 border-t border-[var(--border)]" />}
@@ -824,6 +1087,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </button>
               );
             }
+            if (row.kind === "group") {
+              return renderGroupHeader(row, idx);
+            }
             if (row.kind === "thread") {
               return renderThreadCard(row, idx);
             }
@@ -836,10 +1102,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className="h-10 px-2.5 border-t border-[var(--border)] flex items-center gap-1 text-[var(--text-muted)] shrink-0">
         <button
           type="button"
-          title="Connection & Settings (Space c)"
+          title="Settings (Space ,)"
           onClick={(e) => {
             e.stopPropagation();
-            workspaceStore.setActiveModal("connection");
+            workspaceStore.setActiveModal("settings");
           }}
           className="p-1.5 rounded-md hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
         >
@@ -901,6 +1167,152 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <PanelLeft size={15} />
         </button>
       </div>
+
+      {contextMenu &&
+        createPortal(
+          <div
+            role="menu"
+            className="fixed z-[130] w-52 rounded-xl border border-[var(--border)] bg-[var(--bg-panel)] text-[var(--text-primary)] shadow-2xl p-1 text-[12.5px]"
+            style={{
+              left: Math.min(contextMenu.x, Math.max(8, window.innerWidth - 216)),
+              top: Math.min(contextMenu.y, Math.max(8, window.innerHeight - 260)),
+            }}
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            {contextMenu.kind === "thread" ? (
+              <>
+                {threadGroupsEnabled && (
+                  <>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-hover)] cursor-pointer text-left"
+                      onClick={() => {
+                        const tid = contextMenu.thread.id;
+                        setContextMenu(null);
+                        workspaceStore.openThreadGroupModal({ mode: "assign", threadId: tid });
+                      }}
+                    >
+                      <Layers size={13} className="text-[var(--accent)]" />
+                      <span>{contextMenu.thread.group ? "Move to group…" : "Add to group…"}</span>
+                    </button>
+                    {contextMenu.thread.group && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-hover)] cursor-pointer text-left"
+                        onClick={() => {
+                          const tid = contextMenu.thread.id;
+                          setContextMenu(null);
+                          void workspaceStore.setThreadGroup(tid, null);
+                        }}
+                      >
+                        <Ungroup size={13} className="text-[var(--text-muted)]" />
+                        <span>Remove from group</span>
+                      </button>
+                    )}
+                    <div className="my-1 border-t border-[var(--border)]" />
+                  </>
+                )}
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-hover)] cursor-pointer text-left"
+                  onClick={() => {
+                    const t = contextMenu.thread;
+                    setContextMenu(null);
+                    void workspaceStore.updateThread(t.id, { type: "pin", pinned: !t.pinnedAt });
+                  }}
+                >
+                  <Pin size={13} className="text-[var(--text-muted)]" />
+                  <span>{contextMenu.thread.pinnedAt ? "Unpin" : "Pin"}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-hover)] cursor-pointer text-left"
+                  onClick={() => {
+                    const t = contextMenu.thread;
+                    setContextMenu(null);
+                    void workspaceStore.updateThread(t.id, { type: "settle", settled: !t.settledAt });
+                  }}
+                >
+                  <CheckCircle2 size={13} className="text-[var(--text-muted)]" />
+                  <span>{contextMenu.thread.settledAt ? "Un-settle" : "Settle"}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-hover)] cursor-pointer text-left"
+                  onClick={() => {
+                    const t = contextMenu.thread;
+                    setContextMenu(null);
+                    workspaceStore.openThread(t.id, { split: true, focus: true });
+                  }}
+                >
+                  <SplitSquareHorizontal size={13} className="text-[var(--text-muted)]" />
+                  <span>Open in vertical split</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-hover)] cursor-pointer text-left text-[var(--amber)]"
+                  onClick={() => {
+                    const t = contextMenu.thread;
+                    setContextMenu(null);
+                    void workspaceStore.updateThread(t.id, { type: "archive", archived: !t.archivedAt });
+                  }}
+                >
+                  <Archive size={13} />
+                  <span>{contextMenu.thread.archivedAt ? "Restore" : "Archive"}</span>
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-hover)] cursor-pointer text-left"
+                  onClick={() => {
+                    const g = contextMenu.group;
+                    setContextMenu(null);
+                    workspaceStore.openNewThreadInGroup(g);
+                  }}
+                >
+                  <Plus size={13} className="text-[var(--accent)]" />
+                  <span>New thread in group</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-hover)] cursor-pointer text-left"
+                  onClick={() => {
+                    const g = contextMenu.group;
+                    setContextMenu(null);
+                    workspaceStore.openThreadGroupModal({ mode: "edit", group: g });
+                  }}
+                >
+                  <Pencil size={13} className="text-[var(--text-muted)]" />
+                  <span>Edit group…</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-hover)] cursor-pointer text-left text-[var(--red)]"
+                  onClick={() => {
+                    const g = contextMenu.group;
+                    setContextMenu(null);
+                    void workspaceStore.updateGroupForAllMembers(g.id, null);
+                  }}
+                >
+                  <Ungroup size={13} />
+                  <span>Dissolve group</span>
+                </button>
+              </>
+            )}
+          </div>,
+          document.body,
+        )}
     </aside>
   );
 };

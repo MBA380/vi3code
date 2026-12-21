@@ -35,6 +35,8 @@ export type VimAction =
   | { type: "thread.fork" }
   | { type: "thread.markUnread" }
   | { type: "thread.rename" }
+  | { type: "thread.group" }
+  | { type: "thread.ungroup" }
   | { type: "thread.stop" }
   | { type: "thread.yank" }
   | { type: "thread.approve" }
@@ -55,6 +57,7 @@ export type VimAction =
       modal:
         | "fuzzy"
         | "models"
+        | "settings"
         | "usage"
         | "connection"
         | "help"

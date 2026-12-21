@@ -17,6 +17,9 @@ import {
   ThreadSearchModal,
 } from "./Modals";
 import { Sidebar, buildSidebarRows } from "./Sidebar";
+import { Settings } from "./Settings";
+import { ThreadGroupModal } from "./ThreadGroupModal";
+import { useDevicePreferences, loadPreferences } from "../state/preferences";
 import { UsageIndicator } from "./UsageIndicator";
 import { StatusLine } from "./StatusLine";
 import type { FindHandle } from "./TranscriptFind";
@@ -90,6 +93,13 @@ export const App: React.FC = () => {
     return () => window.removeEventListener("blur", onBlur);
   }, []);
 
+  const prefs = useDevicePreferences();
+  useEffect(()=> { void loadPreferences().catch(()=>workspaceStore.pushToast("Could not load device settings","warning")); },[]);
+  useEffect(() => {
+    workspaceStore.setSidebarGrouping(prefs.boringSidebarEnabled === true);
+  }, [prefs.boringSidebarEnabled]);
+  const threadGroupsEnabled = state.serverConfig?.threadGroupsEnabled === true;
+  const groupTintEnabled = prefs.sidebarThreadGroupTint === true;
   const { rows: sidebarRows, indexedThreads } = useMemo(
     () =>
       buildSidebarRows(
@@ -102,6 +112,11 @@ export const App: React.FC = () => {
         state.sidebarViewMode,
         state.workingShelfOpen,
         state.settledShelfOpen,
+        prefs,
+        state.serverConfig?.environmentId,
+        threadGroupsEnabled,
+        state.collapsedGroups,
+        state.primaryThreadId,
       ),
     [
       state.projects,
@@ -113,6 +128,11 @@ export const App: React.FC = () => {
       state.sidebarViewMode,
       state.workingShelfOpen,
       state.settledShelfOpen,
+      prefs,
+      state.serverConfig?.environmentId,
+      threadGroupsEnabled,
+      state.collapsedGroups,
+      state.primaryThreadId,
     ],
   );
 
@@ -262,6 +282,10 @@ export const App: React.FC = () => {
           } else if (parsed.action === "unread") {
             void workspaceStore.updateThread(activeTid, { type: "markUnread" });
             workspaceStore.pushToast("Marked unread", "info");
+          } else if (parsed.action === "group") {
+            workspaceStore.openThreadGroupModal({ mode: "assign", threadId: activeTid });
+          } else if (parsed.action === "ungroup") {
+            void workspaceStore.setThreadGroup(activeTid, null);
           }
           break;
         case "model":
@@ -300,6 +324,9 @@ export const App: React.FC = () => {
         case "demo":
           void workspaceStore.connectDemo();
           workspaceStore.pushToast("Switched to Interactive Sandbox", "info");
+          break;
+        case "settings":
+          workspaceStore.setActiveModal("settings");
           break;
         case "usage":
           workspaceStore.setActiveModal("usage");
@@ -478,6 +505,11 @@ export const App: React.FC = () => {
                 row.project.id,
                 action.type === "fold.close" ? true : action.type === "fold.open" ? false : undefined,
               );
+            } else if (row?.kind === "group") {
+              workspaceStore.toggleGroupCollapsed(
+                row.groupKey,
+                action.type === "fold.close" ? true : action.type === "fold.open" ? false : undefined,
+              );
             } else if (row?.kind === "shelf") {
               workspaceStore.toggleSidebarShelf(
                 row.shelf,
@@ -523,6 +555,8 @@ export const App: React.FC = () => {
           const row = sidebarRows[sidebarCursor];
           if (row?.kind === "project") {
             workspaceStore.toggleProjectCollapsed(row.project.id);
+          } else if (row?.kind === "group") {
+            workspaceStore.toggleGroupCollapsed(row.groupKey);
           } else if (row?.kind === "shelf") {
             workspaceStore.toggleSidebarShelf(row.shelf);
           } else if (row?.kind === "thread") {
@@ -586,6 +620,21 @@ export const App: React.FC = () => {
         case "thread.rename":
           renameFromContext();
           break;
+        case "thread.group": {
+          const row = state.activePane === "sidebar" ? sidebarRows[sidebarCursor] : null;
+          if (row?.kind === "group") {
+            workspaceStore.openThreadGroupModal({ mode: "edit", group: row.group });
+          } else {
+            const t = targetThreadFromContext();
+            if (t) workspaceStore.openThreadGroupModal({ mode: "assign", threadId: t.id });
+          }
+          break;
+        }
+        case "thread.ungroup": {
+          const t = targetThreadFromContext();
+          if (t?.group) void workspaceStore.setThreadGroup(t.id, null);
+          break;
+        }
         case "thread.stop":
           if (focusedThreadId) void workspaceStore.stopThread(focusedThreadId);
           break;
@@ -731,6 +780,11 @@ export const App: React.FC = () => {
         }
         return;
       }
+      if ((event.metaKey || event.ctrlKey) && event.key === ",") {
+        event.preventDefault();
+        workspaceStore.setActiveModal("settings");
+        return;
+      }
       if (state.vimMode === "COMMAND" || state.vimMode === "SEARCH") return;
 
       // Global Alt+v toggles voice dictation from BOTH Normal and Insert modes
@@ -822,6 +876,8 @@ export const App: React.FC = () => {
             collapsedProjects={state.collapsedProjects}
             hostname={state.serverConfig?.hostname}
             rows={sidebarRows}
+            threadGroupsEnabled={threadGroupsEnabled}
+            groupTintEnabled={groupTintEnabled}
           />
         )}
 
@@ -959,8 +1015,18 @@ export const App: React.FC = () => {
         open={state.activeModal === "new-thread" || state.activeModal === "new-worktree"}
         defaultWorktree={state.activeModal === "new-worktree"}
         projects={state.projects}
+        group={state.newThreadGroup}
         onClose={() => workspaceStore.setActiveModal(null)}
       />
+
+      {state.activeModal === "thread-group" && (
+        <ThreadGroupModal
+          request={state.groupModalRequest}
+          threads={state.threads}
+          threadGroupsEnabled={threadGroupsEnabled}
+          onClose={() => workspaceStore.setActiveModal(null)}
+        />
+      )}
 
       <ModelPickerModal
         open={state.activeModal === "models"}
@@ -969,6 +1035,7 @@ export const App: React.FC = () => {
         onClose={() => workspaceStore.setActiveModal(null)}
       />
 
+      {state.activeModal==="settings" && <Settings state={state}/>}
       <ConnectionModal
         open={state.activeModal === "connection"}
         connection={state.connection}

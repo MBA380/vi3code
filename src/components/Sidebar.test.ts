@@ -127,7 +127,9 @@ describe("Sidebar (T3 Code default view + subagent filtering)", () => {
           ? `shelf:${r.shelf}:${r.count}:${r.open}`
           : r.kind === "thread"
             ? `${r.section}:${r.thread.id}`
-            : `project:${r.project.id}`,
+            : r.kind === "group"
+              ? `group:${r.group.id}`
+              : `project:${r.project.id}`,
       ),
     ).toEqual([
       "pinned:t-pin",
@@ -166,7 +168,9 @@ describe("Sidebar (T3 Code default view + subagent filtering)", () => {
           ? `shelf:${r.shelf}:${r.count}:${r.open}`
           : r.kind === "thread"
             ? `${r.section}:${r.thread.id}`
-            : `project:${r.project.id}`,
+            : r.kind === "group"
+              ? `group:${r.group.id}`
+              : `project:${r.project.id}`,
       ),
     ).toEqual([
       "pinned:t-pin",
@@ -205,5 +209,95 @@ describe("sidebar navigation", () => {
     const result = buildSidebarRows([projectA], [alpha, running], [], "running", "", {}, "activity", false);
     expect(result.rows[0]).toMatchObject({ kind: "thread", thread: running, quickIndex: 1 });
     expect(buildSidebarRows([projectA], [alpha], [], "running", "", {}).rows).toEqual([]);
+  });
+});
+
+it("groups repositories while retaining the selected thread's real checkout", () => {
+  const repo = { canonicalKey: "repo", rootPath: "/repo" };
+  const projects = [
+    { ...projectA, workspaceRoot: "/repo", repositoryIdentity: repo },
+    { ...projectA, id: "b", workspaceRoot: "/repo/api", repositoryIdentity: repo },
+    { ...projectA, id: "c", workspaceRoot: "/clone", repositoryIdentity: { ...repo, rootPath: "/clone" } },
+  ];
+  const thread = makeThread({id:"t", title:"Work", projectId:"b"});
+  function rows(mode:"repository"|"repository_path"|"separate") {
+    return buildSidebarRows(projects,[thread],[],"all","",{},"tree",true,false,{sidebarProjectGroupingMode:mode}).rows;
+  }
+  expect(rows("repository").filter(r=>r.kind==="project")).toHaveLength(1);
+  expect(rows("repository").find(r=>r.kind==="thread")?.project?.id).toBe("b");
+  expect(rows("repository_path").filter(r=>r.kind==="project")).toHaveLength(2);
+  expect(rows("separate").filter(r=>r.kind==="project")).toHaveLength(3);
+  const separate = buildSidebarRows(projects,[thread],[],"all","",{},"tree",true,false,{
+    sidebarProjectGroupingOverrides:{"dev:/repo/api":"separate"},
+  },"dev");
+  expect(separate.rows.filter(r=>r.kind==="project")).toHaveLength(2);
+});
+
+describe("Thread groups (Labs → Thread groups)", () => {
+  const groupA = {
+    id: "grp-auth",
+    name: "Auth Refactor",
+    icon: { kind: "lucide" as const, name: "shield", color: "violet" as const },
+  };
+  const t1 = makeThread({ id: "t1", title: "Latest grouped", updatedAt: "2026-12-20T12:00:00Z", group: groupA });
+  const t2 = makeThread({ id: "t2", title: "Solo middle", updatedAt: "2026-12-20T11:00:00Z" });
+  const t3 = makeThread({ id: "t3", title: "Older grouped", updatedAt: "2026-12-20T10:00:00Z", group: groupA });
+
+  it("keeps threads flat when threadGroupsEnabled is false", () => {
+    const res = buildSidebarRows([projectA], [t1, t2, t3], [], "all", "", {}, "activity", true, false, {}, undefined, false);
+    expect(res.rows.some((r) => r.kind === "group")).toBe(false);
+    expect(res.indexedThreads.map((t) => t.id)).toEqual(["t1", "t2", "t3"]);
+  });
+
+  it("clusters grouped threads under their group header positioned at the newest member", () => {
+    const res = buildSidebarRows([projectA], [t1, t2, t3], [], "all", "", {}, "activity", true, false, {}, undefined, true);
+    expect(
+      res.rows.map((r) =>
+        r.kind === "group"
+          ? `group:${r.group.id}:${r.count}:${r.collapsed}`
+          : r.kind === "thread"
+            ? `thread:${r.thread.id}:${r.isLastInGroup ? "last" : "mid"}`
+            : r.kind,
+      ),
+    ).toEqual([
+      "group:grp-auth:2:false",
+      "thread:t1:mid",
+      "thread:t3:last",
+      "thread:t2:mid",
+    ]);
+    expect(res.indexedThreads.map((t) => t.id)).toEqual(["t1", "t3", "t2"]);
+  });
+
+  it("collapses a group while keeping the currently active thread visible", () => {
+    const res = buildSidebarRows(
+      [projectA],
+      [t1, t2, t3],
+      [],
+      "all",
+      "",
+      {},
+      "activity",
+      true,
+      false,
+      {},
+      undefined,
+      true,
+      { "active:grp-auth": true },
+      "t3",
+    );
+    expect(
+      res.rows.map((r) =>
+        r.kind === "group"
+          ? `group:${r.group.id}:${r.collapsed}:${r.hasVisibleMembers}`
+          : r.kind === "thread"
+            ? `thread:${r.thread.id}:${r.quickIndex}:${r.isLastInGroup ? "last" : "mid"}`
+            : r.kind,
+      ),
+    ).toEqual([
+      "group:grp-auth:true:true",
+      "thread:t3:1:last",
+      "thread:t2:2:mid",
+    ]);
+    expect(res.indexedThreads.map((t) => t.id)).toEqual(["t3", "t2"]);
   });
 });

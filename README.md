@@ -26,15 +26,33 @@ Follow the shortcuts along the bottom to search a conversation, open a second th
   - **Command-Palette New-Thread Picker (`Space n` / `n`)** — Instant project selector with `No project` (`Ctrl+Alt+N` via `projects.ensureScratch`), monogrammed projects (`Ctrl+1`–`9`), and `Local`/`Worktree` toggle (`Space w` defaults to Worktree).
 - **Full T3 Code Core Feature Parity** —
   - **Rich Chat, Graphs & Media** — Inline **Mermaid** diagrams (`flowchart`, `sequenceDiagram`, `erDiagram`, `xychart-beta`, etc. with Diagram/Source toggle, copy, and zoom), sandboxed **`html_render`** interactive charts/visualizations, **MCP Apps**, persisted & tool-output **images/video/audio** with lightbox, live streaming command output, **Proposed Plan** ("Implement Plan"), **Ask-User** questionnaires, **Approval** cards (`accept` / `acceptForSession` / `acceptAlways` / `decline` / `cancel`), masked **Secret Request** forms, and **Checkpoint Rollback**.
-  - **Native Voice Dictation** — Built-in composer Mic button capturing 16 kHz mono Float32 PCM directly to T3 Code's `/api/voice/transcribe` (with automatic cloud provider & Web Speech API fallback).
+  - **Voice notes and dictation** — Record 16 kHz WAV attachments for audio-capable models, or dictate into the composer.
   - **Native Embedded Browser (`gb` / `Space b`)** — Full Electron `<webview>` inside T3 Code Desktop (`window.desktopBridge.preview`) with multi-tab browsing, `serverTab` session sync, live `subscribePreviewEvents` agent previews, element picker annotations, screenshot capture, zoom, DevTools, and standalone iframe fallback.
   - **Unified 4-Tab Inspector (`gd` / `gf` / `gb` / `gt`)** — **Diff & Git VCS** (working-tree / branch-range / commit log diffs, Pull, Commit, Commit+Push, Commit+Push+PR, Branch switcher/creator), **Files & Ripgrep Search** (`Space g`, file viewer, Open in Editor), **Browser**, and **Multi-Tab PTY Terminal** (`@xterm/xterm` with live theme sync, server metadata rediscovery, and chunked large-paste support).
   - **Redesigned Model & Options Picker (`Space m`)** — Fuzzy-filterable provider/model list with dedicated **Model Options** (`select` + `boolean` reasoning/effort descriptors) and provider-aware **Runtime Mode** pills.
 - **Spatial Pane Switching & Split Worktrees** — Move across **Sidebar**, **Primary Thread (`P1`)**, **Split Thread (`P2`)**, and **Inspector Drawer** using `Ctrl+h/j/k/l` or `Ctrl+w h/j/k/l`, with responsive **niri** narrow-tile overlay drawers and native Desktop `titleBarOverlay` close-button clearance.
-- **Zero-Fork Maintenance** — Speaks T3 Code's `/ws?orchestrationProtocol=2` Effect-RPC JSON wire protocol directly, renders unknown future turn-item types gracefully, and includes `pnpm check:upstream` to verify all **43 RPC methods** against `pingdotgg/t3code`.
+- **Zero-Fork Maintenance** — Speaks T3 Code's `/ws?orchestrationProtocol=2` Effect-RPC JSON wire protocol directly, renders unknown future turn-item types gracefully, and includes `pnpm check:upstream` to verify all **46 RPC methods** against `pingdotgg/t3code`.
 - **4 Theme-Harmonized Palettes** — `tokyo-night`, `catppuccin`, `gruvbox`, and `obsidian` (`:theme <name>`), applied consistently across prose, inline code, modals, and the integrated PTY terminal.
 
 ---
+
+## Settings and Thread Groups
+
+Open the sidebar gear, press `Space ,`, or run `:settings`.
+
+- **Thread groups** shares T3 Code’s **Labs → Thread groups** server setting (`threadGroupsEnabled`). When enabled, related threads (including forks, agent-started threads, and manually grouped threads) cluster into collapsible sidebar groups. Right-click any thread (or press `m` in the sidebar / `Space T` / `:group`) to **Add to group…**, **Move to group…**, **Create a new group** (with icon, emoji, or monogram and the 18-color palette), **Edit** or **Dissolve** a group, or **Remove from group** (`U` / `:ungroup`).
+- **Group color background** shares T3 Code’s **Labs → Group color background** (`sidebarThreadGroupTint`) preference to tint each thread group and its member rows with the group’s icon color.
+- **Boring sidebar (group by project)** shares T3 Code’s **Labs → Boring sidebar** preference (`M` to toggle) to organize threads by repository, repository-relative path, or separate project while keeping each thread in its original checkout.
+
+On desktop, **T3 Code settings** opens the installed app’s own settings pages. Server settings apply through T3 Code. vi3code also reads project and thread defaults, sidebar grouping and sorting, chat width, send shortcuts, follow-up behavior, usage display, and voice preferences. Some options are specific to the bundled interface, including its keybindings and appearance. Use vi3code’s own theme and Vim controls for those.
+
+The production build finds the installed T3 desktop archive on common Linux, macOS and Windows paths. Set `T3CODE_ASAR` to your trusted installation’s absolute `resources/app.asar` path if needed. Run `pnpm build` again after updating T3. The matching client assets stay in your local, ignored `dist/` directory. Sandbox, remote-only and development sessions use vi3code’s own controls.
+
+## Voice notes
+
+Press `Alt+v` to record. A live waveform appears above the composer. Press it again to preview the recording, or press `Esc` to discard it. You can play, seek, remove, send or queue a voice note. The recording stays in the draft until you send it.
+
+**Raw audio** uses a WAV file when T3 reports that the selected model supports audio. Otherwise the microphone uses dictation. Turn off Raw audio to always dictate. Dictation can use the server’s configured cloud speech providers if local transcription fails.
 
 ## Usage indicator
 
@@ -155,6 +173,7 @@ Open `http://127.0.0.1:5173` in any browser:
 | **Sidebar** | `Tab` / `Shift+Tab` | Cycle sidebar filters forward / backward |
 | **Sidebar** | `n` / `W` | Open New Thread project picker (Local / Worktree) |
 | **Sidebar** | `p` / `s` / `dd` / `D` / `r` | Pin / Settle / Archive / Delete / Rename thread |
+| **Sidebar** | `m` / `U` | Add or move to thread group / Remove from group |
 | **Sidebar** | `M` / `f` / `/` | Toggle Default vs Project Tree / Cycle filter / Live filter |
 | **Thread** | `i` / `a` / `o` / `I` | Enter `INSERT` mode in prompt composer |
 | **Thread** | `yy` / `Y` | Yank focused message, workgroup summary, diff, or output |
@@ -165,7 +184,7 @@ Open `http://127.0.0.1:5173` in any browser:
 | **Terminal** | `i` / `a` / `Enter` | Focus terminal and start typing (`INSERT` mode) |
 | **Terminal** | `Shift+Esc` or `Ctrl+\ Ctrl+n` | Unfocus terminal back to Inspector `NORMAL` mode |
 | **Terminal** | `Ctrl+h` | Jump straight out of terminal back to the chat pane |
-| **Global** | `Alt+v` (or `Space V` / `:voice`) | Toggle voice dictation (works in Normal & Insert modes) |
+| **Global** | `Alt+v` (or `Space V` / `:voice`) | Start or stop a voice note or dictation in Normal or Insert mode |
 
 ### Leader (`Space`) & `:ex` Commands
 
@@ -183,10 +202,12 @@ Press `Space` to see the shortcuts. Type the next key or click an action in the 
 | `Space v` | `:vsplit` / `:close` / `:zen` | Split workspace / close split / toggle Zen mode |
 | `Space d` / `Space t` | `:diff` / `:files` / `:term` | Toggle Diff / Files / PTY Terminal inspector |
 | `Space e` | — | Toggle sidebar explorer |
+| `Space ,` or `Ctrl+,` | `:settings` | Settings and project grouping |
 | `Space u` | `:usage` | Configure the bottom usage indicator |
 | `Space m` | `:model` | Open Model, Provider & Reasoning/Option picker |
 | `Space p` | `:mode plan` / `:mode default` | Toggle Plan vs Default interaction mode |
 | `Space s` | `:settle` / `:archive` / `:pin` | Triage current thread |
+| `Space T` | `:group` / `:ungroup` | Add/move thread to a Thread Group or ungroup it |
 | `Space c` | `:connect [url]` / `:demo` | Connect to T3 Code server or Interactive Sandbox |
 | `?` or `Space ?` | `:help` | Open full keybinding cheatsheet |
 | — | `:theme tokyo-night\|catppuccin\|gruvbox\|obsidian` | Switch color theme |
@@ -237,7 +258,7 @@ vi3code/
 pnpm dev             # Start dev server (with T3 Code Desktop plugin) on 127.0.0.1:5173
 pnpm build           # Type-check and build production bundle to dist/
 pnpm test            # Run Vitest suite (tests covering Vim engine, :ex parser, voice, sidebar, protocol v2)
-pnpm check:upstream  # Verify protocol v2 & all 43 RPC methods against pingdotgg/t3code main
+pnpm check:upstream  # Verify protocol v2 & all 46 RPC methods against pingdotgg/t3code main
 ```
 
 ## License

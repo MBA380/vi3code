@@ -1,3 +1,4 @@
+import { updatePreferences } from "./preferences";
 import { useSyncExternalStore } from "react";
 import { collectFoldableIds } from "../components/transcriptRows";
 import { DemoBackend } from "../protocol/demoBackend";
@@ -15,6 +16,7 @@ import type {
   RuntimeMode,
   ServerConfigSnapshot,
   ShellEvent,
+  ThreadGroup,
   ThreadProjection,
   ThreadRunRecord,
   ThreadShell,
@@ -51,6 +53,7 @@ export type ActiveModal =
   | null
   | "fuzzy"
   | "models"
+  | "settings"
   | "usage"
   | "connection"
   | "help"
@@ -59,7 +62,14 @@ export type ActiveModal =
   | "rename"
   | "add-project"
   | "git-branch"
-  | "thread-search";
+  | "thread-search"
+  | "thread-group";
+
+export interface ThreadGroupModalRequest {
+  readonly mode: "assign" | "edit";
+  readonly threadId?: string;
+  readonly group?: ThreadGroup;
+}
 
 export interface WorkspaceState {
   readonly composerInjections: Readonly<Record<string, {
@@ -89,8 +99,11 @@ export interface WorkspaceState {
   readonly sidebarSearch: string;
   readonly sidebarCursor: number;
   readonly collapsedProjects: Readonly<Record<string, boolean>>;
+  readonly collapsedGroups: Readonly<Record<string, boolean>>;
   readonly workingShelfOpen: boolean;
   readonly settledShelfOpen: boolean;
+  readonly groupModalRequest: ThreadGroupModalRequest | null;
+  readonly newThreadGroup: ThreadGroup | null;
   readonly itemCursorByPane: Readonly<{ primary: number; secondary: number }>;
   readonly expandedItems: Readonly<Record<string, boolean>>;
   readonly inspectorOpen: boolean;
@@ -493,6 +506,7 @@ class WorkspaceStore {
   private pendingResync = new Map<string, ReturnType<typeof setTimeout>>();
   private pendingRollbacks = new Map<string, { threadId: string; checkpointId: string }>();
   private threadSubs = new Map<string, () => void>();
+  private unsubServerConfig: (() => void) | null = null;
 
   constructor() {
     const theme = loadSavedTheme();
@@ -533,8 +547,11 @@ class WorkspaceStore {
       sidebarSearch: "",
       sidebarCursor: 0,
       collapsedProjects: {},
+      collapsedGroups: {},
       workingShelfOpen: true,
       settledShelfOpen: false,
+      groupModalRequest: null,
+      newThreadGroup: null,
       itemCursorByPane: { primary: LATEST_ROW, secondary: LATEST_ROW },
       expandedItems: {},
       inspectorOpen: false,
@@ -712,6 +729,11 @@ class WorkspaceStore {
       if (gen !== this.connectionGen) return;
       this.handleShellEvent(event);
     });
+
+    this.unsubServerConfig = adapter.subscribeServerConfig?.((serverConfig) => {
+      if (gen !== this.connectionGen) return;
+      this.setState({ serverConfig });
+    }) ?? null;
   }
 
   disconnect(): void {
@@ -725,6 +747,8 @@ class WorkspaceStore {
     this.pendingRouteThreadId = null;
     this.unsubShell?.();
     this.unsubShell = null;
+    this.unsubServerConfig?.();
+    this.unsubServerConfig = null;
     for (const unsub of this.threadSubs.values()) unsub();
     this.threadSubs.clear();
     this.lastResync.clear();
@@ -1188,12 +1212,42 @@ class WorkspaceStore {
     });
   }
 
+  async refreshSettings() {
+    const backend = this.backend;
+    if (!backend) return;
+    const serverConfig = await backend.getServerConfig(true);
+    if (this.backend === backend) this.setState({serverConfig});
+  }
+
+  async setThreadGroupsEnabled(enabled: boolean): Promise<void> {
+    const backend = this.backend;
+    if (!backend?.updateServerSettings) {
+      this.pushToast("Server settings cannot be updated on this connection", "warning");
+      return;
+    }
+    try {
+      await backend.updateServerSettings({ threadGroupsEnabled: enabled });
+      const serverConfig = await backend.getServerConfig(true);
+      if (this.backend === backend) this.setState({ serverConfig });
+      this.pushToast(enabled ? "Thread groups enabled" : "Thread groups disabled", "success");
+    } catch (err) {
+      this.pushToast(
+        `Could not update Thread groups: ${err instanceof Error ? err.message : String(err)}`,
+        "error",
+      );
+    }
+  }
+
+  setSidebarGrouping(enabled: boolean): void {
+    const sidebarViewMode = enabled ? "tree" : "activity";
+    if (this.state.sidebarViewMode !== sidebarViewMode) this.setState({sidebarViewMode, sidebarCursor:0});
+  }
+
   toggleSidebarViewMode(): void {
-    this.setState((prev) => {
-      const next: SidebarViewMode = prev.sidebarViewMode === "tree" ? "activity" : "tree";
-      this.pushToast(`Sidebar → ${next === "activity" ? "Activity Feed" : "Project Tree"}`, "info");
-      return { ...prev, sidebarViewMode: next, sidebarCursor: 0 };
-    });
+    const enabled = this.state.sidebarViewMode !== "tree";
+    this.setSidebarGrouping(enabled);
+    void updatePreferences({boringSidebarEnabled:enabled}).catch(()=>
+      this.pushToast("Could not save sidebar grouping","warning"));
   }
 
   setSidebarFilter(sidebarFilter: SidebarFilter): void {
@@ -1220,6 +1274,16 @@ class WorkspaceStore {
       collapsedProjects: {
         ...prev.collapsedProjects,
         [projectId]: force !== undefined ? force : !prev.collapsedProjects[projectId],
+      },
+    }));
+  }
+
+  toggleGroupCollapsed(groupKey: string, force?: boolean): void {
+    this.setState((prev) => ({
+      ...prev,
+      collapsedGroups: {
+        ...prev.collapsedGroups,
+        [groupKey]: force !== undefined ? force : !prev.collapsedGroups[groupKey],
       },
     }));
   }
@@ -1369,7 +1433,20 @@ class WorkspaceStore {
   }
 
   setActiveModal(activeModal: ActiveModal): void {
-    this.setState({ activeModal });
+    this.setState((prev) => ({
+      ...prev,
+      activeModal,
+      ...(activeModal !== "thread-group" ? { groupModalRequest: null } : {}),
+      ...(activeModal !== "new-thread" && activeModal !== "new-worktree" ? { newThreadGroup: null } : {}),
+    }));
+  }
+
+  openThreadGroupModal(request: ThreadGroupModalRequest): void {
+    this.setState({ activeModal: "thread-group", groupModalRequest: request });
+  }
+
+  openNewThreadInGroup(group: ThreadGroup): void {
+    this.setState({ activeModal: "new-thread", newThreadGroup: group });
   }
 
   setTheme(theme: ThemeId): void {
@@ -1591,7 +1668,7 @@ class WorkspaceStore {
     }
   }
 
-  async launchScratchThread(options?: { readonly worktree?: boolean }): Promise<void> {
+  async launchScratchThread(options?: { readonly worktree?: boolean; readonly group?: ThreadGroup }): Promise<void> {
     const backend = this.backend;
     if (!backend) return;
     try {
@@ -1612,6 +1689,7 @@ class WorkspaceStore {
         projectId,
         title: "",
         worktree: Boolean(options?.worktree),
+        ...(options?.group ? { group: options.group } : {}),
       });
     } catch (err) {
       this.pushToast(`Launch failed: ${err instanceof Error ? err.message : String(err)}`, "error");
@@ -1776,6 +1854,55 @@ class WorkspaceStore {
     } catch (err) {
       this.pushToast(`Update failed: ${err instanceof Error ? err.message : String(err)}`, "error");
     }
+  }
+
+  async setThreadGroup(threadId: string, group: ThreadGroup | null): Promise<boolean> {
+    const backend = this.backend;
+    if (!backend) return false;
+    const thread = this.getThreadById(threadId);
+    try {
+      await backend.updateThread(threadId, {
+        type: "group",
+        group,
+        expectedGroup: thread?.group ?? null,
+      });
+      if (group) this.pushToast(`Moved to group "${group.name}"`, "success");
+      else this.pushToast("Removed from group", "info");
+      return true;
+    } catch (err) {
+      this.pushToast(
+        `Group update failed: ${err instanceof Error ? err.message : String(err)}`,
+        "error",
+      );
+      return false;
+    }
+  }
+
+  async updateGroupForAllMembers(groupId: string, nextGroup: ThreadGroup | null): Promise<boolean> {
+    const backend = this.backend;
+    if (!backend) return false;
+    const members = this.state.threads.filter((t) => !t.deletedAt && !t.archivedAt && t.group?.id === groupId);
+    if (members.length === 0) return true;
+    let failed = 0;
+    await Promise.all(
+      members.map((t) =>
+        backend
+          .updateThread(t.id, {
+            type: "group",
+            group: nextGroup,
+            expectedGroup: t.group ?? null,
+          })
+          .catch(() => {
+            failed += 1;
+          }),
+      ),
+    );
+    if (failed > 0) {
+      this.pushToast(`Could not update ${failed} thread(s) in group`, "error");
+      return false;
+    }
+    this.pushToast(nextGroup ? `Updated group "${nextGroup.name}"` : "Dissolved thread group", "success");
+    return true;
   }
 }
 

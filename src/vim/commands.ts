@@ -4,7 +4,7 @@ export type ParsedCommand =
   | { kind: "new"; title?: string; worktree: boolean }
   | { kind: "split"; action: "vsplit" | "close" | "zen" }
   | { kind: "inspector"; tab: InspectorTab | "close" }
-  | { kind: "thread"; action: "archive" | "settle" | "unsettle" | "pin" | "stop" | "rename" | "fork" | "delete" | "unread"; arg?: string }
+  | { kind: "thread"; action: "archive" | "settle" | "unsettle" | "pin" | "stop" | "rename" | "fork" | "delete" | "unread" | "group" | "ungroup"; arg?: string }
   | { kind: "browser"; url?: string }
   | { kind: "grep"; query?: string }
   | { kind: "project"; action: "add"; path?: string }
@@ -12,6 +12,7 @@ export type ParsedCommand =
   | { kind: "model"; query?: string }
   | { kind: "mode"; mode: "plan" | "default" }
   | { kind: "theme"; theme?: ThemeId }
+  | { kind: "settings" }
   | { kind: "usage" }
   | { kind: "voice" }
   | { kind: "connect"; url?: string }
@@ -51,13 +52,16 @@ const definitions: [string, string, string][] = [
   ["pin", "", "Toggle pin"],
   ["stop", "", "Stop thread"],
   ["rename", "<title>", "Rename thread"],
+  ["group", "", "Add or move thread to a group"],
+  ["ungroup", "", "Remove thread from its group"],
   ["model m", "[query]", "Choose a model"],
   ["mode", "plan|default", "Set interaction mode"],
   ["plan", "", "Enter plan mode"],
   ["default", "", "Enter default mode"],
   ["theme", "[" + themes.join("|") + "]", "Choose a theme"],
+  ["settings", "", "Open settings"],
   ["usage", "", "Configure the usage indicator"],
-  ["voice", "", "Toggle voice dictation"],
+  ["voice", "", "Toggle voice input"],
   ["connect", "[url]", "Connect to a server"],
   ["demo", "", "Enter demo mode"],
   ["help h", "", "Show help"],
@@ -140,11 +144,14 @@ export function parseExCommand(raw: string): ParsedCommand {
     case "unsettle":
     case "pin":
     case "stop":
+    case "group":
+    case "ungroup":
       return { kind: "thread", action: command };
     case "plan":
     case "default":
       return { kind: "mode", mode: command };
     case "demo":
+    case "settings":
     case "usage":
     case "voice":
     case "help":

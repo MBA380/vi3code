@@ -127,6 +127,8 @@ export interface DesktopPreviewBridge {
 }
 
 export interface DesktopBridge {
+  readonly getClientSettings?: () => Promise<import("../state/preferences").DevicePreferences | null>;
+  readonly setClientSettings?: (prefs: import("../state/preferences").DevicePreferences) => Promise<void>;
   readonly isCustomFrontend?: () => boolean;
   readonly restoreBundledFrontend?: () => Promise<void>;
   readonly chooseCustomFrontend?: () => Promise<void>;
@@ -187,6 +189,7 @@ export interface ProviderModelOption {
 }
 
 export interface ProviderModelInfo {
+  readonly supportsAudioInput?: boolean;
   readonly id: string;
   readonly label?: string;
   readonly favorite?: boolean;
@@ -208,7 +211,14 @@ export interface FavoriteModelRef {
   readonly model: string;
 }
 
+export interface ThreadDefaults {
+  defaultRuntimeMode?: RuntimeMode;
+  defaultModelSelection?: ModelSelection | null;
+  defaultThreadEnvMode?: "local" | "worktree" | null;
+}
 export interface ServerConfigSnapshot {
+  readonly defaults?: ThreadDefaults;
+  readonly projectDefaults?: Record<string,ThreadDefaults>;
   readonly environmentId?: string;
   readonly label?: string;
   readonly cwd?: string;
@@ -216,6 +226,8 @@ export interface ServerConfigSnapshot {
   readonly availableEditors?: ReadonlyArray<string>;
   readonly usageProviders?: readonly UsageProvider[];
   readonly favoriteModels?: ReadonlyArray<FavoriteModelRef>;
+  readonly threadGroupsEnabled?: boolean;
+  readonly threadGroupsSupported?: boolean;
   readonly providers: ReadonlyArray<ServerProviderInfo>;
 }
 
@@ -235,6 +247,7 @@ export interface ProjectScript {
 }
 
 export interface ProjectShell {
+  readonly repositoryIdentity?: {canonicalKey:string; rootPath?:string; displayName?:string; origin?:{canonicalKey:string;displayName?:string}} | null;
   readonly id: string;
   readonly title: string;
   readonly workspaceRoot: string;
@@ -295,6 +308,37 @@ export interface ThreadLineage {
   readonly workflowStep?: boolean;
 }
 
+export type ThreadGroupColor =
+  | "gray"
+  | "red"
+  | "orange"
+  | "amber"
+  | "yellow"
+  | "lime"
+  | "green"
+  | "emerald"
+  | "teal"
+  | "cyan"
+  | "sky"
+  | "blue"
+  | "indigo"
+  | "violet"
+  | "purple"
+  | "fuchsia"
+  | "pink"
+  | "rose";
+
+export type ThreadGroupIcon =
+  | { readonly kind: "lucide"; readonly name: string; readonly color: ThreadGroupColor }
+  | { readonly kind: "emoji"; readonly emoji: string }
+  | { readonly kind: "monogram"; readonly text: string; readonly color: ThreadGroupColor };
+
+export interface ThreadGroup {
+  readonly id: string;
+  readonly name: string;
+  readonly icon?: ThreadGroupIcon;
+}
+
 export interface ThreadShell {
   readonly id: string;
   readonly projectId: string;
@@ -309,6 +353,7 @@ export interface ThreadShell {
   readonly branchPullRequest?: ThreadLinkedPullRequest | null;
   readonly issues?: ReadonlyArray<ThreadIssueLink>;
   readonly lineage?: ThreadLineage;
+  readonly group?: ThreadGroup | null;
   readonly status: ThreadRunStatus;
   readonly activeRunId?: string | null;
   readonly latestRunId?: string | null;
@@ -933,6 +978,7 @@ export interface LaunchThreadOptions {
   readonly modelSelection?: ModelSelection;
   readonly runtimeMode?: RuntimeMode;
   readonly interactionMode?: "default" | "plan";
+  readonly group?: ThreadGroup;
 }
 
 export type AssetResourceRequest =
@@ -969,8 +1015,10 @@ export interface BackendAdapter {
   connect(): Promise<void>;
   disconnect(): void;
   subscribeUsage?(onUpdate: (providers: readonly UsageProvider[]) => void): () => void;
+  subscribeServerConfig?(onUpdate: (config: ServerConfigSnapshot) => void): () => void;
   refreshUsage?(fresh: boolean): Promise<void>;
-  getServerConfig(): Promise<ServerConfigSnapshot>;
+  getServerConfig(refresh?: boolean): Promise<ServerConfigSnapshot>;
+  updateServerSettings?(patch: Record<string, unknown>): Promise<void>;
   subscribeShell(onEvent: (event: ShellEvent) => void): () => void;
   subscribeThread(threadId: string, onEvent: (event: ThreadStreamEvent) => void): () => void;
   getTurnItem(threadId: string, itemId: string): Promise<TurnItem | null>;
@@ -1041,6 +1089,7 @@ export interface BackendAdapter {
       | { readonly type: "archive"; readonly archived: boolean }
       | { readonly type: "markUnread" }
       | { readonly type: "rename"; readonly title: string }
+      | { readonly type: "group"; readonly group: ThreadGroup | null; readonly expectedGroup?: ThreadGroup | null }
       | { readonly type: "model"; readonly modelSelection: ModelSelection }
       | { readonly type: "runtimeMode"; readonly mode: RuntimeMode }
       | { readonly type: "interactionMode"; readonly mode: "default" | "plan" }

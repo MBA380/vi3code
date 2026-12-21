@@ -431,3 +431,37 @@ button:focus-visible, a:focus-visible {
   .vi-quota-period, .vi-quota-trigger > svg:last-child { display: none; }
   .vi-quota-track { width: 55px; }
 }
+
+/* Keep native option lists readable on systems with a light desktop palette. */
+select, option { color-scheme: dark; }
+option { background: var(--bg-panel); color: var(--text-primary); }
+.vi-settings {
+  margin: auto; width: min(480px,95vw); max-height: 90dvh;
+  background: var(--bg-panel); color: var(--text-primary);
+  border: 1px solid var(--border); border-radius: 18px;
+  box-shadow: 0 14px 60px #0005; font-size: 14px;
+}
+.vi-settings::backdrop { background: #0006; backdrop-filter: blur(3px); }
+.vi-settings-native { width: 98vw; max-width: 98vw; height: 96dvh; max-height: 96dvh; }
+.vi-settings h3 { margin: 18px 0 6px; font-size: 12px; font-weight: 600; color: var(--accent); }
+.vi-settings label,.vi-settings-link { display: flex; align-items: center; gap: 12px; padding: 10px 6px; width: 100%; }
+.vi-settings label { border-bottom: 1px solid var(--border); justify-content: space-between; }
+.vi-settings small { display: block; margin-top: 3px; max-width: 34ch; color: var(--text-muted); }
+.vi-settings-link { border-radius: 8px; cursor: pointer; }
+.vi-settings-link:hover { background: var(--bg-hover); }
+.vi-settings-link > :last-child { margin-left: auto; color: var(--text-muted); font-size: 12px; }
+.vi-settings select { padding: 6px; background: var(--bg-elevated); border-radius: 8px; }
+.vi-settings input { appearance: none; width: 34px; height: 19px; background: var(--text-muted); border-radius: 12px; cursor: pointer; flex-shrink: 0; }
+.vi-settings input:checked { background: var(--accent); }
+.vi-settings input::after { content: ""; display: block; width: 13px; height: 13px; margin: 3px; background: var(--bg-app); border-radius: 50%; }
+.vi-settings input:checked::after { transform: translateX(15px); }
+.vi-wave { display:flex; height: 24px; gap: 1.5px; align-items:center; }
+.vi-wave i { background: currentColor; flex: 1; border-radius: 3px; transition: height 85ms; }
+.vi-live { width: min(202px,85%); margin: 0 auto 8px; border-radius: 20px; padding: 3px 10px; background: var(--bg-elevated); border: 1px solid var(--border); }
+.vi-note { display:inline-flex; flex: none; align-items:center; gap: 9px; padding: 8px 15px 8px 8px; font-size:12px;
+  font-variant-numeric:tabular-nums; border-radius: 32px; background: var(--accent); color: var(--bg-app); width: 240px; max-width: 100%; }
+.vi-note-draft { background:var(--accent-soft);color:var(--accent);padding:4px 10px 4px 4px; }
+.vi-note button { display:grid; place-items:center; cursor:pointer; }
+.vi-note button:first-of-type { background:var(--bg-app); color:var(--accent); width:32px; height:32px; border-radius:50%; }
+.vi-note-draft button:first-of-type { background:var(--accent);color:var(--bg-app); }
+.vi-note span:has(input:focus-visible) { outline: solid 1px; }

@@ -1,9 +1,12 @@
+import { AudioNote, Wave } from "./AudioNote";
+import { rawAudioChoice, devicePreferences, useDevicePreferences } from "../state/preferences";
+import { PermissionMenu } from "./PermissionMenu";
 import React, { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   ArrowDown,
   Brain,
   ClipboardList,
-  Shield,
+
   SquarePen,
   Search,
   Pencil,
@@ -26,9 +29,9 @@ import type {
   ThreadProjection,
   ThreadShell,
 } from "../protocol/types";
-import { RUNTIME_MODE_LABELS, LATEST_ROW, deriveThreadExecution, workspaceStore } from "../state/store";
+import { LATEST_ROW, deriveThreadExecution, workspaceStore } from "../state/store";
 import {
-  PcmVoiceRecorder,
+  PcmVoiceRecorder, recordingAttachment,
   isBrowserSpeechAvailable,
   startBrowserSpeech,
   type BrowserSpeechHandle,
@@ -284,19 +287,29 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
       reader.readAsDataURL(file);
     }
   }
-  const canSend =
+  const [voiceState, setVoiceState] = useState<"idle" | "starting" | "recording" | "transcribing">("idle");
+  const [levels,setLevels]=useState<number[]>(Array(48).fill(0));
+  const captureRaw=useRef(false);
+  const preferences=useDevicePreferences();
+  const width = preferences.chatWidth==="full"?"100%":preferences.chatWidth==="wide"?1024:760;
+  const requiresModifier = preferences.sendShortcut==="mod-enter" ||
+    (preferences.sendShortcut==="mod-enter-multiline" && draft.includes("\n"));
+  const defaultSteer = running && preferences.followUpBehavior==="steer";
+  const recordingNote = voiceState==="recording" && captureRaw.current;
+  const canSend = (voiceState==="idle" || recordingNote) &&
     !sending &&
-    (!!draft.trim() || attachments.length > 0) &&
+    (recordingNote || !!draft.trim() || attachments.length > 0) &&
     attachments.every((a) => a.dataUrl);
-  const handleSend = async (steer = false) => {
+  const handleSend = async (steer = defaultSteer) => {
     if (!thread || !canSend || readDraft().sending) return;
     const input = textareaRef.current;
-    const pending = { draft, attachments, sending: true };
+    if(recordingNote && !await toggleVoiceDictation())return;
+    const pending = { ...readDraft(), sending: true };
     saveDraft(draftKey, pending);
     try {
-      const ok: unknown = await workspaceStore.sendMessage(thread.id, draft, {
+      const ok: unknown = await workspaceStore.sendMessage(thread.id, pending.draft, {
         steer,
-        attachments,
+        attachments: pending.attachments,
       });
       // Preserve edits made while awaiting the backend.
       if (ok !== true || readDraft() !== pending) return;
@@ -331,8 +344,6 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
     workspaceStore.clearFocusComposerRequest(focusRequest.nonce);
   }, [active, threadId, focusRequest, textareaRef]);
 
-  // Voice dictation state (T3 Code native /api/voice/transcribe + Web Speech fallback)
-  const [voiceState, setVoiceState] = useState<"idle" | "recording" | "transcribing">("idle");
   const [voiceSecs, setVoiceSecs] = useState(0);
   const pcmRecorderRef = useRef<PcmVoiceRecorder | null>(null);
   const browserSpeechRef = useRef<BrowserSpeechHandle | null>(null);
@@ -349,9 +360,25 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
   useEffect(() => {
     return () => {
       void pcmRecorderRef.current?.cancel();
+      pcmRecorderRef.current=null;
       browserSpeechRef.current?.cancel();
     };
   }, []);
+
+  useEffect(()=>{
+    if(voiceState!=="recording" || !active)return;
+    function discard(e:KeyboardEvent) {
+      if(e.key!=="Escape" || workspaceStore.getState().activeModal)return;
+      e.preventDefault();e.stopImmediatePropagation();
+      void pcmRecorderRef.current?.cancel();
+      pcmRecorderRef.current=null;
+      browserSpeechRef.current?.cancel();
+      browserSpeechRef.current=null;
+      setVoiceState("idle");
+    }
+    window.addEventListener("keydown",discard,true);
+    return ()=>window.removeEventListener("keydown",discard,true);
+  },[voiceState,active]);
 
   const appendDictatedText = (spoken: string) => {
     const cleaned = spoken.trim();
@@ -373,7 +400,7 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
   };
 
   const toggleVoiceDictation = async () => {
-    if (voiceState === "transcribing") return;
+    if (voiceState === "starting" || voiceState === "transcribing") return;
     if (voiceState === "recording") {
       setVoiceState("transcribing");
       try {
@@ -387,7 +414,12 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
           pcmRecorderRef.current = null;
           const pcm = await rec.stop();
           const backend = workspaceStore.getBackend();
-          if (backend?.transcribeVoice && pcm.length > 0) {
+          if(captureRaw.current){
+            const note=await recordingAttachment(pcm);
+            setAttachments(prev=>[...prev,note]);
+            textareaRef.current?.focus();
+            return true;
+          } else if (backend?.transcribeVoice && pcm.length > 0) {
             const text = await backend.transcribeVoice(pcm);
             appendDictatedText(text);
           } else {
@@ -406,15 +438,22 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
     }
 
     const backend = workspaceStore.getBackend();
-    if (backend?.transcribeVoice) {
+    captureRaw.current = rawEnabled;
+    if (rawEnabled || backend?.transcribeVoice) {
+      const rec = new PcmVoiceRecorder();
+      pcmRecorderRef.current=rec;
+      setVoiceState("starting");
+      setLevels(Array(48).fill(0));
       try {
-        const rec = new PcmVoiceRecorder();
-        await rec.start();
-        pcmRecorderRef.current = rec;
+        await rec.start(chunk=>setLevels(prev=>[...prev.slice(chunk.length),...chunk]),devicePreferences().voiceMicrophones?.[0]?.deviceId);
+        if (pcmRecorderRef.current!==rec) {await rec.cancel();return;}
         setVoiceState("recording");
         return;
       } catch (err) {
-        if (!isBrowserSpeechAvailable()) {
+        await rec.cancel();
+        pcmRecorderRef.current=null;
+        setVoiceState("idle");
+        if (rawEnabled || !isBrowserSpeechAvailable()) {
           workspaceStore.pushToast(
             `Microphone unavailable: ${err instanceof Error ? err.message : String(err)}`,
             "error",
@@ -468,9 +507,11 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
     options?.effort ??
     options?.reasoning_effort ??
     options?.thought_level;
-  const providerId = thread?.providerInstanceId ?? thread?.modelSelection?.instanceId ?? thread?.modelSelection?.provider;
+  const providerId = thread?.modelSelection?.instanceId ?? thread?.providerInstanceId ?? thread?.modelSelection?.provider;
   const provider = providers?.find(p => p.instanceId === providerId) ??
     providers?.find(p => providerId && p.driverKind === providerId);
+  const model = provider?.models.find(m=>m.id===thread?.modelSelection?.model);
+  const rawEnabled = model?.supportsAudioInput===true && rawAudioChoice()!=="false";
   const supported = provider?.supportedRuntimeModes;
   const available = supported ? modes.filter(mode => supported.includes(mode)) : modes;
   const currentMode = available.length === 1 ? available[0] : thread?.runtimeMode;
@@ -532,7 +573,7 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
             data-scroll-pane={paneId}
             className="flex-1 overflow-y-auto overscroll-contain px-4 sm:px-6 py-5"
           >
-            <div ref={contentRef} className="max-w-[760px] mx-auto w-full space-y-3">
+            <div ref={contentRef} style={{maxWidth:width}} className="mx-auto w-full space-y-3">
               {rows.length === 0 && !execution.queuedMessages.length && !execution.pendingApprovals.length && !execution.latestRunError && !execution.latestTerminalNotice ? (
                 <div className="pt-[12vh] text-center">
                   {!projection ? (
@@ -695,13 +736,14 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
 
           {/* Composer — centered reading column matching T3 Code */}
           <div className="relative px-3 sm:px-5 pb-3.5 pt-2 shrink-0">
-            {showLatest && !mention && (
+            {voiceState==="recording" && <div className="vi-live" role="status" aria-label="Recording · Escape to discard"><Wave levels={levels}/></div>}
+            {showLatest && !mention && voiceState!=="recording" && (
               <button onClick={jumpToLatest} title="Jump to latest (G)"
                 className="absolute bottom-full mb-2 left-1/2 -translate-x-1/2 flex items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--border)] bg-[var(--bg-elevated)] shadow-lg hover:bg-[var(--bg-hover)] text-xs py-1.5 px-3">
                 <ArrowDown size={14} /> Latest <kbd className="text-[var(--text-muted)]">G</kbd>
               </button>
             )}
-            <div className="max-w-[760px] mx-auto w-full">
+            <div style={{maxWidth:width}} className="mx-auto w-full">
               <div
                 className={`vi-composer relative rounded-2xl border transition-colors bg-[var(--bg-panel)] shadow-sm ${
                   active && vimMode === "INSERT"
@@ -742,9 +784,9 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
               e.target.value = "";
             }}
           />
-          {attachments.length > 0 && (
+          {attachments.some(a=>!a.mimeType.startsWith("audio/")) && (
             <div className="flex gap-2 px-2 pt-2 overflow-x-auto">
-              {attachments.map((a) => (
+              {attachments.filter(a=>!a.mimeType.startsWith("audio/")).map((a) => (
                 <button
                   title={"Remove " + a.name}
                   className={pill + " text-xs"}
@@ -798,7 +840,7 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing) return;
               if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.shiftKey &&
-                  !draft.trim() && !attachments.length && execution.queuedMessages[0]) {
+                  voiceState==="idle" && !draft.trim() && !attachments.length && execution.queuedMessages[0]) {
                 e.preventDefault();
                 void workspaceStore.sendQueuedNow(thread.id, execution.queuedMessages[0].runId);
                 return;
@@ -832,17 +874,20 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
                 workspaceStore.setVimMode("NORMAL");
                 return;
               }
-              if (e.key === "Enter" && !e.shiftKey) {
+              if (e.key === "Enter" && !e.shiftKey && (!requiresModifier || e.ctrlKey || e.metaKey)) {
                 e.preventDefault();
-                handleSend(running && (e.ctrlKey || e.metaKey));
+                handleSend((e.ctrlKey || e.metaKey) && !requiresModifier ? running && !defaultSteer : defaultSteer);
               }
             }}
             aria-label="Message"
             placeholder={active && vimMode === "INSERT"
-              ? running ? "Queue a message or press Ctrl+Enter to steer" : "Ask anything, or type @ to add a file"
+              ? requiresModifier ? "Ctrl+Enter to send" : running ? defaultSteer?"Steer the current run or press Ctrl+Enter to queue":"Queue a message or press Ctrl+Enter to steer" : "Ask anything, or type @ to add a file"
               : "Press i to compose…"}
             className="block w-full min-h-[62px] max-h-[min(32vh,320px)] [field-sizing:content] bg-transparent px-4 pt-3 pb-2 text-[15px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none resize-none"
           />
+          {attachments.some(a=>a.mimeType.startsWith("audio/")) && <div className="flex flex-wrap gap-2 px-4 pb-2">
+            {attachments.filter(a=>a.mimeType.startsWith("audio/")).map(a=><AudioNote key={a.id} file={a} remove={()=>setAttachments(prev=>prev.filter(x=>x.id!==a.id))}/>)}
+          </div>}
           <div className="vi-compose-actions">
             <button title="Attach images" className="vi-tool" onClick={() => picker.current?.click()}>
               <Paperclip size={16} />
@@ -855,23 +900,7 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
               {typeof effort === "string" && <span className="text-[var(--text-muted)]">{effort}</span>}
               <ChevronDown className="shrink-0" size={12} />
             </button>
-            <label className="vi-tool relative" title={`${RUNTIME_MODE_LABELS[currentMode as RuntimeMode] ?? currentMode ?? "Runtime"} · ${available.length > 1 ? "Change permissions" : "Fixed by provider"}`}>
-              <Shield size={14} />
-              <span className="vi-mode-label">{RUNTIME_MODE_LABELS[currentMode as RuntimeMode] ?? currentMode ?? "Runtime"}</span>
-              {available.length > 1 && <>
-                <ChevronDown size={12} />
-                <select aria-label="Runtime permissions" value={currentMode ?? ""}
-                  className="absolute inset-0 opacity-0 w-full cursor-pointer"
-                  onChange={e => {
-                    const mode = e.currentTarget.value as RuntimeMode;
-                    e.currentTarget.blur();
-                    void workspaceStore.updateThread(thread.id, { type: "runtimeMode", mode });
-                  }}>
-                  {!available.includes(currentMode as RuntimeMode) && <option disabled value={currentMode ?? ""}>{currentMode || "Runtime"}</option>}
-                  {available.map(mode => <option key={mode} value={mode}>{RUNTIME_MODE_LABELS[mode]}</option>)}
-                </select>
-              </>}
-            </label>
+            <PermissionMenu modes={available} current={currentMode} threadId={thread.id}/>
             <button className="vi-tool" title="Toggle plan mode (Space p)"
               aria-pressed={thread.interactionMode === "plan"}
               onClick={() => void workspaceStore.updateThread(thread.id, {
@@ -883,12 +912,12 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
               {running && (
                 <button
                   className="vi-tool disabled:opacity-50"
-                  title="Steer (Ctrl+Enter)"
+                  title={defaultSteer?"Queue message":"Steer current run"}
                   disabled={!canSend}
                   onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => handleSend(true)}
+                  onClick={() => handleSend(!defaultSteer)}
                 >
-                  Steer
+                  {defaultSteer?"Queue":"Steer"}
                 </button>
               )}
               {(running || execution.interruptibleRun !== null || execution.pendingStopRequest) && (
@@ -906,12 +935,12 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
                 type="button"
                 title={
                   voiceState === "recording"
-                    ? "Stop recording & transcribe (Alt+v)"
+                    ? "Stop recording (Alt+v) · Esc discards"
                     : voiceState === "transcribing"
                       ? "Transcribing..."
-                      : "Voice dictation (Alt+v)"
+                      : rawEnabled ? "Record voice note (Alt+v)" : "Voice dictation (Alt+v)"
                 }
-                disabled={voiceState === "transcribing"}
+                disabled={voiceState === "transcribing" || voiceState==="starting"}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => void toggleVoiceDictation()}
                 className={`inline-flex items-center gap-1 px-2 h-8 rounded-lg border transition-colors cursor-pointer ${
@@ -926,7 +955,7 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
                   <LoaderCircle className="w-3 h-3 animate-spin" />
                 ) : voiceState === "recording" ? (
                   <>
-                    <span className="w-2 h-2 rounded-full bg-[var(--red)] animate-pulse" />
+                    <Square size={10} fill="currentColor"/>
                     <span>{voiceSecs}s</span>
                   </>
                 ) : (
@@ -941,7 +970,7 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
                 className="inline-flex items-center gap-1.5 px-3 h-8 rounded-lg bg-[var(--accent)] text-[var(--bg-status)] font-semibold disabled:text-[var(--text-muted)] disabled:bg-[var(--bg-hover)] hover:opacity-90 cursor-pointer"
               >
                 <Send className="w-3 h-3" />
-                {sending ? "Sending…" : running ? "Queue" : "Send"}
+                {sending ? "Sending…" : running ? defaultSteer ? "Steer" : "Queue" : "Send"}
               </button>
             </div>
           </div>
@@ -990,7 +1019,7 @@ function QueuedBubble({ threadId, qm, first }: {
       <div className={`ml-auto ${editing ? "w-full" : "w-fit"} max-w-[82%] rounded-2xl border border-dashed border-[var(--border)] bg-[var(--bg-panel)]/45 px-4 py-2.5 text-[14px] leading-relaxed text-[var(--text-primary)]`}>
         {qm.attachments.length > 0 && (
           <div className="flex flex-wrap gap-1">
-            {qm.attachments.map((a, index) => (
+            {qm.attachments.map((a, index) => a.mimeType?.startsWith("audio/") ? <AudioNote key={a.id ?? index} file={a}/> : (
               <span key={a.id ?? index} title={a.path} className="flex min-w-0 items-center gap-1 rounded bg-[var(--bg-hover)] px-2 py-1 text-xs">
                 <Paperclip size={12} />
                 <span className="truncate">{a.name || a.path || "Attachment"}</span>

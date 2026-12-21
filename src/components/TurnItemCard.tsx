@@ -1,3 +1,4 @@
+import {AudioNote} from "./AudioNote";
 import React from "react";
 import { Media, RichMarkdown, Viewer } from "./RichMarkdown";
 import {
@@ -139,6 +140,7 @@ function AttachmentGallery({
   return (
     <div className="mt-2 flex flex-wrap gap-2">
       {attachments.map((a, i) => {
+        if (a.mimeType?.startsWith("audio/")) return <AudioNote key={a.id ?? i} file={a}/>;
         const title = a.name || a.path || "Attachment";
         if (a.type === "image" || a.mimeType?.startsWith("image/")) {
           if (a.id)
@@ -485,6 +487,8 @@ export const TurnItemCard: React.FC<TurnItemCardProps> = ({
     : "hover:bg-[var(--bg-hover)]/40";
 
   if (item.type === "user_message") {
+    if(!item.text?.trim() && item.attachments?.length===1 && item.attachments[0].mimeType?.startsWith("audio/"))
+      return <div className="flex justify-end py-1" data-item-id={item.id} onClick={onSelect}><AudioNote file={item.attachments[0]}/></div>;
     return (
       <div
         onClick={onSelect}
