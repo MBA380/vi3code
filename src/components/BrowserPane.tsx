@@ -186,7 +186,9 @@ interface GuestProps {
   configReady: boolean;
   tab: Tab;
   shown: boolean;
+  focusNonce: number;
   vimiumEnabled: boolean;
+  onFocusChange: (focused: boolean) => void;
   onVimiumAction: (msg: BrowserVimiumHostMessage) => void;
   update: (id: string, patch: Partial<Tab>) => void;
   open: (url: string, background?: boolean) => void;
@@ -204,7 +206,9 @@ function DesktopGuest({
   configReady,
   tab,
   shown,
+  focusNonce,
   vimiumEnabled,
+  onFocusChange,
   onVimiumAction,
   update,
   open,
@@ -217,8 +221,10 @@ function DesktopGuest({
   const attachedIdRef = useRef<number | undefined>(undefined);
   const guestRef = useRef<ElectronWebviewElement | null>(null);
   const vimiumEnabledRef = useRef(vimiumEnabled);
+  const onFocusChangeRef = useRef(onFocusChange);
   const onVimiumActionRef = useRef(onVimiumAction);
   vimiumEnabledRef.current = vimiumEnabled;
+  onFocusChangeRef.current = onFocusChange;
   onVimiumActionRef.current = onVimiumAction;
 
   const syncVimium = useCallback((guest: ElectronWebviewElement | null, enabled: boolean) => {
@@ -334,10 +340,12 @@ function DesktopGuest({
       if (parsed) onVimiumActionRef.current(parsed);
     };
     const onFocus = () => {
+      onFocusChangeRef.current(true);
       workspaceStore.setActivePane("inspector");
       workspaceStore.setVimMode("INSERT");
     };
     const onBlur = () => {
+      onFocusChangeRef.current(false);
       if (workspaceStore.getState().vimMode === "INSERT") {
         workspaceStore.setVimMode("NORMAL");
       }
@@ -364,6 +372,11 @@ function DesktopGuest({
   useEffect(() => {
     if (registered) syncVimium(guestRef.current, vimiumEnabled);
   }, [registered, vimiumEnabled, syncVimium]);
+
+  useEffect(() => {
+    if (focusNonce === 0 || !shown) return;
+    guestRef.current?.focus();
+  }, [focusNonce, shown]);
 
   useEffect(() => {
     if (registered) void bridge.setShown?.(id, shown).catch(report);
@@ -406,8 +419,18 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
   const [activeTabId, select] = useState<string>(() => tabs[0]?.tabId ?? "");
   const [draft, setDraft] = useState<string | null>(null);
   const [vimiumEnabled, setVimiumEnabled] = useState<boolean>(loadBrowserVimiumEnabled);
+  const [guestFocused, setGuestFocused] = useState(false);
+  const [urlFocused, setUrlFocused] = useState(false);
+  const [landingIdx, setLandingIdx] = useState(0);
+  const [guestFocusNonce, setGuestFocusNonce] = useState(0);
+  const pendingGlobalChordUntil = useRef(0);
   const input = useRef<HTMLInputElement>(null);
   const tab = tabs.find(item => item.tabId === activeTabId || item.serverTabId === activeTabId) ?? tabs[0];
+
+  // Clear guest focus indicator when switching tabs or leaving the browser pane.
+  useEffect(() => {
+    setGuestFocused(false);
+  }, [activeTabId, active, tab?.url]);
 
   // Register Electron webview forwarded shortcuts so Shift+Esc / Alt+Esc / Ctrl+h / Ctrl+l
   // pull keyboard focus reliably out of the guest <webview> process back to vi3code.
@@ -417,13 +440,16 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
     const unsubMenu = window.desktopBridge?.onMenuAction?.((action) => {
       if (action === "workspace.focusNext") {
         (document.activeElement as HTMLElement | null)?.blur?.();
+        setGuestFocused(false);
         workspaceStore.setVimMode("NORMAL");
         workspaceStore.setActivePane("inspector");
       } else if (action === "workspace.focusPrevious") {
         (document.activeElement as HTMLElement | null)?.blur?.();
+        setGuestFocused(false);
         workspaceStore.setVimMode("NORMAL");
         workspaceStore.setActivePane(workspaceStore.getState().lastThreadPane);
       } else if (action === "preview.focusUrl") {
+        setGuestFocused(false);
         workspaceStore.setActivePane("inspector");
         input.current?.focus();
       }
@@ -596,6 +622,193 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
     }).catch(report);
   }
 
+  // Vim keyboard navigation for the Browser pane in NORMAL mode (including the New Tab landing page).
+  useEffect(() => {
+    if (!active || !tab || guestFocused || urlFocused) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const store = workspaceStore.getState();
+      if (store.activeModal !== null || store.vimMode !== "NORMAL") return;
+      if (event.target instanceof HTMLElement) {
+        const tag = event.target.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tag === "WEBVIEW") return;
+      }
+      // Let global multi-key chords (Space *, g *, z *, Ctrl+w *) pass through to App.tsx cleanly.
+      if (Date.now() < pendingGlobalChordUntil.current) {
+        pendingGlobalChordUntil.current = 0;
+        return;
+      }
+      if (
+        (!event.ctrlKey && !event.metaKey && !event.altKey && (event.key === " " || event.key === "g" || event.key === "z")) ||
+        (event.ctrlKey && !event.altKey && !event.metaKey && event.key.toLowerCase() === "w")
+      ) {
+        pendingGlobalChordUntil.current = Date.now() + 900;
+        return;
+      }
+      if (event.metaKey || event.altKey) return;
+      if (event.ctrlKey) {
+        if (event.key.toLowerCase() === "l") {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          input.current?.focus();
+        }
+        return;
+      }
+
+      const consume = () => {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      };
+
+      const isLanding = !tab.url;
+      switch (event.key) {
+        case "o":
+        case "O":
+        case "/":
+          consume();
+          input.current?.focus();
+          return;
+        case "t":
+          consume();
+          open();
+          setTimeout(() => input.current?.focus(), 0);
+          return;
+        case "x":
+          consume();
+          close(tab);
+          return;
+        case "J":
+        case "[":
+          if (tabs.length > 1) {
+            consume();
+            const idx = tabs.indexOf(tab);
+            select(tabs[(idx - 1 + tabs.length) % tabs.length]!.tabId);
+          }
+          return;
+        case "K":
+        case "]":
+          if (tabs.length > 1) {
+            consume();
+            const idx = tabs.indexOf(tab);
+            select(tabs[(idx + 1) % tabs.length]!.tabId);
+          }
+          return;
+        case "v":
+          if (desktopPreview) {
+            consume();
+            const next = !vimiumEnabled;
+            setVimiumEnabled(next);
+            saveBrowserVimiumEnabled(next);
+            workspaceStore.pushToast(next ? "Browser Vimium enabled" : "Browser Vimium disabled", "info");
+          }
+          return;
+        case "i":
+        case "a":
+          consume();
+          if (isLanding) {
+            input.current?.focus();
+          } else if (desktopPreview) {
+            setGuestFocusNonce((n) => n + 1);
+          } else {
+            input.current?.focus();
+          }
+          return;
+        case "Enter":
+          consume();
+          if (isLanding) {
+            const url = quickLinks[Math.min(landingIdx, quickLinks.length - 1)];
+            if (url) navigate(url);
+          } else if (desktopPreview) {
+            setGuestFocusNonce((n) => n + 1);
+          }
+          return;
+        case "j":
+        case "ArrowDown":
+          if (isLanding) {
+            consume();
+            setLandingIdx((i) => Math.min(quickLinks.length - 1, i + 1));
+          }
+          return;
+        case "k":
+        case "ArrowUp":
+          if (isLanding) {
+            consume();
+            setLandingIdx((i) => Math.max(0, i - 1));
+          }
+          return;
+        case "G":
+        case "End":
+          if (isLanding) {
+            consume();
+            setLandingIdx(quickLinks.length - 1);
+          }
+          return;
+        case "Home":
+          if (isLanding) {
+            consume();
+            setLandingIdx(0);
+          }
+          return;
+        case "l":
+          if (isLanding) {
+            consume();
+            const url = quickLinks[Math.min(landingIdx, quickLinks.length - 1)];
+            if (url) navigate(url);
+          }
+          return;
+        case "H":
+          if (!isLanding && tab.canGoBack) {
+            consume();
+            if (desktopPreview) void desktopPreview.goBack(tab.runtimeTabId).catch(report);
+            else {
+              const nextIdx = tab.index - 1;
+              if (tab.history[nextIdx]) {
+                update(tab.runtimeTabId, {
+                  index: nextIdx, url: tab.history[nextIdx], title: new URL(tab.history[nextIdx]).host,
+                  canGoBack: nextIdx > 0, canGoForward: nextIdx < tab.history.length - 1, loading: true,
+                  revision: tab.revision + 1,
+                });
+              }
+            }
+          }
+          return;
+        case "L":
+          if (!isLanding && tab.canGoForward) {
+            consume();
+            if (desktopPreview) void desktopPreview.goForward(tab.runtimeTabId).catch(report);
+            else {
+              const nextIdx = tab.index + 1;
+              if (tab.history[nextIdx]) {
+                update(tab.runtimeTabId, {
+                  index: nextIdx, url: tab.history[nextIdx], title: new URL(tab.history[nextIdx]).host,
+                  canGoBack: nextIdx > 0, canGoForward: nextIdx < tab.history.length - 1, loading: true,
+                  revision: tab.revision + 1,
+                });
+              }
+            }
+          }
+          return;
+        case "r":
+          if (!isLanding) {
+            consume();
+            if (desktopPreview) void desktopPreview.refresh(tab.runtimeTabId).catch(report);
+            else update(tab.runtimeTabId, { revision: tab.revision + 1, loading: true });
+          }
+          return;
+        default:
+          if (isLanding && /^[1-9]$/.test(event.key)) {
+            const targetUrl = quickLinks[Number(event.key) - 1];
+            if (targetUrl) {
+              consume();
+              setLandingIdx(Number(event.key) - 1);
+              navigate(targetUrl);
+            }
+          }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [active, tab, tabs, guestFocused, urlFocused, landingIdx, vimiumEnabled, desktopPreview, open, navigate, update]);
+
   if (!tab) return <div className="p-4">Loading browser…</div>;
   const id = tab.runtimeTabId;
   function move(delta: number) {
@@ -689,8 +902,8 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
       <input ref={input} aria-label="Address" placeholder="Enter URL or localhost:port" spellCheck={false}
         className="min-w-0 flex-1 rounded border border-[var(--border)] bg-[var(--bg-app)] px-2 py-1 outline-none focus:border-[var(--accent)]"
         value={draft ?? tab.url} onChange={event => setDraft(event.target.value)}
-        onFocus={event => { workspaceStore.setVimMode("INSERT"); event.currentTarget.select(); }}
-        onBlur={() => { setDraft(null); workspaceStore.setVimMode("NORMAL"); }}
+        onFocus={event => { setUrlFocused(true); workspaceStore.setVimMode("INSERT"); event.currentTarget.select(); }}
+        onBlur={() => { setUrlFocused(false); setDraft(null); workspaceStore.setVimMode("NORMAL"); }}
         onKeyDown={event => {
           event.stopPropagation();
           if (event.key === "Escape") event.currentTarget.blur();
@@ -710,58 +923,151 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
         {control("Capture screenshot", <Camera size={14}/>, desktop.captureScreenshot && captureScreenshot)}
         {control("DevTools", <CodeXml size={14}/>, desktop.openDevTools && (() => desktop.openDevTools?.(id)))}
       </>}
-      <div className="ml-auto flex items-center gap-1">
-        {desktop && (
-          <button
-            type="button"
-            aria-pressed={vimiumEnabled}
-            title={
-              vimiumEnabled
-                ? "Browser Vimium ON (f/F hints · j/k/d/u/gg/G scroll · H/L history · gi input · i pass-through · ? help). Click to disable."
-                : "Browser Vimium OFF. Click to enable in-page Vimium navigation."
-            }
-            onClick={() => {
-              const next = !vimiumEnabled;
-              setVimiumEnabled(next);
-              saveBrowserVimiumEnabled(next);
-              workspaceStore.pushToast(next ? "Browser Vimium enabled" : "Browser Vimium disabled", "info");
-            }}
-            className={`rounded border px-1.5 py-0.5 font-mono text-[10px] transition-colors cursor-pointer ${
-              vimiumEnabled
-                ? "border-[var(--accent)]/60 bg-[var(--accent-soft)]/50 text-[var(--accent)]"
-                : "border-[var(--border)] bg-[var(--bg-app)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-            }`}
-          >
-            Vim {vimiumEnabled ? "ON" : "OFF"}
-          </button>
-        )}
+      {desktop && (
         <button
           type="button"
-          title="Release browser focus: Shift+Esc (Inspector NORMAL), Ctrl+h (Chat), Ctrl+l (URL bar)"
+          aria-pressed={vimiumEnabled}
+          title={
+            vimiumEnabled
+              ? "Browser Vimium ON (v to toggle · f/F hints · j/k/d/u/gg/G scroll · H/L history · gi input · i pass-through · ? help)"
+              : "Browser Vimium OFF (v to toggle). Click to enable in-page Vimium navigation."
+          }
+          onClick={() => {
+            const next = !vimiumEnabled;
+            setVimiumEnabled(next);
+            saveBrowserVimiumEnabled(next);
+            workspaceStore.pushToast(next ? "Browser Vimium enabled" : "Browser Vimium disabled", "info");
+          }}
+          className={`ml-auto rounded border px-1.5 py-0.5 font-mono text-[10px] transition-colors cursor-pointer ${
+            vimiumEnabled
+              ? "border-[var(--accent)]/60 bg-[var(--accent-soft)]/50 text-[var(--accent)]"
+              : "border-[var(--border)] bg-[var(--bg-app)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+          }`}
+        >
+          Vim {vimiumEnabled ? "ON" : "OFF"}
+        </button>
+      )}
+    </div>
+    {/* Live Keyboard Focus Banner — unmistakably shows when keyboard input is captured inside the browser */}
+    <div
+      data-browser-focus-state={guestFocused ? "in-page" : urlFocused ? "url" : active ? "normal" : "inactive"}
+      className={`flex shrink-0 items-center justify-between gap-2 px-2.5 py-1 border-b font-mono text-[10.5px] transition-colors ${
+        guestFocused
+          ? "bg-[var(--accent)]/18 border-[var(--accent)]/70 text-[var(--accent)]"
+          : urlFocused
+            ? "bg-[var(--amber)]/14 border-[var(--amber)]/60 text-[var(--amber)]"
+            : active
+              ? "bg-[var(--bg-elevated)]/80 border-[var(--border-focus)]/50 text-[var(--text-secondary)]"
+              : "bg-[var(--bg-sidebar)]/50 border-[var(--border)] text-[var(--text-muted)]"
+      }`}
+    >
+      <div className="flex items-center gap-1.5 min-w-0 truncate">
+        <span
+          className={`inline-block w-2 h-2 rounded-full shrink-0 ${
+            guestFocused
+              ? "bg-[var(--green)] shadow-[0_0_6px_var(--green)] animate-pulse"
+              : urlFocused
+                ? "bg-[var(--amber)]"
+                : active
+                  ? "bg-[var(--accent)]"
+                  : "bg-[var(--text-muted)]/40"
+          }`}
+        />
+        {guestFocused ? (
+          <span className="truncate font-semibold">
+            IN BROWSER{desktop && vimiumEnabled ? " · ? help" : ""}
+          </span>
+        ) : urlFocused ? (
+          <span className="truncate font-semibold">URL BAR · Enter go · Esc normal</span>
+        ) : active ? (
+          <span className="truncate">
+            {!tab.url
+              ? "NEW TAB · j/k move · Enter open · o URL · 1-4"
+              : "BROWSER · i/Enter page · o URL · J/K tabs"}
+          </span>
+        ) : (
+          <span className="truncate">Browser unfocused · gb to focus</span>
+        )}
+      </div>
+      {guestFocused ? (
+        <button
+          type="button"
+          title="Exit browser focus (Shift+Esc for Inspector NORMAL, Ctrl+h for Chat)"
           onClick={() => {
             (document.activeElement as HTMLElement | null)?.blur?.();
+            setGuestFocused(false);
             workspaceStore.setVimMode("NORMAL");
             workspaceStore.setActivePane(workspaceStore.getState().lastThreadPane);
           }}
-          className="rounded border border-[var(--border)] bg-[var(--bg-app)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)] hover:text-[var(--accent)] hover:border-[var(--accent)]/60 cursor-pointer"
+          className="shrink-0 rounded border border-[var(--accent)]/60 bg-[var(--bg-panel)]/80 px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent)] hover:bg-[var(--bg-hover)] cursor-pointer"
         >
           Shift+Esc · Ctrl+h
         </button>
-      </div>
+      ) : active && !urlFocused && tab.url && desktop ? (
+        <button
+          type="button"
+          title="Focus inside web page (Enter or i)"
+          onClick={() => setGuestFocusNonce((n) => n + 1)}
+          className="shrink-0 rounded border border-[var(--border)] bg-[var(--bg-app)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--accent)] hover:border-[var(--accent)]/60 cursor-pointer"
+        >
+          Enter → page
+        </button>
+      ) : null}
     </div>
     {tab.error && <div role="alert" className="break-words px-3 py-2 text-[var(--red)]">{tab.error}</div>}
-    <div className="min-h-0 flex-1 overflow-auto">
-      {!tab.url && <div className="mx-auto max-w-sm px-5 py-10">
+    <div
+      className={`min-h-0 flex-1 overflow-auto transition-shadow ${
+        guestFocused
+          ? "ring-2 ring-inset ring-[var(--accent)]"
+          : active && !urlFocused
+            ? "ring-1 ring-inset ring-[var(--border-focus)]/50"
+            : ""
+      }`}
+    >
+      {!tab.url && <div className="mx-auto max-w-sm px-5 py-8">
         <Globe className="mb-3 text-[var(--accent)]" size={26}/>
-        <h3 className="mb-2 text-base font-semibold text-[var(--text-primary)]">Browser preview</h3>
-        <p className="mb-4 leading-5">Enter an address above or choose a development server.
+        <h3 className="mb-1.5 text-base font-semibold text-[var(--text-primary)]">Browser preview</h3>
+        <p className="mb-4 leading-5">Enter an address above or choose a quick link with <kbd className="rounded border border-[var(--border)] bg-[var(--bg-elevated)] px-1 font-mono text-[10px]">j</kbd>/<kbd className="rounded border border-[var(--border)] bg-[var(--bg-elevated)] px-1 font-mono text-[10px]">k</kbd> + <kbd className="rounded border border-[var(--border)] bg-[var(--bg-elevated)] px-1 font-mono text-[10px]">Enter</kbd> or <kbd className="rounded border border-[var(--border)] bg-[var(--bg-elevated)] px-1 font-mono text-[10px]">1</kbd>-<kbd className="rounded border border-[var(--border)] bg-[var(--bg-elevated)] px-1 font-mono text-[10px]">4</kbd>.
           {!desktop && " If a site blocks embedded previews, open it in a new tab."}</p>
-        {quickLinks.map(url => <button key={url} onClick={() => navigate(url)}
-          className="mb-2 block w-full truncate rounded border border-[var(--border)] bg-[var(--bg-elevated)] p-2.5 text-left hover:text-[var(--accent)]">{url}</button>)}
+        {quickLinks.map((url, idx) => {
+          const isSelected = active && !urlFocused && idx === landingIdx;
+          return (
+            <button
+              key={url}
+              type="button"
+              data-quick-link-idx={idx}
+              aria-current={isSelected ? "true" : undefined}
+              onMouseEnter={() => setLandingIdx(idx)}
+              onClick={() => navigate(url)}
+              className={`mb-2 flex w-full items-center gap-2.5 rounded border p-2.5 text-left transition-colors cursor-pointer ${
+                isSelected
+                  ? "border-[var(--accent)] bg-[var(--accent-soft)]/50 text-[var(--text-primary)] ring-1 ring-[var(--accent)]/60"
+                  : "border-[var(--border)] bg-[var(--bg-elevated)] hover:text-[var(--accent)] hover:border-[var(--accent)]/40"
+              }`}
+            >
+              <kbd className={`shrink-0 rounded border px-1.5 py-0.5 font-mono text-[10px] ${
+                isSelected
+                  ? "border-[var(--accent)]/70 bg-[var(--accent)]/20 text-[var(--accent)] font-semibold"
+                  : "border-[var(--border)] bg-[var(--bg-app)] text-[var(--text-muted)]"
+              }`}>
+                {idx + 1}
+              </kbd>
+              <span className="min-w-0 flex-1 truncate">{url}</span>
+            </button>
+          );
+        })}
+        <div className="mt-4 flex flex-wrap gap-x-3 gap-y-1 font-mono text-[10px] text-[var(--text-muted)]">
+          <span><kbd className="rounded border border-[var(--border)] bg-[var(--bg-elevated)] px-1">o</kbd> URL bar</span>
+          <span><kbd className="rounded border border-[var(--border)] bg-[var(--bg-elevated)] px-1">t</kbd> New tab</span>
+          <span><kbd className="rounded border border-[var(--border)] bg-[var(--bg-elevated)] px-1">x</kbd> Close tab</span>
+          <span><kbd className="rounded border border-[var(--border)] bg-[var(--bg-elevated)] px-1">J/K</kbd> Switch tabs</span>
+        </div>
       </div>}
       {tabs.map(item => (desktop || item.url) && <div key={item.runtimeTabId} className="h-full" hidden={item !== tab || !item.url}>
         {desktop ? <DesktopGuest threadId={threadId} bridge={desktop} tab={item} config={config} configReady={configReady} shown={active && item === tab}
+          focusNonce={guestFocusNonce}
           vimiumEnabled={vimiumEnabled}
+          onFocusChange={setGuestFocused}
           onVimiumAction={msg => {
             if (msg.type === "openTab") open(msg.url, msg.background);
             else if (msg.type === "focusUrl") {
