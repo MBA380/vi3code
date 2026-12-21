@@ -1,3 +1,4 @@
+import { periodKeys, usageRange, type UsageSummary } from "./usage";
 import type {
   AssetResourceRequest,
   ApprovalDecision,
@@ -767,19 +768,43 @@ export class DemoBackend implements BackendAdapter {
     this.metadataListeners.clear();
   }
 
-  async getUsageSummary(days: number) {
-    // Illustrative daily rates for the sandbox only.
-    const bucket = (provider: string, model: string, input: number, output: number, price: number) => ({
-      provider, model, costUsd: price * days, unpricedRecords: 0,
-      totals: {
-        uncachedInputTokens: input * days, cachedInputTokens: 2 * input * days,
-        cacheCreationTokens: 0, outputTokens: output * days, reasoningTokens: 0,
-      },
+  async getUsageSummary(days: number): Promise<UsageSummary> {
+    const range = usageRange(days);
+    const keys = periodKeys(range);
+    const buckets: UsageSummary["buckets"] = [];
+    // Stable sample activity for the sandbox. Live connections always use server totals.
+    const models = [
+      ["antigravity", "gemini-4-neon", 1, 0.31],
+      ["codex", "gpt-6.3-astra", 0.82, 0.64],
+      ["antigravity", "claude-opus-5-5-high", 0.06, 1.25],
+      ["codex", "gpt-6.2-sol", 0.037, 0.56],
+      ["antigravity", "gemini-4-hydrogen", 0.012, 0],
+    ] as const;
+    keys.forEach((key, i) => {
+      const age = keys.length - i - 1;
+      models.forEach(([provider, model, weight, rate], j) => {
+        const activity = Math.max(0, Math.sin(age * 1.32 + j * 2 + 1.3) + 0.58 * Math.cos(age * 0.52 + j) + 0.26);
+        if (!activity) return;
+        const load = weight * activity * (age < 9 ? 1 : 0.25) / (days === 1 ? 12 : 1);
+        const input = Math.round(load * 278000);
+        const costUsd = rate * load * 24;
+        const fast = j === 1 ? costUsd * 0.04 : 0;
+        buckets.push({
+          provider, model, day: key.slice(0,10), hourStart: range.sinceTime ? key : undefined,
+          totals: {uncachedInputTokens: input, cachedInputTokens: input * 21, cacheCreationTokens: 0,
+            outputTokens: Math.round(input * 0.15), reasoningTokens: Math.round(input * 0.04)},
+          costUsd, records: 1, unpricedRecords: rate ? 0 : 1,
+          costSource: rate ? "modelPriced" : "unpriced",
+          cacheSavingsUsd: costUsd * 7, pricedCachedInputTokens: rate ? input * 21 : 0,
+          categoryCostUsd: {input: costUsd * 0.33, cacheRead: costUsd * 0.49, cacheWrite: 0, output: costUsd * 0.18},
+          fastCostUsd: fast, speedPremiumUsd: fast / 2,
+        });
+      });
     });
-    return { buckets: [
-      bucket("codex", "gpt-6.3-astra", 21640, 3200, 0.62),
-      bucket("antigravity", "gemini-4-neon", 14920, 2300, 0.38),
-    ] };
+    const sources = ["antigravity", "codex"].map((provider, i) => ({
+      status: "ok", fingerprint: { provider }, distinctSessions: Math.ceil(days * (1.2 + i * 0.5)),
+    }));
+    return {buckets, sources, range};
   }
 
   async getServerConfig(): Promise<ServerConfigSnapshot> {

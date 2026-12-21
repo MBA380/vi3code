@@ -32,7 +32,7 @@ function windowName(w: UsageWindow) {
   return w.label.replace(/ session$/i, " 5h");
 }
 
-function UsageTrack({ stats }: { stats: ReturnType<typeof usageMetrics> }) {
+export function UsageTrack({ stats }: { stats: ReturnType<typeof usageMetrics> }) {
   return (
     <span className="vi-quota-track" aria-hidden="true">
       <span className="vi-quota-fill" style={{ width: stats.percent + "%" }} />
@@ -43,7 +43,7 @@ function UsageTrack({ stats }: { stats: ReturnType<typeof usageMetrics> }) {
   );
 }
 
-export function UsageBar({ quota, now, used }: { quota: UsageWindow; now: number; used: boolean }) {
+function UsageBar({ quota, now, used }: { quota: UsageWindow; now: number; used: boolean }) {
   const stats = usageMetrics(quota, now, used);
   const reset = stats.leftMs !== null ? resetLabel(stats.leftMs) : null;
   const unit = used ? "used" : "left";

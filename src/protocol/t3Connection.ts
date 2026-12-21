@@ -568,11 +568,12 @@ export class T3LiveBackend implements BackendAdapter {
     });
   }
 
-  getUsageSummary(days: number) {
-    return this.requireSocket().call<UsageSummary>("server.getUsageSummary", {
-      ...usageRange(days),
-      awaitRefresh: true,
-    });
+  async getUsageSummary(days: number): Promise<UsageSummary> {
+    const range = usageRange(days);
+    const { buckets, sources, accessRequests } = await this.requireSocket().call<Omit<UsageSummary, "range">>(
+      "server.getUsageSummary", { ...range, awaitRefresh: true },
+    );
+    return { buckets: buckets ?? [], sources, accessRequests, range };
   }
 
   async refreshUsage(fresh: boolean): Promise<void> {

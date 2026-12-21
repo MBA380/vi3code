@@ -317,12 +317,15 @@ describe("T3LiveBackend", () => {
     const [request] = requestsFor(ws, "server.getUsageSummary");
     expect(request.payload).toEqual({
       sinceDay: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
-      untilDay: request.payload.sinceDay,
+      untilDay: expect.any(String),
+      sinceTime: expect.any(String),
+      untilTime: expect.any(String),
+      resolution: "hour",
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       awaitRefresh: true,
     });
     complete(ws, request.id, { buckets: [] });
-    await expect(result).resolves.toEqual({ buckets: [] });
+    await expect(result).resolves.toMatchObject({ buckets: [], range: { resolution: "hour", sinceTime: request.payload.sinceTime } });
     backend.disconnect();
   });
 

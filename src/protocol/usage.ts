@@ -121,75 +121,72 @@ export function resetLabel(ms: number) {
   return `${minutes}m`;
 }
 
-// Minimal view of server.getUsageSummary for sessions without the installed client.
-export interface UsageSummary {
-  buckets: {
-    provider: string;
-    model: string;
-    totals: {
-      uncachedInputTokens: number;
-      cachedInputTokens: number;
-      cacheCreationTokens: number;
-      outputTokens: number;
-      reasoningTokens: number;
-    };
-    costUsd: number;
-    unpricedRecords: number;
-  }[];
-  accessRequests?: unknown[];
-  sources?: { status: string }[];
+// Fields consumed from server.getUsageSummary. Older servers omit detailed pricing.
+export interface UsageBucket {
+  provider: string;
+  model: string;
+  day: string;
+  hourStart?: string;
+  totals: {
+    uncachedInputTokens: number;
+    cachedInputTokens: number;
+    cacheCreationTokens: number;
+    outputTokens: number;
+    reasoningTokens: number;
+  };
+  costUsd: number;
+  costSource?: "unpriced" | "modelPriced" | "providerReported";
+  records?: number;
+  unpricedRecords: number;
+  categoryCostUsd?: { input: number; cacheRead: number; cacheWrite: number; output: number };
+  fastCostUsd?: number;
+  ultrafastCostUsd?: number;
+  speedPremiumUsd?: number;
+  pricedCachedInputTokens?: number;
+  cacheSavingsUsd?: number;
 }
+
+export interface UsageSummary {
+  buckets: UsageBucket[];
+  accessRequests?: unknown[];
+  sources?: { status: string; fingerprint: { provider: string }; distinctSessions: number }[];
+  range: ReturnType<typeof usageRange>;
+}
+
+const HOUR = 3600000;
+const dayKey = (d: Date) =>
+  [d.getFullYear(), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0")].join(
+    "-",
+  );
 
 export function usageRange(days: number, today = new Date()) {
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  if (days === 1) {
+    const end = new Date(Math.floor(today.getTime() / 60000) * 60000);
+    const start = new Date(end.getTime() - 24 * HOUR);
+    return {
+      sinceDay: dayKey(start),
+      untilDay: dayKey(end),
+      timeZone,
+      resolution: "hour" as const,
+      sinceTime: start.toISOString(),
+      untilTime: end.toISOString(),
+    };
+  }
   const start = new Date(today);
   start.setDate(start.getDate() - days + 1);
-  const day = (d: Date) =>
-    [d.getFullYear(), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0")].join(
-      "-",
-    );
-  return {
-    sinceDay: day(start),
-    untilDay: day(today),
-    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-  };
+  return { sinceDay: dayKey(start), untilDay: dayKey(today), timeZone };
 }
 
-export function usageByModel(summary: UsageSummary, provider: string) {
-  const rows = new Map<
-    string,
-    {
-      provider: string;
-      model: string;
-      tokens: number;
-      input: number;
-      output: number;
-      cached: number;
-      usd: number;
-      unpriced: boolean;
-    }
-  >();
-  for (const b of summary.buckets) {
-    if (provider && provider !== b.provider) continue;
-    const key = b.provider + ":" + b.model;
-    const row = rows.get(key) ?? {
-      provider: b.provider,
-      model: b.model,
-      tokens: 0,
-      input: 0,
-      output: 0,
-      cached: 0,
-      usd: 0,
-      unpriced: false,
-    };
-    const t = b.totals;
-    row.input += t.uncachedInputTokens + t.cachedInputTokens + t.cacheCreationTokens;
-    row.cached += t.cachedInputTokens;
-    // Output already includes reasoning tokens in T3's contract.
-    row.output += t.outputTokens;
-    row.tokens = row.input + row.output;
-    row.usd += b.costUsd;
-    row.unpriced ||= b.unpricedRecords > 0;
-    rows.set(key, row);
+export function periodKeys(range: UsageSummary["range"]) {
+  const keys: string[] = [];
+  if (range.sinceTime && range.untilTime) {
+    for (let ms = Date.parse(range.sinceTime); ms < Date.parse(range.untilTime); ms += HOUR)
+      keys.push(new Date(ms).toISOString());
+  } else {
+    // Day keys are calendar dates. March through them independently of local DST changes.
+    for (let ms = Date.parse(range.sinceDay); ms <= Date.parse(range.untilDay); ms += 24 * HOUR)
+      keys.push(new Date(ms).toISOString().slice(0, 10));
   }
-  return Array.from(rows.values());
+  return keys;
 }

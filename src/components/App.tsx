@@ -1167,6 +1167,7 @@ export const App: React.FC = () => {
 
       {state.activeModal === "usage-report" && (
         <UsageReport
+          key={usageKey}
           backend={state.connection.status === "connected" ? workspaceStore.getBackend() : null}
           providers={state.liveUsage ?? state.serverConfig?.usageProviders ?? []}
         />

@@ -578,6 +578,3 @@ option { background: var(--bg-panel); color: var(--text-primary); }
   margin: 0; background: var(--bg-app); color: var(--text-primary);
 }
 .vi-native-usage[open] { display: grid; place-items: center; }
-.vi-usage-report { width: min(96vw, 1180px); height: 92dvh; max-height: 96dvh; }
-.vi-usage-report .vi-quota-detail { padding: 14px 18px; border: 1px solid var(--border); border-radius: 10px; }
-.vi-usage-report .vi-quota-track { height: 22px; }
