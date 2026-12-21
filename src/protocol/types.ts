@@ -1,5 +1,5 @@
 import type { ProviderContext, DetailsBackend } from "./threadDetails";
-import type { UsageProvider } from "./usage";
+import type { UsageProvider, UsageSummary } from "./usage";
 
 export const ORCHESTRATION_PROTOCOL_VERSION = 2;
 
@@ -1044,6 +1044,7 @@ export interface BackendAdapter extends DetailsBackend {
   disconnect(): void;
   subscribeUsage?(onUpdate: (providers: readonly UsageProvider[]) => void): () => void;
   subscribeServerConfig?(onUpdate: (config: ServerConfigSnapshot) => void): () => void;
+  getUsageSummary?(days: number): Promise<UsageSummary>;
   refreshUsage?(fresh: boolean): Promise<void>;
   getServerConfig(refresh?: boolean): Promise<ServerConfigSnapshot>;
   updateServerSettings?(patch: Record<string, unknown>): Promise<void>;

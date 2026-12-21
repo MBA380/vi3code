@@ -6,6 +6,7 @@
       "server.updateSettings",
       "subscribeServerConfig",
       "server.refreshProviders",
+      "server.getUsageSummary",
       "assets.createUrl",
       "assets.persistChatAttachments",
       "attachments.createUploadUrl",

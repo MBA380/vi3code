@@ -234,6 +234,10 @@ export function Settings({ state }: { state: WorkspaceState }) {
             <Gauge size={16} />
             Usage indicator<kbd>Space u</kbd>
           </button>
+          <button className="vi-settings-link" onClick={() => workspaceStore.setActiveModal("usage-report")}>
+            <Gauge size={16} />
+            Full usage<kbd>Space ⇧U</kbd>
+          </button>
           <button
             className="vi-settings-link"
             onClick={() => workspaceStore.setActiveModal("connection")}

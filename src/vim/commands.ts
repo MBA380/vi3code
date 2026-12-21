@@ -15,6 +15,7 @@ export type ParsedCommand =
   | { kind: "settings" }
   | { kind: "details" }
   | { kind: "usage" }
+  | { kind: "usage-report" }
   | { kind: "voice" }
   | { kind: "connect"; url?: string }
   | { kind: "demo" }
@@ -63,6 +64,7 @@ const definitions: [string, string, string][] = [
   ["settings", "", "Open settings"],
   ["details", "", "Customize thread details"],
   ["usage", "", "Configure the usage indicator"],
+  ["usage-report", "", "View cost, tokens and limits"],
   ["voice", "", "Toggle voice input"],
   ["connect", "[url]", "Connect to a server"],
   ["demo", "", "Enter demo mode"],
@@ -156,6 +158,7 @@ export function parseExCommand(raw: string): ParsedCommand {
     case "settings":
     case "details":
     case "usage":
+    case "usage-report":
     case "voice":
     case "help":
       return { kind: command };

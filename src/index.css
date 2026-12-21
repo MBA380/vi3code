@@ -566,3 +566,18 @@ option { background: var(--bg-panel); color: var(--text-primary); }
 .vi-details-menu .vi-grip { opacity:0; margin-left: auto; cursor: grab; color: var(--text-muted); }
 .vi-details-menu button:is(:hover,:focus-visible) .vi-grip { opacity: 1; }
 .vi-details-menu hr { border-color: var(--border); margin: 5px; }
+
+.vi-full-usage {
+  display: flex; width: 100%; align-items: center; gap: 8px; padding: 9px 10px;
+  border-radius: 9px; background: var(--bg-hover); color: var(--text-primary);
+}
+.vi-full-usage:hover { background: var(--bg-active); }
+.vi-full-usage kbd { color: var(--text-secondary); font-size: 11px; }
+.vi-native-usage {
+  width: 100vw; height: 100dvh; max-width: none; max-height: none;
+  margin: 0; background: var(--bg-app); color: var(--text-primary);
+}
+.vi-native-usage[open] { display: grid; place-items: center; }
+.vi-usage-report { width: min(96vw, 1180px); height: 92dvh; max-height: 96dvh; }
+.vi-usage-report .vi-quota-detail { padding: 14px 18px; border: 1px solid var(--border); border-radius: 10px; }
+.vi-usage-report .vi-quota-track { height: 22px; }

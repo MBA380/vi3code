@@ -1,13 +1,8 @@
-import {useDevicePreferences,updatePreferences} from "../state/preferences";
+import { useDevicePreferences, updatePreferences } from "../state/preferences";
 import React, { useEffect, useRef, useState } from "react";
-import { ChevronUp, Gauge, RefreshCw, X } from "lucide-react";
+import { ChartNoAxesCombined, ChevronRight, ChevronUp, Gauge, RefreshCw, X } from "lucide-react";
 import type { BackendAdapter, ServerConfigSnapshot, ThreadShell } from "../protocol/types";
-import {
-  pickWindow,
-  resetLabel,
-  usageMetrics,
-  type UsageWindow,
-} from "../protocol/usage";
+import { pickWindow, resetLabel, usageMetrics, type UsageWindow, orderedWindows } from "../protocol/usage";
 import { workspaceStore } from "../state/store";
 import { ProviderGlyph } from "./Modals";
 
@@ -37,6 +32,50 @@ function windowName(w: UsageWindow) {
   return w.label.replace(/ session$/i, " 5h");
 }
 
+function UsageTrack({ stats }: { stats: ReturnType<typeof usageMetrics> }) {
+  return (
+    <span className="vi-quota-track" aria-hidden="true">
+      <span className="vi-quota-fill" style={{ width: stats.percent + "%" }} />
+      {stats.pace !== null && (
+        <span className="vi-quota-pace" style={{ left: `clamp(3px, ${stats.pace}%, calc(100% - 3px))` }} />
+      )}
+    </span>
+  );
+}
+
+export function UsageBar({ quota, now, used }: { quota: UsageWindow; now: number; used: boolean }) {
+  const stats = usageMetrics(quota, now, used);
+  const reset = stats.leftMs !== null ? resetLabel(stats.leftMs) : null;
+  const unit = used ? "used" : "left";
+  return (
+    <div className="vi-quota-detail">
+      <div className="flex justify-between gap-2 items-baseline">
+        <span className="truncate" title={quota.label}>
+          {windowName(quota)}
+        </span>
+        <strong className="shrink-0 text-sm tabular-nums">
+          {stats.percent}% {unit}
+        </strong>
+      </div>
+      <UsageTrack stats={stats} />
+      {(stats.pace !== null || reset) && (
+        <div className="flex flex-wrap justify-between gap-x-2 text-xs text-[var(--text-secondary)]">
+          {stats.pace !== null && (
+            <span title="The white line marks even usage over the full window">
+              Even pace · {stats.pace}% {unit}
+            </span>
+          )}
+          {reset && (
+            <span className="ml-auto" title={new Date(quota.resetsAt!).toLocaleString()}>
+              Resets {reset === "now" ? "now" : "in " + reset}
+            </span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function UsageIndicator({
   backend,
   config,
@@ -51,11 +90,14 @@ export function UsageIndicator({
   storageKey: string;
 }) {
   const [prefs, setPrefs] = useState(() => readPreferences(storageKey));
-  const {usageLimitsShowUsed}=useDevicePreferences();
-  useEffect(()=>{
-    if(usageLimitsShowUsed!==undefined)setPrefs(value=>({...value,used:usageLimitsShowUsed}));
-  },[usageLimitsShowUsed]);
-  const live = React.useSyncExternalStore(workspaceStore.subscribe, () => workspaceStore.getState().liveUsage);
+  const { usageLimitsShowUsed } = useDevicePreferences();
+  useEffect(() => {
+    if (usageLimitsShowUsed !== undefined) setPrefs((value) => ({ ...value, used: usageLimitsShowUsed }));
+  }, [usageLimitsShowUsed]);
+  const live = React.useSyncExternalStore(
+    workspaceStore.subscribe,
+    () => workspaceStore.getState().liveUsage,
+  );
   const [now, setNow] = useState(Date.now);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -65,8 +107,10 @@ export function UsageIndicator({
   function save(patch: Partial<Preferences>) {
     const value = { ...prefs, ...patch };
     setPrefs(value);
-    if(patch.used!==undefined)void updatePreferences({usageLimitsShowUsed:patch.used})
-      .catch(()=>workspaceStore.pushToast("Could not sync display mode with T3 Code","warning"));
+    if (patch.used !== undefined)
+      void updatePreferences({ usageLimitsShowUsed: patch.used }).catch(() =>
+        workspaceStore.pushToast("Could not sync display mode with T3 Code", "warning"),
+      );
     try {
       localStorage.setItem(storageKey, JSON.stringify(value));
     } catch {
@@ -127,7 +171,9 @@ export function UsageIndicator({
   useEffect(() => {
     if (open) {
       dialog.current?.showModal();
-      dialog.current?.querySelector("select")?.focus();
+      setNow(Date.now());
+      dialog.current?.scrollTo(0, 0);
+      dialog.current?.querySelector<HTMLButtonElement>("[data-full-usage]")?.focus({ preventScroll: true });
     } else dialog.current?.close();
   }, [open]);
 
@@ -163,19 +209,13 @@ export function UsageIndicator({
   const close = () => workspaceStore.setActiveModal(null);
 
   // Refresh once as a reported reset passes, without assuming a new balance.
-  const expired = stats?.leftMs === 0;
+  const expired = provider?.windows
+    .filter((w) => w.resetsAt && Date.parse(w.resetsAt) <= now)
+    .map((w) => w.resetsAt)
+    .join();
   useEffect(() => {
     if (expired) void refresh(false);
-  }, [expired, window?.resetsAt, refresh]);
-
-  const track = stats && (
-    <span className="vi-quota-track" aria-hidden="true">
-      <span className="vi-quota-fill" style={{ width: stats.percent + "%" }} />
-      {stats.pace !== null && (
-        <span className="vi-quota-pace" style={{ left: `clamp(3px, ${stats.pace}%, calc(100% - 3px))` }} />
-      )}
-    </span>
-  );
+  }, [expired, provider?.instanceId, refresh]);
 
   return (
     <>
@@ -201,7 +241,7 @@ export function UsageIndicator({
           <>
             <span className="vi-quota-name">{provider?.label}</span>
             <span className="vi-quota-period">{windowName(window)}</span>
-            {track}
+            <UsageTrack stats={stats} />
             <span className="text-[var(--text-primary)]">
               {stats.percent}%<span className="vi-quota-unit">{prefs.used ? " used" : " left"}</span>
             </span>
@@ -219,7 +259,7 @@ export function UsageIndicator({
         onClick={(e) => {
           if (e.target === e.currentTarget) close();
         }}
-        className="fixed inset-auto right-3 bottom-10 w-[min(350px,94vw)] max-h-[80vh] whitespace-normal rounded-2xl bg-[var(--bg-panel)] text-[var(--text-primary)] border border-[var(--border)] shadow-2xl backdrop:bg-transparent font-sans text-[13px]"
+        className="fixed inset-auto right-3 bottom-10 w-[min(360px,calc(100vw-24px))] max-h-[calc(100dvh-52px)] overscroll-contain overflow-y-auto whitespace-normal rounded-2xl bg-[var(--bg-panel)] text-[var(--text-primary)] border border-[var(--border)] shadow-2xl backdrop:bg-transparent font-sans text-[13px]"
       >
         <div className="p-4 space-y-4">
           <div className="flex gap-2 items-center">
@@ -239,29 +279,30 @@ export function UsageIndicator({
               <X size={16} />
             </button>
           </div>
-          {stats && window && (
-            <div className="vi-quota-detail">
-              <div className="flex justify-between gap-2 items-baseline">
-                <span className="truncate">
-                  {provider?.label} · {windowName(window)}
-                </span>
-                <strong className="shrink-0 text-base">{amount}</strong>
-              </div>
-              {track}
-              <div className="flex justify-between text-xs text-[var(--text-secondary)]">
-                <span>
-                  {stats.pace !== null
-                    ? `White line · ${stats.pace}% ${prefs.used ? "used" : "left"} at even pace`
-                    : "No pace data"}
-                </span>
-                {reset && (
-                  <span title={new Date(window.resetsAt!).toLocaleString()}>
-                    Resets {reset === "now" ? "now" : "in " + reset}
-                  </span>
-                )}
-              </div>
-            </div>
+          {provider && provider.windows.length > 0 && (
+            <section className="space-y-3">
+              <h3 className="flex items-center gap-2 font-medium text-[var(--text-secondary)]">
+                <ProviderGlyph
+                  providerId={provider.instanceId}
+                  driverKind={provider.driver}
+                  label={provider.label}
+                  size={15}
+                />
+                {provider.label}
+              </h3>
+              {orderedWindows(provider.windows).map((w) => (
+                <UsageBar key={w.id} quota={w} now={now} used={prefs.used} />
+              ))}
+            </section>
           )}
+          <button
+            data-full-usage
+            className="vi-full-usage"
+            onClick={() => workspaceStore.setActiveModal("usage-report")}
+          >
+            <ChartNoAxesCombined size={16} /> View full usage <kbd className="ml-auto">Space ⇧U</kbd>
+            <ChevronRight size={14} />
+          </button>
           {notice && (
             <p role="status" className="text-xs text-[var(--amber)]">
               {notice}
@@ -286,7 +327,7 @@ export function UsageIndicator({
           </label>
           {provider && (
             <label className="vi-quota-field">
-              Window for {provider.label}
+              Bottom bar window
               <select
                 value={window?.id === preferred ? preferred : ""}
                 onChange={(e) =>

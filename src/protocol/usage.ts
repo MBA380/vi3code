@@ -39,7 +39,7 @@ function parseWindow(raw: unknown): UsageWindow[] {
     {
       id,
       kind,
-      ...(Array.isArray((raw as UsageWindow).modelIds)?{modelIds:(raw as UsageWindow).modelIds}:{}),
+      ...(Array.isArray((raw as UsageWindow).modelIds) ? { modelIds: (raw as UsageWindow).modelIds } : {}),
       label: typeof label === "string" && label.trim() ? label : kind,
       usedPercent: Math.max(0, Math.min(100, usedPercent)),
       resetsAt: typeof resetsAt === "string" && Number.isFinite(Date.parse(resetsAt)) ? resetsAt : undefined,
@@ -76,6 +76,16 @@ export function parseUsageProviders(raw: unknown): UsageProvider[] {
   });
 }
 
+// Show both primary limits first, then any additional model-specific allowances.
+export function orderedWindows(windows: readonly UsageWindow[]) {
+  const ordinary = (kind: UsageWindow["kind"]) =>
+    windows.find(
+      (w) => w.kind === kind && (kind === "session" ? /^(session|5h)$/i : /^weekly$/i).test(w.label),
+    );
+  const primary = [ordinary("session"), ordinary("weekly")].filter((w): w is UsageWindow => !!w);
+  return [...primary, ...windows.filter((w) => !primary.includes(w))];
+}
+
 export function pickWindow(windows: readonly UsageWindow[], preferredId?: string) {
   const session = windows.filter((w) => w.kind === "session");
   const weekly = windows.filter((w) => w.kind === "weekly");
@@ -109,4 +119,77 @@ export function resetLabel(ms: number) {
   if (hours >= 24) return `${Math.floor(hours / 24)}d ${hours % 24}h`;
   if (hours) return `${hours}h ${minutes % 60}m`;
   return `${minutes}m`;
+}
+
+// Minimal view of server.getUsageSummary for sessions without the installed client.
+export interface UsageSummary {
+  buckets: {
+    provider: string;
+    model: string;
+    totals: {
+      uncachedInputTokens: number;
+      cachedInputTokens: number;
+      cacheCreationTokens: number;
+      outputTokens: number;
+      reasoningTokens: number;
+    };
+    costUsd: number;
+    unpricedRecords: number;
+  }[];
+  accessRequests?: unknown[];
+  sources?: { status: string }[];
+}
+
+export function usageRange(days: number, today = new Date()) {
+  const start = new Date(today);
+  start.setDate(start.getDate() - days + 1);
+  const day = (d: Date) =>
+    [d.getFullYear(), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0")].join(
+      "-",
+    );
+  return {
+    sinceDay: day(start),
+    untilDay: day(today),
+    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+  };
+}
+
+export function usageByModel(summary: UsageSummary, provider: string) {
+  const rows = new Map<
+    string,
+    {
+      provider: string;
+      model: string;
+      tokens: number;
+      input: number;
+      output: number;
+      cached: number;
+      usd: number;
+      unpriced: boolean;
+    }
+  >();
+  for (const b of summary.buckets) {
+    if (provider && provider !== b.provider) continue;
+    const key = b.provider + ":" + b.model;
+    const row = rows.get(key) ?? {
+      provider: b.provider,
+      model: b.model,
+      tokens: 0,
+      input: 0,
+      output: 0,
+      cached: 0,
+      usd: 0,
+      unpriced: false,
+    };
+    const t = b.totals;
+    row.input += t.uncachedInputTokens + t.cachedInputTokens + t.cacheCreationTokens;
+    row.cached += t.cachedInputTokens;
+    // Output already includes reasoning tokens in T3's contract.
+    row.output += t.outputTokens;
+    row.tokens = row.input + row.output;
+    row.usd += b.costUsd;
+    row.unpriced ||= b.unpricedRecords > 0;
+    rows.set(key, row);
+  }
+  return Array.from(rows.values());
 }

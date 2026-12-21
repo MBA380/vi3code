@@ -31,7 +31,7 @@ Follow the shortcuts along the bottom to search a conversation, open a second th
   - **Unified 4-Tab Inspector (`gd` / `gf` / `gb` / `gt`)** — **Diff & Git VCS** (working-tree / branch-range / commit log diffs, Pull, Commit, Commit+Push, Commit+Push+PR, Branch switcher/creator), **Files & Ripgrep Search** (`Space g`, file viewer, Open in Editor), **Browser**, and **Multi-Tab PTY Terminal** (`@xterm/xterm` with live theme sync, server metadata rediscovery, and chunked large-paste support).
   - **Redesigned Model & Options Picker (`Space m`)** — Fuzzy-filterable provider/model list with dedicated **Model Options** (`select` + `boolean` reasoning/effort descriptors) and provider-aware **Runtime Mode** pills.
 - **Spatial Pane Switching & Split Worktrees** — Move across **Sidebar**, **Primary Thread (`P1`)**, **Split Thread (`P2`)**, and **Inspector Drawer** using `Ctrl+h/j/k/l` or `Ctrl+w h/j/k/l`, with responsive **niri** narrow-tile overlay drawers and native Desktop `titleBarOverlay` close-button clearance.
-- **Zero-Fork Maintenance** — Speaks T3 Code's `/ws?orchestrationProtocol=2` Effect-RPC JSON wire protocol directly, renders unknown future turn-item types gracefully, and includes `pnpm check:upstream` to verify all **55 RPC methods** against `pingdotgg/t3code`.
+- **Zero-Fork Maintenance** — Speaks T3 Code's `/ws?orchestrationProtocol=2` Effect-RPC JSON wire protocol directly, renders unknown future turn-item types gracefully, and includes `pnpm check:upstream` to verify all **56 RPC methods** against `pingdotgg/t3code`.
 - **4 Theme-Harmonized Palettes** — `tokyo-night`, `catppuccin`, `gruvbox`, and `obsidian` (`:theme <name>`), applied consistently across prose, inline code, modals, and the integrated PTY terminal.
 
 ---
@@ -68,11 +68,13 @@ Press `Alt+v` to record. A live waveform appears above the composer. Press it ag
 
 ## Usage indicator
 
-Click the bar at the bottom or press `Space u` to configure it. The bar follows the focused thread unless you pin a provider. Auto selects its 5-hour limit, then weekly if no 5-hour limit is available. You can also choose a specific window for each provider, including separate model allowances.
+Click the bottom bar or press `Space u` to see the provider’s **5h and weekly limits together**, including any model-specific allowances. The bottom bar itself shows one meter. The bar follows the focused thread unless you pin a provider. Auto selects its 5-hour limit, then weekly if no 5-hour limit is available. You can also choose a specific window for each provider, including separate model allowances.
 
 The fill shows the percentage remaining by default. The white line shows the percentage of time left until reset. If the fill ends before the line, you're spending faster than an even pace. **Used** reverses both measurements. T3 Code must report a reset time and window duration for the line to appear.
 
-![Codex 5-hour usage and white pace marker in the vi3code sandbox](docs/screenshots/usage-indicator.png)
+Select **View full usage**, click the limits in Thread details, or press `Space` then `Shift+U` to open **Cost**, **Tokens**, and **Limits**. Desktop uses the installed T3 Code Usage panel, including its environment filters and pricing tools. Without the bundled client, the basic view covers the connected environment. The sandbox uses sample data.
+
+![Codex session and weekly limits in the vi3code sandbox](docs/screenshots/usage-indicator.png)
 
 ## Screenshots
 
@@ -216,7 +218,8 @@ Press `Space` to see the shortcuts. Type the next key or click an action in the 
 | `Space e` | — | Toggle sidebar explorer |
 | `Space ,` or `Ctrl+,` | `:settings` | Settings and project grouping |
 | `Space i` | `:details` | Choose and reorder thread details |
-| `Space u` | `:usage` | Configure the bottom usage indicator |
+| `Space u` | `:usage` | View provider limits and configure the bottom bar |
+| `Space U` | `:usage-report` | Open full usage, costs and tokens |
 | `Space m` | `:model` | Open Model, Provider & Reasoning/Option picker |
 | `Space p` | `:mode plan` / `:mode default` | Toggle Plan vs Default interaction mode |
 | `Space s` | `:settle` / `:archive` / `:pin` | Triage current thread |
@@ -271,7 +274,7 @@ vi3code/
 pnpm dev             # Start dev server (with T3 Code Desktop plugin) on 127.0.0.1:5173
 pnpm build           # Type-check and build production bundle to dist/
 pnpm test            # Run Vitest suite (tests covering Vim engine, :ex parser, voice, sidebar, protocol v2)
-pnpm check:upstream  # Verify protocol v2 & all 55 RPC methods against pingdotgg/t3code main
+pnpm check:upstream  # Verify protocol v2 & all 56 RPC methods against pingdotgg/t3code main
 ```
 
 ## License

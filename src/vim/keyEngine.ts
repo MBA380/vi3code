@@ -25,6 +25,7 @@ const leader: Binding[] = [
   ["e", "Toggle Sidebar", { type: "sidebar.toggle" }],
   ["i", "Thread details", { type: "modal.open", modal: "details" }],
   ["u", "Usage indicator", { type: "modal.open", modal: "usage" }],
+  ["U", "Full usage", { type: "modal.open", modal: "usage-report" }],
   ["m", "Model Picker", { type: "modal.open", modal: "models" }],
   ["p", "Toggle Plan Mode", { type: "thread.toggleInteractionMode" }],
   ["a", "Next Attention", { type: "workspace.nextAttention", direction: 1 }],

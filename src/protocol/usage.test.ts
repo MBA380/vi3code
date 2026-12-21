@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { parseUsageProviders, pickWindow, resetLabel, usageMetrics, type UsageWindow } from "./usage";
+import {
+  orderedWindows,
+  usageRange,
+  usageByModel,
+  parseUsageProviders,
+  pickWindow,
+  resetLabel,
+  usageMetrics,
+  type UsageWindow,
+} from "./usage";
 
 const now = Date.UTC(2026, 11, 21);
 const session: UsageWindow = {
@@ -20,6 +29,54 @@ const weekly: UsageWindow = {
 };
 
 describe("usage indicator", () => {
+  it("shows both main periods first regardless of the bottom bar selection", () => {
+    const scoped = { ...session, id: "special", label: "Other session" };
+    const windows = [scoped, weekly, session];
+    expect(pickWindow(windows, weekly.id)).toBe(weekly);
+    expect(orderedWindows(windows)).toEqual([session, weekly, scoped]);
+    expect(orderedWindows([weekly])).toEqual([weekly]);
+    expect(orderedWindows([])).toEqual([]);
+    expect(windows).toEqual([scoped, weekly, session]);
+  });
+
+  it("uses inclusive local calendar days for summary requests", () => {
+    const today = new Date(2026, 0, 3, 0, 1);
+    expect(usageRange(7, today)).toMatchObject({ sinceDay: "2025-12-28", untilDay: "2026-01-03" });
+    expect(usageRange(1, today)).toMatchObject({ sinceDay: "2026-01-03", untilDay: "2026-01-03" });
+  });
+
+  it("keeps providers distinct and counts cache writes and reasoning exactly once", () => {
+    const bucket = {
+      provider: "codex",
+      model: "one",
+      totals: {
+        uncachedInputTokens: 100,
+        cachedInputTokens: 20,
+        cacheCreationTokens: 5,
+        outputTokens: 30,
+        reasoningTokens: 10,
+      },
+      costUsd: 0.25,
+      unpricedRecords: 0,
+    };
+    const summary = {
+      buckets: [bucket, { ...bucket, unpricedRecords: 1 }, { ...bucket, provider: "other" }],
+    };
+    expect(usageByModel(summary, "")).toHaveLength(2);
+    expect(usageByModel(summary, "codex")).toEqual([
+      {
+        provider: "codex",
+        model: "one",
+        input: 250,
+        cached: 40,
+        output: 60,
+        tokens: 310,
+        usd: 0.5,
+        unpriced: true,
+      },
+    ]);
+  });
+
   it("chooses one session by default, falling back to weekly when the session is missing", () => {
     expect(pickWindow([weekly, session])).toBe(session);
     expect(pickWindow([weekly], session.id)).toBe(weekly);

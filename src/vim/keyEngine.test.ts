@@ -79,6 +79,7 @@ describe("normal mode", () => {
     "Ctrl+k": { type: "focus.pane", direction: "up" },
     "Ctrl+l": { type: "focus.pane", direction: "right" },
     "Space i": { type: "modal.open", modal: "details" },
+    "Space U": { type: "modal.open", modal: "usage-report" },
     "Space u": { type: "modal.open", modal: "usage" },
     "Space Space": { type: "modal.open", modal: "fuzzy" },
     "Space v": { type: "workspace.splitVertical" },
@@ -187,6 +188,7 @@ describe("Ex commands", () => {
     theme: { kind: "theme" }, settings: { kind: "settings" }, voice: { kind: "voice" }, connect: { kind: "connect" },
     details: { kind: "details" },
     usage: { kind: "usage" },
+    "usage-report": { kind: "usage-report" },
     demo: { kind: "demo" }, "help h": { kind: "help" },
   };
   for (const [names, expected] of Object.entries(cases)) {

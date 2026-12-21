@@ -311,6 +311,21 @@ describe("T3LiveBackend", () => {
     backend.disconnect();
   });
 
+  it("requests history for the selected period on demand", async () => {
+    const { backend, ws } = await connect();
+    const result = backend.getUsageSummary(1);
+    const [request] = requestsFor(ws, "server.getUsageSummary");
+    expect(request.payload).toEqual({
+      sinceDay: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+      untilDay: request.payload.sinceDay,
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      awaitRefresh: true,
+    });
+    complete(ws, request.id, { buckets: [] });
+    await expect(result).resolves.toEqual({ buckets: [] });
+    backend.disconnect();
+  });
+
   it("uploads a recording through a signed URL before dispatching its file reference", async () => {
     const { backend, ws } = await connect();
     const meta = { name: "recording-1.wav", mimeType: "audio/wav", sizeBytes: 3 };

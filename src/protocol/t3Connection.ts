@@ -3,7 +3,7 @@ import {
   type ThreadServer, type Repository,
 } from "./threadDetails";
 import { devicePreferences } from "../state/preferences";
-import { parseUsageProviders, type UsageProvider } from "./usage";
+import { parseUsageProviders, usageRange, type UsageProvider, type UsageSummary } from "./usage";
 import { EffectRpcSocket } from "./rpcClient";
 import { DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS, encodeSpeechPcmRequest } from "./voice";
 import {
@@ -565,6 +565,13 @@ export class T3LiveBackend implements BackendAdapter {
         : event.type === "providerStatuses" ? event.payload : null;
       if (!data || typeof data !== "object" || !("providers" in data) || !Array.isArray(data.providers)) return;
       onUpdate(parseUsageProviders(data.providers));
+    });
+  }
+
+  getUsageSummary(days: number) {
+    return this.requireSocket().call<UsageSummary>("server.getUsageSummary", {
+      ...usageRange(days),
+      awaitRefresh: true,
     });
   }
 

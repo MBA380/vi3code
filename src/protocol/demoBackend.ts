@@ -767,6 +767,21 @@ export class DemoBackend implements BackendAdapter {
     this.metadataListeners.clear();
   }
 
+  async getUsageSummary(days: number) {
+    // Illustrative daily rates for the sandbox only.
+    const bucket = (provider: string, model: string, input: number, output: number, price: number) => ({
+      provider, model, costUsd: price * days, unpricedRecords: 0,
+      totals: {
+        uncachedInputTokens: input * days, cachedInputTokens: 2 * input * days,
+        cacheCreationTokens: 0, outputTokens: output * days, reasoningTokens: 0,
+      },
+    });
+    return { buckets: [
+      bucket("codex", "gpt-6.3-astra", 21640, 3200, 0.62),
+      bucket("antigravity", "gemini-4-neon", 14920, 2300, 0.38),
+    ] };
+  }
+
   async getServerConfig(): Promise<ServerConfigSnapshot> {
     const resetsIn = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString();
     return {

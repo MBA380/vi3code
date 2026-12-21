@@ -59,6 +59,7 @@ export type ActiveModal =
   | "automations"
   | "settings"
   | "usage"
+  | "usage-report"
   | "connection"
   | "help"
   | "new-thread"

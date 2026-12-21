@@ -118,7 +118,11 @@ export function UsageMeters({ thread }: { thread: ThreadShell }) {
   );
   if (!windows.length) return null;
   return (
-    <button className="vi-limits" onClick={() => workspaceStore.setActiveModal("usage")}>
+    <button
+      className="vi-limits"
+      title="View full usage (Space ⇧U)"
+      onClick={() => workspaceStore.setActiveModal("usage-report")}
+    >
       <span className="vi-detail-title">
         {provider.label}
         <span>{used ? "Used" : "Left"}</span>

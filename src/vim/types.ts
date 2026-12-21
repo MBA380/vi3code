@@ -61,6 +61,7 @@ export type VimAction =
         | "settings"
         | "details"
         | "usage"
+        | "usage-report"
         | "connection"
         | "help"
         | "new-thread"

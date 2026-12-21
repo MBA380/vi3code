@@ -22,6 +22,7 @@ import { Settings } from "./Settings";
 import { ThreadGroupModal } from "./ThreadGroupModal";
 import { useDevicePreferences, loadPreferences } from "../state/preferences";
 import { ThreadDetailsMenu } from "./ThreadDetailsMenu";
+import { UsageReport } from "./UsageReport";
 import { UsageIndicator } from "./UsageIndicator";
 import { StatusLine } from "./StatusLine";
 import type { FindHandle } from "./TranscriptFind";
@@ -336,6 +337,9 @@ export const App: React.FC = () => {
           break;
         case "details":
           workspaceStore.setActiveModal("details");
+          break;
+        case "usage-report":
+          workspaceStore.setActiveModal("usage-report");
           break;
         case "usage":
           workspaceStore.setActiveModal("usage");
@@ -1136,6 +1140,12 @@ export const App: React.FC = () => {
         onClose={() => workspaceStore.setActiveModal(null)}
       />
 
+      {state.activeModal === "usage-report" && (
+        <UsageReport
+          backend={state.connection.status === "connected" ? workspaceStore.getBackend() : null}
+          providers={state.liveUsage ?? state.serverConfig?.usageProviders ?? []}
+        />
+      )}
       {state.activeModal==="details" && <ThreadDetailsMenu/>}
       {(state.activeModal==="settings" || state.activeModal==="automations") && <Settings state={state}/>}
       <ConnectionModal

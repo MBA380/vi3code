@@ -356,12 +356,16 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
     const pending = { ...readDraft(), sending: true };
     saveDraft(draftKey, pending);
     try {
-      const ok: unknown = await workspaceStore.sendMessage(thread.id, pending.draft, {
+      const ok = await workspaceStore.sendMessage(thread.id, pending.draft, {
         steer,
         attachments: pending.attachments,
       });
+      if (ok !== true) return;
+      // Re-arm following even if the Vim cursor is already at LATEST_ROW.
+      // The existing resize observer follows late queue entries, images and composer shrinkage.
+      if (scrollContainerRef.current) jumpToLatest();
       // Preserve edits made while awaiting the backend.
-      if (ok !== true || readDraft() !== pending) return;
+      if (readDraft() !== pending) return;
       saveDraft(draftKey, emptyDraft);
       if (!input?.isConnected || input !== textareaRef.current) return;
       setMention(null);
