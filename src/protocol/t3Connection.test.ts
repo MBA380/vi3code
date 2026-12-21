@@ -749,6 +749,38 @@ describe("T3LiveBackend", () => {
     await enabling;
     expect(store.getState().serverConfig?.threadGroupsEnabled).toBe(true);
 
+    // Drag-and-drop reorder dispatches thread.active.reorder & thread.pin.reorder
+    const reorderingActive = store.moveThreads({
+      threadIds: ["t1"],
+      targetSection: "active",
+      beforeOrderKey: "0aaaaaaaaaan",
+      afterOrderKey: "0zzzzzzzzzzn",
+    });
+    const activeReorderCmd = cmds().at(-1)!;
+    expect(activeReorderCmd.payload).toMatchObject({
+      type: "thread.active.reorder",
+      threadId: "t1",
+    });
+    expect(typeof activeReorderCmd.payload.orderKey).toBe("string");
+    ws.receive({ _tag: "Exit", requestId: activeReorderCmd.id, exit: { _tag: "Success", value: {} } });
+    await reorderingActive;
+
+    const pinningWithOrder = store.moveThreads({
+      threadIds: ["t1"],
+      targetSection: "pinned",
+      beforeOrderKey: null,
+      afterOrderKey: "n",
+    });
+    const pinCmd = cmds().at(-1)!;
+    expect(pinCmd.payload).toMatchObject({
+      type: "thread.pin",
+      threadId: "t1",
+    });
+    expect(typeof pinCmd.payload.orderKey).toBe("string");
+    expect(String(pinCmd.payload.orderKey) < "n").toBe(true);
+    ws.receive({ _tag: "Exit", requestId: pinCmd.id, exit: { _tag: "Success", value: {} } });
+    await pinningWithOrder;
+
     store.getBackend()?.disconnect();
   });
 });

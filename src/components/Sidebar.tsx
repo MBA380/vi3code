@@ -29,6 +29,7 @@ import {
   SquarePen,
   Ungroup,
 } from "lucide-react";
+import { orderKeyForTimestamp, orderKeysBetween } from "../protocol/orderKeys";
 import { getThreadGroupTint } from "../protocol/threadGroups";
 import type { ProjectShell, ThreadGroup, ThreadShell } from "../protocol/types";
 import { SIDEBAR_FILTERS, isThreadAttention, isThreadRunning, workspaceStore } from "../state/store";
@@ -132,15 +133,26 @@ function settledTimestampMs(thread: ThreadShell): number {
   );
 }
 
+export function effectiveActiveOrderKey(thread: ThreadShell): string {
+  return thread.activeOrderKey ?? orderKeyForTimestamp(activeReturnMs(thread));
+}
+
 function comparePinned(a: ThreadShell, b: ThreadShell): number {
-  if (a.pinOrderKey && b.pinOrderKey && a.pinOrderKey !== b.pinOrderKey) {
-    return a.pinOrderKey < b.pinOrderKey ? -1 : 1;
+  const ak = a.pinOrderKey ?? null;
+  const bk = b.pinOrderKey ?? null;
+  if (ak !== null && bk !== null && ak !== bk) {
+    return ak < bk ? -1 : 1;
   }
+  if (ak !== null && bk === null) return -1;
+  if (ak === null && bk !== null) return 1;
   return parseMs(b.pinnedAt) - parseMs(a.pinnedAt) || activeReturnMs(b) - activeReturnMs(a) || a.id.localeCompare(b.id);
 }
 
 function compareActiveReturn(a: ThreadShell, b: ThreadShell): number {
-  return activeReturnMs(b) - activeReturnMs(a) || a.id.localeCompare(b.id);
+  const ak = effectiveActiveOrderKey(a);
+  const bk = effectiveActiveOrderKey(b);
+  if (ak !== bk) return ak < bk ? -1 : 1;
+  return a.id.localeCompare(b.id);
 }
 
 function compareWorkingSend(a: ThreadShell, b: ThreadShell): number {
@@ -496,8 +508,34 @@ interface SidebarProps {
 }
 
 type SidebarContextMenuState =
-  | { readonly kind: "thread"; readonly thread: ThreadShell; readonly x: number; readonly y: number }
+  | { readonly kind: "threads"; readonly threads: ReadonlyArray<ThreadShell>; readonly x: number; readonly y: number }
   | { readonly kind: "group"; readonly group: ThreadGroup; readonly x: number; readonly y: number }
+  | null;
+
+interface SidebarDragState {
+  readonly kind: "threads" | "group";
+  readonly threadIds: ReadonlyArray<string>;
+  readonly sourceSection: SidebarSection;
+  readonly sourceGroupId?: string;
+}
+
+type SidebarDropTarget =
+  | {
+      readonly kind: "row";
+      readonly rowIndex: number;
+      readonly edge: "before" | "after";
+      readonly targetSection: "pinned" | "active";
+      readonly targetThreadId: string;
+      readonly targetGroup?: ThreadGroup | null;
+    }
+  | {
+      readonly kind: "group";
+      readonly groupKey: string;
+      readonly group: ThreadGroup;
+      readonly section: "pinned" | "active";
+      readonly firstMemberId: string | null;
+    }
+  | { readonly kind: "settled" }
   | null;
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -518,6 +556,52 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const asideRef = React.useRef<HTMLElement | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [contextMenu, setContextMenu] = useState<SidebarContextMenuState>(null);
+  const [selectedIds, setSelectedIds] = useState<ReadonlyArray<string>>([]);
+  const [selectionAnchorId, setSelectionAnchorId] = useState<string | null>(null);
+  const [dragState, setDragState] = useState<SidebarDragState | null>(null);
+  const [dropTarget, setDropTarget] = useState<SidebarDropTarget>(null);
+  const dragRef = React.useRef<SidebarDragState | null>(null);
+  const dropTargetRef = React.useRef<SidebarDropTarget>(null);
+
+  const updateDragState = (next: SidebarDragState | null) => {
+    dragRef.current = next;
+    setDragState(next);
+  };
+  const updateDropTarget = (
+    next: SidebarDropTarget | ((cur: SidebarDropTarget) => SidebarDropTarget),
+  ) => {
+    const value = typeof next === "function" ? next(dropTargetRef.current) : next;
+    dropTargetRef.current = value;
+    setDropTarget(value);
+  };
+
+  const visibleThreadRows = React.useMemo(
+    () => rows.filter((r): r is Extract<SidebarRow, { kind: "thread" }> => r.kind === "thread"),
+    [rows],
+  );
+  const selectedSet = React.useMemo(() => new Set(selectedIds), [selectedIds]);
+  const canDragReorder =
+    viewMode === "activity" && !search.trim() && (filter === "all" || filter === "active");
+
+  // Drop stale selections when threads disappear or filter changes
+  useEffect(() => {
+    if (selectedIds.length === 0) return;
+    const visibleIds = new Set(visibleThreadRows.map((r) => r.thread.id));
+    const next = selectedIds.filter((id) => visibleIds.has(id));
+    if (next.length !== selectedIds.length) setSelectedIds(next);
+  }, [visibleThreadRows, selectedIds]);
+
+  // Esc clears multi-selection
+  useEffect(() => {
+    if (selectedIds.length === 0) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setSelectedIds([]);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selectedIds.length]);
 
   useEffect(() => {
     if (!contextMenu) return;
@@ -534,6 +618,82 @@ export const Sidebar: React.FC<SidebarProps> = ({
       window.removeEventListener("resize", close);
     };
   }, [contextMenu]);
+
+  const executeDrop = (drag: SidebarDragState, target: Exclude<SidebarDropTarget, null>) => {
+    updateDragState(null);
+    updateDropTarget(null);
+    const dragIdSet = new Set(drag.threadIds);
+
+    if (target.kind === "settled") {
+      void workspaceStore.moveThreads({
+        threadIds: drag.threadIds,
+        targetSection: "settled",
+        beforeOrderKey: null,
+        afterOrderKey: null,
+      });
+      setSelectedIds([]);
+      return;
+    }
+
+    const section: "pinned" | "active" =
+      target.kind === "group" ? target.section : target.targetSection;
+    const sectionRows = visibleThreadRows.filter(
+      (r) => r.section === section && !dragIdSet.has(r.thread.id),
+    );
+    const remaining = sectionRows.map((r) => r.thread);
+
+    // Ensure deterministic keys in pinned section when some pinned threads lack pinOrderKey
+    let backfillKeys: Array<{ threadId: string; orderKey: string }> | undefined;
+    const keyMap = new Map<string, string>();
+    if (section === "pinned") {
+      const missing = remaining.some((t) => !t.pinOrderKey);
+      if (missing && remaining.length > 0) {
+        const fresh = orderKeysBetween(null, null, remaining.length);
+        backfillKeys = remaining.map((t, i) => ({ threadId: t.id, orderKey: fresh[i]! }));
+        remaining.forEach((t, i) => keyMap.set(t.id, fresh[i]!));
+      } else {
+        remaining.forEach((t) => keyMap.set(t.id, t.pinOrderKey!));
+      }
+    } else {
+      remaining.forEach((t) => keyMap.set(t.id, effectiveActiveOrderKey(t)));
+    }
+
+    let insertIdx = remaining.length;
+    let targetGroup: ThreadGroup | null | undefined = undefined;
+
+    if (target.kind === "group") {
+      if (drag.kind === "group" && drag.sourceGroupId === target.group.id) return;
+      const firstIdx = target.firstMemberId
+        ? remaining.findIndex((t) => t.id === target.firstMemberId)
+        : -1;
+      insertIdx = firstIdx >= 0 ? firstIdx : 0;
+      targetGroup = drag.kind === "group" ? undefined : target.group;
+    } else {
+      const anchorIdx = remaining.findIndex((t) => t.id === target.targetThreadId);
+      if (anchorIdx >= 0) {
+        insertIdx = target.edge === "before" ? anchorIdx : anchorIdx + 1;
+      } else if (target.edge === "before") {
+        insertIdx = 0;
+      }
+      if (drag.kind !== "group" && threadGroupsEnabled) {
+        targetGroup = target.targetGroup ?? null;
+      }
+    }
+
+    const beforeOrderKey = insertIdx > 0 ? (keyMap.get(remaining[insertIdx - 1]!.id) ?? null) : null;
+    const afterOrderKey =
+      insertIdx < remaining.length ? (keyMap.get(remaining[insertIdx]!.id) ?? null) : null;
+
+    void workspaceStore.moveThreads({
+      threadIds: drag.threadIds,
+      targetSection: section,
+      beforeOrderKey,
+      afterOrderKey,
+      ...(targetGroup !== undefined ? { targetGroup } : {}),
+      ...(backfillKeys ? { backfillKeys } : {}),
+    });
+    setSelectedIds([]);
+  };
 
   const hasWorking = rows.some(
     (r) => r.kind === "thread" && isSidebarWorkingThread(r.thread),
@@ -563,12 +723,79 @@ export const Sidebar: React.FC<SidebarProps> = ({
     const isCursor = active && index === cursor;
     const tint = groupTintEnabled ? getThreadGroupTint(row.group) : undefined;
     const rounded = row.hasVisibleMembers ? "rounded-t-xl" : "rounded-xl";
+    const groupDraggable = canDragReorder && (row.section === "pinned" || row.section === "active");
+    const isDropIntoGroup = dropTarget?.kind === "group" && dropTarget.groupKey === row.groupKey;
+    const isDropBeforeGroup =
+      dropTarget?.kind === "row" && dropTarget.rowIndex === index && dropTarget.edge === "before";
 
     return (
       <div
         key={`grp-${row.groupKey}`}
         data-sidebar-idx={index}
         data-sidebar-group={row.group.id}
+        draggable={groupDraggable}
+        onDragStart={(e) => {
+          if (!groupDraggable) return;
+          e.stopPropagation();
+          const ids = row.members.map((m) => m.id);
+          e.dataTransfer.effectAllowed = "move";
+          e.dataTransfer.setData("text/plain", ids.join(","));
+          updateDragState({
+            kind: "group",
+            threadIds: ids,
+            sourceSection: row.section,
+            sourceGroupId: row.group.id,
+          });
+        }}
+        onDragOver={(e) => {
+          if (!dragRef.current || (row.section !== "pinned" && row.section !== "active")) return;
+          e.preventDefault();
+          e.stopPropagation();
+          e.dataTransfer.dropEffect = "move";
+          const rect = e.currentTarget.getBoundingClientRect();
+          const relY = (e.clientY - rect.top) / Math.max(1, rect.height);
+          const firstMemberId = row.members[0]?.id ?? null;
+          if (relY < 0.25 && firstMemberId) {
+            updateDropTarget({
+              kind: "row",
+              rowIndex: index,
+              edge: "before",
+              targetSection: row.section,
+              targetThreadId: firstMemberId,
+              targetGroup: null,
+            });
+          } else {
+            updateDropTarget({
+              kind: "group",
+              groupKey: row.groupKey,
+              group: row.group,
+              section: row.section,
+              firstMemberId,
+            });
+          }
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            updateDropTarget((cur) =>
+              (cur?.kind === "group" && cur.groupKey === row.groupKey) ||
+              (cur?.kind === "row" && cur.rowIndex === index)
+                ? null
+                : cur,
+            );
+          }
+        }}
+        onDrop={(e) => {
+          const activeDrag = dragRef.current;
+          const activeTarget = dropTargetRef.current;
+          if (!activeDrag || !activeTarget) return;
+          e.preventDefault();
+          e.stopPropagation();
+          executeDrop(activeDrag, activeTarget);
+        }}
+        onDragEnd={() => {
+          updateDragState(null);
+          updateDropTarget(null);
+        }}
         onClick={(e) => {
           e.stopPropagation();
           workspaceStore.setActivePane("sidebar");
@@ -593,13 +820,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
         } ${
           tint ? "border-l-2" : ""
         } ${
-          isCursor
-            ? "bg-[var(--bg-active)] text-[var(--text-primary)] ring-1 ring-[var(--border-focus)]"
-            : tint
-              ? "text-[var(--text-primary)] hover:brightness-110"
-              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]/60"
+          isDropIntoGroup
+            ? "ring-2 ring-[var(--accent)] bg-[var(--accent-soft)]"
+            : isCursor
+              ? "bg-[var(--bg-active)] text-[var(--text-primary)] ring-1 ring-[var(--border-focus)]"
+              : tint
+                ? "text-[var(--text-primary)] hover:brightness-110"
+                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]/60"
         }`}
       >
+        {isDropBeforeGroup && (
+          <div className="pointer-events-none absolute -top-0.5 inset-x-1 h-0.5 rounded-full bg-[var(--accent)] z-20" />
+        )}
         {row.collapsed ? (
           <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-75" />
         ) : (
@@ -663,24 +895,119 @@ export const Sidebar: React.FC<SidebarProps> = ({
     const ageText = formatRelativeAge(ageMs, nowMs);
     const tint = group && groupTintEnabled ? getThreadGroupTint(group) : undefined;
     const inGroup = Boolean(group);
+    const isSelected = selectedSet.has(thread.id);
+    const isDragging = Boolean(dragState?.threadIds.includes(thread.id));
+    const cardDraggable =
+      canDragReorder && (section === "pinned" || section === "active" || section === "settled");
+    const dropEdge =
+      dropTarget?.kind === "row" && dropTarget.rowIndex === index ? dropTarget.edge : null;
 
     return (
       <div
         key={thread.id}
         data-sidebar-idx={index}
+        data-sidebar-thread={thread.id}
         data-sidebar-grouped={inGroup ? group!.id : undefined}
+        data-sidebar-selected={isSelected ? "true" : undefined}
         title={thread.title}
+        draggable={cardDraggable}
+        onDragStart={(e) => {
+          if (!cardDraggable) return;
+          e.stopPropagation();
+          const draggedIds =
+            selectedSet.has(thread.id) && selectedIds.length > 1
+              ? visibleThreadRows
+                  .map((r) => r.thread.id)
+                  .filter((id) => selectedSet.has(id))
+              : [thread.id];
+          e.dataTransfer.effectAllowed = "move";
+          e.dataTransfer.setData("text/plain", draggedIds.join(","));
+          updateDragState({
+            kind: "threads",
+            threadIds: draggedIds,
+            sourceSection: section,
+            sourceGroupId: group?.id,
+          });
+        }}
+        onDragOver={(e) => {
+          if (!dragRef.current) return;
+          if (section !== "pinned" && section !== "active" && section !== "settled") return;
+          e.preventDefault();
+          e.stopPropagation();
+          e.dataTransfer.dropEffect = "move";
+          if (section === "settled") {
+            updateDropTarget({ kind: "settled" });
+            return;
+          }
+          const rect = e.currentTarget.getBoundingClientRect();
+          const edge: "before" | "after" =
+            e.clientY - rect.top < rect.height / 2 ? "before" : "after";
+          updateDropTarget({
+            kind: "row",
+            rowIndex: index,
+            edge,
+            targetSection: section,
+            targetThreadId: thread.id,
+            targetGroup: group ?? null,
+          });
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            updateDropTarget((cur) =>
+              cur?.kind === "row" && cur.rowIndex === index ? null : cur,
+            );
+          }
+        }}
+        onDrop={(e) => {
+          const activeDrag = dragRef.current;
+          const activeTarget = dropTargetRef.current;
+          if (!activeDrag || !activeTarget) return;
+          e.preventDefault();
+          e.stopPropagation();
+          executeDrop(activeDrag, activeTarget);
+        }}
+        onDragEnd={() => {
+          updateDragState(null);
+          updateDropTarget(null);
+        }}
         onClick={(e) => {
           e.stopPropagation();
           workspaceStore.setActivePane("sidebar");
           workspaceStore.setSidebarCursor(index);
-          workspaceStore.openThread(thread.id, {
-            split: e.shiftKey || e.metaKey,
-            focus: overlay,
-          });
+
+          if (e.shiftKey) {
+            // Range multi-select (matches T3 Code — never opens split view)
+            const clickedPos = visibleThreadRows.findIndex((r) => r.thread.id === thread.id);
+            const anchorId = selectionAnchorId ?? primaryThreadId ?? thread.id;
+            const anchorPos = visibleThreadRows.findIndex((r) => r.thread.id === anchorId);
+            if (clickedPos >= 0) {
+              const start = anchorPos >= 0 ? Math.min(anchorPos, clickedPos) : clickedPos;
+              const end = anchorPos >= 0 ? Math.max(anchorPos, clickedPos) : clickedPos;
+              const rangeIds = visibleThreadRows.slice(start, end + 1).map((r) => r.thread.id);
+              setSelectedIds(rangeIds);
+              if (!selectionAnchorId) setSelectionAnchorId(anchorId);
+            }
+            return;
+          }
+
+          if (e.ctrlKey || e.metaKey) {
+            // Toggle individual thread in multi-selection
+            setSelectedIds((prev) =>
+              prev.includes(thread.id)
+                ? prev.filter((id) => id !== thread.id)
+                : [...prev, thread.id],
+            );
+            setSelectionAnchorId(thread.id);
+            return;
+          }
+
+          setSelectedIds([]);
+          setSelectionAnchorId(thread.id);
+          workspaceStore.openThread(thread.id, { focus: overlay });
         }}
         onDoubleClick={(e) => {
           e.stopPropagation();
+          if (e.shiftKey || e.ctrlKey || e.metaKey) return;
           workspaceStore.openThread(thread.id, { focus: true });
         }}
         onContextMenu={(e) => {
@@ -688,38 +1015,54 @@ export const Sidebar: React.FC<SidebarProps> = ({
           e.stopPropagation();
           workspaceStore.setActivePane("sidebar");
           workspaceStore.setSidebarCursor(index);
-          setContextMenu({ kind: "thread", thread, x: e.clientX, y: e.clientY });
+          const batch =
+            selectedSet.has(thread.id) && selectedIds.length > 1
+              ? visibleThreadRows
+                  .map((r) => r.thread)
+                  .filter((t) => selectedSet.has(t.id))
+              : [thread];
+          if (batch.length === 1 && selectedIds.length > 0 && !selectedSet.has(thread.id)) {
+            setSelectedIds([]);
+          }
+          setContextMenu({ kind: "threads", threads: batch, x: e.clientX, y: e.clientY });
         }}
         style={
           tint
             ? {
-                backgroundColor: isCursor
-                  ? undefined
-                  : isPrimary || isSecondary
-                    ? undefined
-                    : tint.tintBg,
+                backgroundColor:
+                  isSelected || isCursor || isPrimary || isSecondary ? undefined : tint.tintBg,
                 borderLeftColor: tint.hex,
               }
             : undefined
         }
         className={`group relative transition-colors cursor-pointer ${
+          isDragging ? "opacity-45" : ""
+        } ${
           inGroup
             ? tint
               ? `!mt-0 ${isLastInGroup ? "rounded-b-xl" : "!mb-0 rounded-none"} pl-4 pr-3 py-2 border-l-2`
               : `!mt-0.5 ${isLastInGroup ? "" : "!mb-0"} ml-2.5 pl-3 pr-2.5 py-2 border-l border-[var(--border)] rounded-r-xl`
             : "rounded-xl px-3 py-2.5"
         } ${
-          isCursor
-            ? "bg-[var(--bg-active)] ring-1 ring-[var(--border-focus)]"
-            : isPrimary || isSecondary
-              ? tint
-                ? "bg-[var(--bg-elevated)]/90 ring-1 ring-inset ring-[var(--border)]"
-                : "bg-[var(--bg-elevated)]"
-              : tint
-                ? "hover:brightness-110"
-                : "hover:bg-[var(--bg-hover)]/70"
+          isSelected
+            ? "bg-[var(--accent-soft)] ring-1 ring-[var(--accent)]"
+            : isCursor
+              ? "bg-[var(--bg-active)] ring-1 ring-[var(--border-focus)]"
+              : isPrimary || isSecondary
+                ? tint
+                  ? "bg-[var(--bg-elevated)]/90 ring-1 ring-inset ring-[var(--border)]"
+                  : "bg-[var(--bg-elevated)]"
+                : tint
+                  ? "hover:brightness-110"
+                  : "hover:bg-[var(--bg-hover)]/70"
         }`}
       >
+        {dropEdge === "before" && (
+          <div className="pointer-events-none absolute -top-0.5 inset-x-1 h-0.5 rounded-full bg-[var(--accent)] z-20" />
+        )}
+        {dropEdge === "after" && (
+          <div className="pointer-events-none absolute -bottom-0.5 inset-x-1 h-0.5 rounded-full bg-[var(--accent)] z-20" />
+        )}
         {/* Row 1: Project Monogram + Pin + Project Name | Working timer / Relative Age */}
         <div className="flex items-center gap-1.5 text-[12px] text-[var(--text-muted)]">
           {mono.isScratch ? (
@@ -942,6 +1285,39 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <span className="truncate">/{search}</span><span className="ml-auto">Clear</span>
         </button>
       )}
+      {selectedIds.length > 0 && (
+        <div
+          data-sidebar-selection-bar="true"
+          className="mx-3 mt-1.5 flex items-center gap-1.5 rounded-lg border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-2 py-1 text-[11.5px] text-[var(--text-primary)]"
+        >
+          <span className="font-mono font-medium text-[var(--accent)]">
+            {selectedIds.length} selected
+          </span>
+          {threadGroupsEnabled && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                workspaceStore.openThreadGroupModal({ mode: "assign", threadIds: selectedIds });
+              }}
+              className="ml-auto inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium bg-[var(--bg-panel)] border border-[var(--border)] hover:border-[var(--accent)] hover:text-[var(--accent)] cursor-pointer"
+            >
+              <Layers size={11} />
+              <span>Group</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setSelectedIds([]);
+            }}
+            className={`${threadGroupsEnabled ? "" : "ml-auto "}text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer`}
+          >
+            Clear
+          </button>
+        </div>
+      )}
 
       {/* Main Scrollable Top Area: Pinned + Active (Inbox) Threads (or Project Tree / Archived) */}
       <div className="flex-1 min-h-0 overflow-y-auto px-2 py-2 space-y-1">
@@ -1058,11 +1434,31 @@ export const Sidebar: React.FC<SidebarProps> = ({
             const idx = firstShelfIdx + offset;
             const isCursor = active && idx === cursor;
             if (row.kind === "shelf") {
+              const isSettledDrop = row.shelf === "settled" && dropTarget?.kind === "settled";
               return (
                 <button
                   key={`shelf-${row.shelf}`}
                   type="button"
                   data-sidebar-idx={idx}
+                  onDragOver={(e) => {
+                    if (!dragRef.current || row.shelf !== "settled") return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    e.dataTransfer.dropEffect = "move";
+                    updateDropTarget({ kind: "settled" });
+                  }}
+                  onDragLeave={(e) => {
+                    if (row.shelf === "settled" && !e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                      updateDropTarget((cur) => (cur?.kind === "settled" ? null : cur));
+                    }
+                  }}
+                  onDrop={(e) => {
+                    const activeDrag = dragRef.current;
+                    if (!activeDrag || row.shelf !== "settled") return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    executeDrop(activeDrag, { kind: "settled" });
+                  }}
                   onClick={(e) => {
                     e.stopPropagation();
                     workspaceStore.setActivePane("sidebar");
@@ -1070,9 +1466,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     workspaceStore.toggleSidebarShelf(row.shelf);
                   }}
                   className={`w-full flex items-center justify-between px-2 py-1.5 rounded-md text-[12px] font-medium transition-colors cursor-pointer ${
-                    isCursor
-                      ? "bg-[var(--bg-active)] text-[var(--text-primary)] ring-1 ring-[var(--border-focus)]"
-                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]/50"
+                    isSettledDrop
+                      ? "bg-[var(--accent-soft)] text-[var(--accent)] ring-1 ring-[var(--accent)]"
+                      : isCursor
+                        ? "bg-[var(--bg-active)] text-[var(--text-primary)] ring-1 ring-[var(--border-focus)]"
+                        : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]/50"
                   }`}
                 >
                   <span>{row.label}</span>
@@ -1179,7 +1577,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
             }}
             onPointerDown={(e) => e.stopPropagation()}
           >
-            {contextMenu.kind === "thread" ? (
+            {contextMenu.kind === "threads" ? (() => {
+              const targets = contextMenu.threads;
+              const multi = targets.length > 1;
+              const single = targets[0]!;
+              const anyGrouped = targets.some((t) => Boolean(t.group));
+              const allPinned = targets.every((t) => Boolean(t.pinnedAt));
+              const allSettled = targets.every((t) => Boolean(t.settledAt));
+              const allArchived = targets.every((t) => Boolean(t.archivedAt));
+              const ids = targets.map((t) => t.id);
+              const suffix = multi ? ` (${targets.length})` : "";
+              return (
               <>
                 {threadGroupsEnabled && (
                   <>
@@ -1188,27 +1596,33 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       role="menuitem"
                       className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-hover)] cursor-pointer text-left"
                       onClick={() => {
-                        const tid = contextMenu.thread.id;
                         setContextMenu(null);
-                        workspaceStore.openThreadGroupModal({ mode: "assign", threadId: tid });
+                        workspaceStore.openThreadGroupModal({ mode: "assign", threadIds: ids });
+                        if (multi) setSelectedIds([]);
                       }}
                     >
                       <Layers size={13} className="text-[var(--accent)]" />
-                      <span>{contextMenu.thread.group ? "Move to group…" : "Add to group…"}</span>
+                      <span>
+                        {multi
+                          ? `Add ${targets.length} threads to group…`
+                          : single.group
+                            ? "Move to group…"
+                            : "Add to group…"}
+                      </span>
                     </button>
-                    {contextMenu.thread.group && (
+                    {anyGrouped && (
                       <button
                         type="button"
                         role="menuitem"
                         className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-hover)] cursor-pointer text-left"
                         onClick={() => {
-                          const tid = contextMenu.thread.id;
                           setContextMenu(null);
-                          void workspaceStore.setThreadGroup(tid, null);
+                          void workspaceStore.setThreadsGroup(ids, null);
+                          if (multi) setSelectedIds([]);
                         }}
                       >
                         <Ungroup size={13} className="text-[var(--text-muted)]" />
-                        <span>Remove from group</span>
+                        <span>Remove from group{suffix}</span>
                       </button>
                     )}
                     <div className="my-1 border-t border-[var(--border)]" />
@@ -1219,55 +1633,69 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   role="menuitem"
                   className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-hover)] cursor-pointer text-left"
                   onClick={() => {
-                    const t = contextMenu.thread;
                     setContextMenu(null);
-                    void workspaceStore.updateThread(t.id, { type: "pin", pinned: !t.pinnedAt });
+                    void Promise.all(
+                      targets.map((t) =>
+                        workspaceStore.updateThread(t.id, { type: "pin", pinned: !allPinned }),
+                      ),
+                    );
+                    if (multi) setSelectedIds([]);
                   }}
                 >
                   <Pin size={13} className="text-[var(--text-muted)]" />
-                  <span>{contextMenu.thread.pinnedAt ? "Unpin" : "Pin"}</span>
+                  <span>{allPinned ? "Unpin" : "Pin"}{suffix}</span>
                 </button>
                 <button
                   type="button"
                   role="menuitem"
                   className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-hover)] cursor-pointer text-left"
                   onClick={() => {
-                    const t = contextMenu.thread;
                     setContextMenu(null);
-                    void workspaceStore.updateThread(t.id, { type: "settle", settled: !t.settledAt });
+                    void Promise.all(
+                      targets.map((t) =>
+                        workspaceStore.updateThread(t.id, { type: "settle", settled: !allSettled }),
+                      ),
+                    );
+                    if (multi) setSelectedIds([]);
                   }}
                 >
                   <CheckCircle2 size={13} className="text-[var(--text-muted)]" />
-                  <span>{contextMenu.thread.settledAt ? "Un-settle" : "Settle"}</span>
+                  <span>{allSettled ? "Un-settle" : "Settle"}{suffix}</span>
                 </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-hover)] cursor-pointer text-left"
-                  onClick={() => {
-                    const t = contextMenu.thread;
-                    setContextMenu(null);
-                    workspaceStore.openThread(t.id, { split: true, focus: true });
-                  }}
-                >
-                  <SplitSquareHorizontal size={13} className="text-[var(--text-muted)]" />
-                  <span>Open in vertical split</span>
-                </button>
+                {!multi && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-hover)] cursor-pointer text-left"
+                    onClick={() => {
+                      setContextMenu(null);
+                      workspaceStore.openThread(single.id, { split: true, focus: true });
+                    }}
+                  >
+                    <SplitSquareHorizontal size={13} className="text-[var(--text-muted)]" />
+                    <span>Open in vertical split</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   role="menuitem"
                   className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-hover)] cursor-pointer text-left text-[var(--amber)]"
                   onClick={() => {
-                    const t = contextMenu.thread;
                     setContextMenu(null);
-                    void workspaceStore.updateThread(t.id, { type: "archive", archived: !t.archivedAt });
+                    void Promise.all(
+                      targets.map((t) =>
+                        workspaceStore.updateThread(t.id, { type: "archive", archived: !allArchived }),
+                      ),
+                    );
+                    if (multi) setSelectedIds([]);
                   }}
                 >
                   <Archive size={13} />
-                  <span>{contextMenu.thread.archivedAt ? "Restore" : "Archive"}</span>
+                  <span>{allArchived ? "Restore" : "Archive"}{suffix}</span>
                 </button>
               </>
-            ) : (
+              );
+            })() : (
               <>
                 <button
                   type="button"

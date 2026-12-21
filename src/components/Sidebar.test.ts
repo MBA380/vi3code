@@ -300,4 +300,19 @@ describe("Thread groups (Labs → Thread groups)", () => {
     ]);
     expect(res.indexedThreads.map((t) => t.id)).toEqual(["t3", "t2"]);
   });
+
+  it("respects manual activeOrderKey and pinOrderKey ordering", () => {
+    const p1 = makeThread({ id: "p1", title: "Pin 1", pinnedAt: "2026-12-20T12:00:00Z", pinOrderKey: "t" });
+    const p2 = makeThread({ id: "p2", title: "Pin 2", pinnedAt: "2026-12-20T09:00:00Z", pinOrderKey: "g" });
+    const aNew = makeThread({ id: "a-new", title: "Newer", updatedAt: "2026-12-20T12:00:00Z" });
+    const aOldDraggedTop = makeThread({
+      id: "a-old",
+      title: "Older dragged to top",
+      updatedAt: "2026-12-20T08:00:00Z",
+      activeOrderKey: "0aaaaaaaaaan",
+    });
+
+    const res = buildSidebarRows([projectA], [p1, p2, aNew, aOldDraggedTop], [], "all", "", {}, "activity");
+    expect(res.indexedThreads.map((t) => t.id)).toEqual(["p2", "p1", "a-old", "a-new"]);
+  });
 });

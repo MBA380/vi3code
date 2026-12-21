@@ -2,6 +2,7 @@ import { updatePreferences } from "./preferences";
 import { useSyncExternalStore } from "react";
 import { collectFoldableIds } from "../components/transcriptRows";
 import { DemoBackend } from "../protocol/demoBackend";
+import { orderKeysBetween } from "../protocol/orderKeys";
 import { T3LiveBackend, detectDesktopBootstrap } from "../protocol/t3Connection";
 import type {
   ApprovalDecision,
@@ -68,6 +69,7 @@ export type ActiveModal =
 export interface ThreadGroupModalRequest {
   readonly mode: "assign" | "edit";
   readonly threadId?: string;
+  readonly threadIds?: ReadonlyArray<string>;
   readonly group?: ThreadGroup;
 }
 
@@ -1857,24 +1859,130 @@ class WorkspaceStore {
   }
 
   async setThreadGroup(threadId: string, group: ThreadGroup | null): Promise<boolean> {
+    return this.setThreadsGroup([threadId], group);
+  }
+
+  async setThreadsGroup(threadIds: ReadonlyArray<string>, group: ThreadGroup | null): Promise<boolean> {
     const backend = this.backend;
-    if (!backend) return false;
-    const thread = this.getThreadById(threadId);
-    try {
-      await backend.updateThread(threadId, {
-        type: "group",
-        group,
-        expectedGroup: thread?.group ?? null,
-      });
-      if (group) this.pushToast(`Moved to group "${group.name}"`, "success");
-      else this.pushToast("Removed from group", "info");
-      return true;
-    } catch (err) {
+    const uniqueIds = [...new Set(threadIds)];
+    if (!backend || uniqueIds.length === 0) return false;
+    let failed = 0;
+    let lastError = "";
+    await Promise.all(
+      uniqueIds.map((id) => {
+        const thread = this.getThreadById(id);
+        return backend
+          .updateThread(id, {
+            type: "group",
+            group,
+            expectedGroup: thread?.group ?? null,
+          })
+          .catch((err) => {
+            failed += 1;
+            lastError = err instanceof Error ? err.message : String(err);
+          });
+      }),
+    );
+    if (failed > 0) {
       this.pushToast(
-        `Group update failed: ${err instanceof Error ? err.message : String(err)}`,
+        uniqueIds.length === 1
+          ? `Group update failed: ${lastError}`
+          : `Could not update ${failed} of ${uniqueIds.length} threads`,
         "error",
       );
       return false;
+    }
+    if (group) {
+      this.pushToast(
+        uniqueIds.length === 1
+          ? `Moved to group "${group.name}"`
+          : `Added ${uniqueIds.length} threads to "${group.name}"`,
+        "success",
+      );
+    } else {
+      this.pushToast(
+        uniqueIds.length === 1 ? "Removed from group" : `Removed ${uniqueIds.length} threads from group`,
+        "info",
+      );
+    }
+    return true;
+  }
+
+  async moveThreads(options: {
+    readonly threadIds: ReadonlyArray<string>;
+    readonly targetSection: "pinned" | "active" | "settled";
+    readonly beforeOrderKey: string | null;
+    readonly afterOrderKey: string | null;
+    readonly targetGroup?: ThreadGroup | null;
+    readonly backfillKeys?: ReadonlyArray<{ readonly threadId: string; readonly orderKey: string }>;
+  }): Promise<void> {
+    const backend = this.backend;
+    const uniqueIds = [...new Set(options.threadIds)];
+    if (!backend || uniqueIds.length === 0) return;
+
+    const groupsEnabled = this.state.serverConfig?.threadGroupsEnabled === true;
+    try {
+      if (options.backfillKeys?.length) {
+        const type = options.targetSection === "pinned" ? "reorderPin" : "reorderActive";
+        await Promise.all(
+          options.backfillKeys.map(({ threadId, orderKey }) =>
+            backend.updateThread(threadId, { type, orderKey }),
+          ),
+        );
+      }
+
+      const keys =
+        options.targetSection === "settled"
+          ? []
+          : orderKeysBetween(options.beforeOrderKey, options.afterOrderKey, uniqueIds.length);
+
+      for (let i = 0; i < uniqueIds.length; i++) {
+        const id = uniqueIds[i]!;
+        const thread = this.getThreadById(id);
+        if (!thread) continue;
+
+        if (options.targetSection === "settled") {
+          if (!thread.settledAt) {
+            await backend.updateThread(id, { type: "settle", settled: true });
+          }
+        } else if (options.targetSection === "pinned") {
+          const orderKey = keys[i]!;
+          if (thread.settledAt) {
+            await backend.updateThread(id, { type: "settle", settled: false });
+          }
+          if (!thread.pinnedAt) {
+            await backend.updateThread(id, { type: "pin", pinned: true, orderKey });
+          } else {
+            await backend.updateThread(id, { type: "reorderPin", orderKey });
+          }
+        } else {
+          const orderKey = keys[i]!;
+          if (thread.settledAt) {
+            await backend.updateThread(id, { type: "settle", settled: false });
+          }
+          if (thread.pinnedAt) {
+            await backend.updateThread(id, { type: "pin", pinned: false });
+          }
+          await backend.updateThread(id, { type: "reorderActive", orderKey });
+        }
+
+        if (groupsEnabled && options.targetGroup !== undefined) {
+          const curId = thread.group?.id ?? null;
+          const nextId = options.targetGroup?.id ?? null;
+          if (curId !== nextId) {
+            await backend.updateThread(id, {
+              type: "group",
+              group: options.targetGroup,
+              expectedGroup: thread.group ?? null,
+            });
+          }
+        }
+      }
+    } catch (err) {
+      this.pushToast(
+        `Reorder failed: ${err instanceof Error ? err.message : String(err)}`,
+        "error",
+      );
     }
   }
 

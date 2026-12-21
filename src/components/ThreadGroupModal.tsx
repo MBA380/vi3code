@@ -108,10 +108,21 @@ export const ThreadGroupModal: React.FC<ThreadGroupModalProps> = ({
   onClose,
 }) => {
   const existingGroups = useMemo(() => collectExistingThreadGroups(threads), [threads]);
-  const targetThread = useMemo(
-    () => (request?.threadId ? threads.find((t) => t.id === request.threadId) ?? null : null),
-    [request?.threadId, threads],
-  );
+  const targetThreads = useMemo(() => {
+    const ids = request?.threadIds?.length
+      ? request.threadIds
+      : request?.threadId
+        ? [request.threadId]
+        : [];
+    const idSet = new Set(ids);
+    return threads.filter((t) => idSet.has(t.id));
+  }, [request?.threadId, request?.threadIds, threads]);
+  const targetThread = targetThreads.length === 1 ? targetThreads[0]! : null;
+  const anyGrouped = targetThreads.some((t) => Boolean(t.group));
+  const sharedGroupId =
+    targetThreads.length > 0 && targetThreads.every((t) => t.group?.id && t.group.id === targetThreads[0]!.group?.id)
+      ? targetThreads[0]!.group!.id
+      : null;
   const isEdit = request?.mode === "edit";
   const initialGroup = isEdit ? request?.group : undefined;
 
@@ -167,13 +178,16 @@ export const ThreadGroupModal: React.FC<ThreadGroupModalProps> = ({
   };
 
   const assignToGroup = async (group: ThreadGroup) => {
-    if (!targetThread || busy) return;
+    if (targetThreads.length === 0 || busy) return;
     setBusy(true);
     try {
       if (!threadGroupsEnabled) {
         await workspaceStore.setThreadGroupsEnabled(true);
       }
-      const ok = await workspaceStore.setThreadGroup(targetThread.id, group);
+      const ok = await workspaceStore.setThreadsGroup(
+        targetThreads.map((t) => t.id),
+        group,
+      );
       if (ok) onClose();
     } finally {
       setBusy(false);
@@ -194,9 +208,12 @@ export const ThreadGroupModal: React.FC<ThreadGroupModalProps> = ({
         const nextGroup: ThreadGroup = { id: initialGroup.id, name: trimmed, icon };
         const ok = await workspaceStore.updateGroupForAllMembers(initialGroup.id, nextGroup);
         if (ok) onClose();
-      } else if (targetThread) {
+      } else if (targetThreads.length > 0) {
         const nextGroup: ThreadGroup = { id: createThreadGroupId(trimmed), name: trimmed, icon };
-        const ok = await workspaceStore.setThreadGroup(targetThread.id, nextGroup);
+        const ok = await workspaceStore.setThreadsGroup(
+          targetThreads.map((t) => t.id),
+          nextGroup,
+        );
         if (ok) onClose();
       }
     } finally {
@@ -205,10 +222,13 @@ export const ThreadGroupModal: React.FC<ThreadGroupModalProps> = ({
   };
 
   const handleRemoveFromGroup = async () => {
-    if (!targetThread || busy) return;
+    if (targetThreads.length === 0 || busy) return;
     setBusy(true);
     try {
-      const ok = await workspaceStore.setThreadGroup(targetThread.id, null);
+      const ok = await workspaceStore.setThreadsGroup(
+        targetThreads.map((t) => t.id),
+        null,
+      );
       if (ok) onClose();
     } finally {
       setBusy(false);
@@ -247,13 +267,20 @@ export const ThreadGroupModal: React.FC<ThreadGroupModalProps> = ({
             <h2 className="text-[14px] font-semibold">
               {isEdit
                 ? "Edit thread group"
-                : targetThread?.group
-                  ? "Move to group"
-                  : "Add to group"}
+                : targetThreads.length > 1
+                  ? `Add ${targetThreads.length} threads to group`
+                  : targetThread?.group
+                    ? "Move to group"
+                    : "Add to group"}
             </h2>
-            {targetThread && !isEdit && (
+            {!isEdit && targetThread && (
               <p className="text-[11.5px] text-[var(--text-muted)] truncate mt-0.5">
                 {targetThread.title}
+              </p>
+            )}
+            {!isEdit && targetThreads.length > 1 && (
+              <p className="text-[11.5px] text-[var(--text-muted)] truncate mt-0.5">
+                {targetThreads.length} selected threads
               </p>
             )}
           </div>
@@ -280,7 +307,7 @@ export const ThreadGroupModal: React.FC<ThreadGroupModalProps> = ({
                 Existing groups
               </div>
               {existingGroups.map((g) => {
-                const isCurrent = targetThread?.group?.id === g.id;
+                const isCurrent = sharedGroupId === g.id;
                 const tint = getThreadGroupPalette(getThreadGroupIconColor(g.icon));
                 const count = threads.filter((t) => !t.deletedAt && !t.archivedAt && t.group?.id === g.id).length;
                 return (
@@ -304,7 +331,7 @@ export const ThreadGroupModal: React.FC<ThreadGroupModalProps> = ({
                 );
               })}
 
-              {targetThread?.group && (
+              {anyGrouped && (
                 <button
                   type="button"
                   disabled={busy}
@@ -312,7 +339,11 @@ export const ThreadGroupModal: React.FC<ThreadGroupModalProps> = ({
                   className="w-full flex items-center gap-2 px-3 py-2 rounded-xl border border-[var(--border)] text-[12.5px] text-[var(--text-secondary)] hover:text-[var(--red)] hover:border-[var(--red)]/40 hover:bg-[var(--red)]/5 cursor-pointer transition-colors"
                 >
                   <Ungroup size={14} />
-                  <span>Remove from "{targetThread.group.name}"</span>
+                  <span>
+                    {targetThread?.group
+                      ? `Remove from "${targetThread.group.name}"`
+                      : `Remove ${targetThreads.filter((t) => t.group).length} thread(s) from group`}
+                  </span>
                 </button>
               )}
 

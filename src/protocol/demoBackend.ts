@@ -1356,7 +1356,9 @@ export class DemoBackend implements BackendAdapter {
   async updateThread(
     threadId: string,
     action:
-      | { readonly type: "pin"; readonly pinned: boolean }
+      | { readonly type: "pin"; readonly pinned: boolean; readonly orderKey?: string }
+      | { readonly type: "reorderPin"; readonly orderKey: string }
+      | { readonly type: "reorderActive"; readonly orderKey: string }
       | { readonly type: "settle"; readonly settled: boolean }
       | { readonly type: "archive"; readonly archived: boolean }
       | { readonly type: "markUnread" }
@@ -1370,7 +1372,17 @@ export class DemoBackend implements BackendAdapter {
     const now = new Date().toISOString();
     switch (action.type) {
       case "pin":
-        this.patchThread(threadId, { pinnedAt: action.pinned ? now : null });
+        this.patchThread(threadId, {
+          pinnedAt: action.pinned ? now : null,
+          pinOrderKey: action.pinned ? (action.orderKey ?? null) : null,
+          ...(action.pinned ? { settledAt: null } : {}),
+        });
+        break;
+      case "reorderPin":
+        this.patchThread(threadId, { pinOrderKey: action.orderKey });
+        break;
+      case "reorderActive":
+        this.patchThread(threadId, { activeOrderKey: action.orderKey, activeOrderAt: now });
         break;
       case "settle":
         this.patchThread(threadId, { settledAt: action.settled ? now : null });

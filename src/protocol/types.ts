@@ -375,6 +375,7 @@ export interface ThreadShell {
   readonly pinnedAt?: string | null;
   readonly pinOrderKey?: string | null;
   readonly activeOrderKey?: string | null;
+  readonly activeOrderAt?: string | null;
   readonly lastVisitedAt?: string | null;
   readonly deletedAt?: string | null;
   readonly tags?: ReadonlyArray<string>;
@@ -1084,7 +1085,9 @@ export interface BackendAdapter {
   updateThread(
     threadId: string,
     action:
-      | { readonly type: "pin"; readonly pinned: boolean }
+      | { readonly type: "pin"; readonly pinned: boolean; readonly orderKey?: string }
+      | { readonly type: "reorderPin"; readonly orderKey: string }
+      | { readonly type: "reorderActive"; readonly orderKey: string }
       | { readonly type: "settle"; readonly settled: boolean }
       | { readonly type: "archive"; readonly archived: boolean }
       | { readonly type: "markUnread" }

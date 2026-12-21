@@ -1246,7 +1246,9 @@ export class T3LiveBackend implements BackendAdapter {
   async updateThread(
     threadId: string,
     action:
-      | { readonly type: "pin"; readonly pinned: boolean }
+      | { readonly type: "pin"; readonly pinned: boolean; readonly orderKey?: string }
+      | { readonly type: "reorderPin"; readonly orderKey: string }
+      | { readonly type: "reorderActive"; readonly orderKey: string }
       | { readonly type: "settle"; readonly settled: boolean }
       | { readonly type: "archive"; readonly archived: boolean }
       | { readonly type: "markUnread" }
@@ -1265,6 +1267,23 @@ export class T3LiveBackend implements BackendAdapter {
           type: action.pinned ? "thread.pin" : "thread.unpin",
           commandId,
           threadId,
+          ...(action.pinned && action.orderKey ? { orderKey: action.orderKey } : {}),
+        });
+        break;
+      case "reorderPin":
+        await socket.call("orchestration.dispatchCommand", {
+          type: "thread.pin.reorder",
+          commandId,
+          threadId,
+          orderKey: action.orderKey,
+        });
+        break;
+      case "reorderActive":
+        await socket.call("orchestration.dispatchCommand", {
+          type: "thread.active.reorder",
+          commandId,
+          threadId,
+          orderKey: action.orderKey,
         });
         break;
       case "settle":
