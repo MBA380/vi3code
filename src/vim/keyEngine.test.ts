@@ -150,7 +150,8 @@ describe("pane bindings", () => {
       A: { type: "thread.approve" }, D: { type: "thread.decline" },
       "y y": { type: "thread.yank" }, Y: { type: "thread.yank" },
       "Ctrl+f": { type: "search.transcript" }, N: { type: "search.next", direction: -1 },
-      Enter: { type: "fold.toggle" }, n: { type: "search.next", direction: 1 },
+      Enter: { type: "fold.toggle" }, l: { type: "fold.toggle" }, h: { type: "fold.close" },
+      n: { type: "search.next", direction: 1 },
     });
   }
   bindings("inspector", {

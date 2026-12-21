@@ -110,6 +110,8 @@ const reading: Binding[] = [
 const transcript: Binding[] = [
   ["Ctrl+f", "Find in conversation", { type: "search.transcript" }],
   ...reading,
+  ["l", "Toggle fold", { type: "fold.toggle" }],
+  ["h", "Close fold", { type: "fold.close" }],
   ["i", "Compose", { type: "mode.insert", position: "end" }],
   ["a", "Append", { type: "mode.insert", position: "end" }],
   ["o", "Compose", { type: "mode.insert", position: "end" }],
