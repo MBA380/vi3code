@@ -4,6 +4,7 @@ import type {
   BackendAdapter,
   BranchCommitInfo,
   BranchRefInfo,
+  ChatAttachmentInput,
   CommandOutputFrame,
   ContentSearchMatch,
   DiffPreviewData,
@@ -21,6 +22,8 @@ import type {
   ServerConfigSnapshot,
   ShellEvent,
   TerminalEvent,
+  ThreadMessageRecord,
+  ThreadRunRecord,
   ThreadSearchHit,
   ThreadShell,
   ThreadStreamEvent,
@@ -708,6 +711,24 @@ export class DemoBackend implements BackendAdapter {
   private itemsByThread = new Map<string, TurnItem[]>(
     Object.entries(INITIAL_ITEMS).map(([k, v]) => [k, v.map((i) => ({ ...i }))]),
   );
+  private runsByThread = new Map<string, ThreadRunRecord[]>([
+    [
+      "thr-vim-engine",
+      [
+        {
+          id: "run-vim-2",
+          threadId: "thr-vim-engine",
+          ordinal: 1,
+          status: "running",
+          userMessageId: "msg-vim-1",
+          requestedAt: minsAgo(14),
+          startedAt: minsAgo(14),
+          workStartedAt: minsAgo(10),
+        },
+      ],
+    ],
+  ]);
+  private messagesByThread = new Map<string, ThreadMessageRecord[]>();
   private shellListeners = new Set<(ev: ShellEvent) => void>();
   private threadListeners = new Map<string, Set<(ev: ThreadStreamEvent) => void>>();
   private terminalListeners = new Map<string, Set<(ev: TerminalEvent) => void>>();
@@ -828,11 +849,17 @@ export class DemoBackend implements BackendAdapter {
     set.add(onEvent);
     const thread = this.findThread(threadId);
     if (thread) {
+      const items = this.itemsByThread.get(threadId)?.slice() ?? [];
       onEvent({
         kind: "snapshot",
         projection: {
           thread,
-          items: this.itemsByThread.get(threadId)?.slice() ?? [],
+          items,
+          rawTurnItems: items,
+          runs: this.runsByThread.get(threadId)?.slice() ?? [],
+          messages: this.messagesByThread.get(threadId)?.slice() ?? [],
+          runtimeRequests: [],
+          checkpoints: [],
           updatedAt: thread.updatedAt,
         },
       });
@@ -861,9 +888,51 @@ export class DemoBackend implements BackendAdapter {
     return null;
   }
 
-  async sendMessage(threadId: string, text: string): Promise<void> {
+  async sendMessage(
+    threadId: string,
+    text: string,
+    options?: {
+      readonly activeRunId?: string | null;
+      readonly steer?: boolean;
+      readonly attachments?: ReadonlyArray<ChatAttachmentInput>;
+    },
+  ): Promise<void> {
     const thread = this.findThread(threadId);
     if (!thread) return;
+    if (options?.activeRunId && !options.steer) {
+      const runs = this.runsByThread.get(threadId) ?? [];
+      const msgs = this.messagesByThread.get(threadId) ?? [];
+      const messageId = `demo-qmsg-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+      const runId = `demo-qrun-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+      const message: ThreadMessageRecord = {
+        id: messageId,
+        role: "user",
+        text,
+        attachments: (options.attachments ?? []).map((a) => ({
+          id: a.id,
+          name: a.name,
+          mimeType: a.mimeType,
+          sizeBytes: a.sizeBytes,
+          path: a.dataUrl,
+        })),
+        updatedAt: new Date().toISOString(),
+      };
+      const run: ThreadRunRecord = {
+        id: runId,
+        threadId,
+        ordinal: (runs[runs.length - 1]?.ordinal ?? 0) + 1,
+        status: "queued",
+        userMessageId: messageId,
+        queuePosition: runs.filter((r) => r.status === "queued").length + 1,
+        requestedAt: new Date().toISOString(),
+      };
+      this.messagesByThread.set(threadId, [...msgs, message]);
+      this.runsByThread.set(threadId, [...runs, run]);
+      this.emitThread(threadId, { kind: "message.updated", message });
+      this.emitThread(threadId, { kind: "run.upserted", run });
+      return;
+    }
+
     const list = this.itemsByThread.get(threadId) ?? [];
     const nextOrd = (list[list.length - 1]?.ordinal ?? 0) + 1;
     const userItem: TurnItem = {
@@ -879,6 +948,17 @@ export class DemoBackend implements BackendAdapter {
     this.emitThread(threadId, { kind: "item.upserted", item: userItem });
 
     const runId = `demo-run-${Date.now()}`;
+    const activeRun: ThreadRunRecord = {
+      id: runId,
+      threadId,
+      ordinal: ((this.runsByThread.get(threadId) ?? []).slice(-1)[0]?.ordinal ?? 0) + 1,
+      status: "running",
+      requestedAt: new Date().toISOString(),
+      startedAt: new Date().toISOString(),
+      workStartedAt: new Date().toISOString(),
+    };
+    this.runsByThread.set(threadId, [...(this.runsByThread.get(threadId) ?? []), activeRun]);
+    this.emitThread(threadId, { kind: "run.upserted", run: activeRun });
     this.patchThread(threadId, {
       status: "running",
       activeRunId: runId,
@@ -1104,11 +1184,55 @@ export class DemoBackend implements BackendAdapter {
     this.emitShell({ kind: "thread.removed", location: "archive", threadId });
   }
 
-  async rollbackCheckpoint(threadId: string, _scopeId: string, checkpointId: string): Promise<void> {
+  async promoteQueuedMessage(threadId: string, queuedRunId: string): Promise<void> {
+    const runs = this.runsByThread.get(threadId) ?? [];
+    const queued = runs.find((r) => r.id === queuedRunId && r.status === "queued");
+    if (!queued) return;
+    const msg = (this.messagesByThread.get(threadId) ?? []).find((m) => m.id === queued.userMessageId);
+    const cancelled: ThreadRunRecord = { ...queued, status: "cancelled", completedAt: new Date().toISOString() };
+    this.runsByThread.set(threadId, runs.map((r) => (r.id === queuedRunId ? cancelled : r)));
+    this.emitThread(threadId, { kind: "run.upserted", run: cancelled });
+    if (msg) await this.sendMessage(threadId, msg.text, { steer: true });
+  }
+
+  async startQueuedRun(threadId: string, runId: string): Promise<void> {
+    await this.promoteQueuedMessage(threadId, runId);
+  }
+
+  async editQueuedRun(threadId: string, runId: string, text: string): Promise<void> {
+    const runs = this.runsByThread.get(threadId) ?? [];
+    const queued = runs.find((r) => r.id === runId && r.status === "queued");
+    if (!queued?.userMessageId) return;
+    const msgs = this.messagesByThread.get(threadId) ?? [];
+    const updatedMsgs = msgs.map((m) => (m.id === queued.userMessageId ? { ...m, text } : m));
+    this.messagesByThread.set(threadId, updatedMsgs);
+    const updated = updatedMsgs.find((m) => m.id === queued.userMessageId);
+    if (updated) this.emitThread(threadId, { kind: "message.updated", message: updated });
+  }
+
+  async cancelQueuedRun(threadId: string, runId: string): Promise<void> {
+    const runs = this.runsByThread.get(threadId) ?? [];
+    const queued = runs.find((r) => r.id === runId && r.status === "queued");
+    if (!queued) return;
+    const cancelled: ThreadRunRecord = { ...queued, status: "cancelled", completedAt: new Date().toISOString() };
+    this.runsByThread.set(threadId, runs.map((r) => (r.id === runId ? cancelled : r)));
+    this.emitThread(threadId, { kind: "run.upserted", run: cancelled });
+  }
+
+  async resumeQueue(threadId: string): Promise<void> {
+    const runs = this.runsByThread.get(threadId) ?? [];
+    const first = runs.find((r) => r.status === "queued");
+    if (first) await this.startQueuedRun(threadId, first.id);
+  }
+
+  async dismissUserInput(_threadId: string, _requestId: string): Promise<void> {}
+
+  async rollbackCheckpoint(threadId: string, _scopeId: string, checkpointId: string): Promise<string> {
+    const commandId = `demo-rb-${Date.now()}`;
     const list = this.itemsByThread.get(threadId) ?? [];
     const nextOrd = (list[list.length - 1]?.ordinal ?? 0) + 1;
     const notice: TurnItem = {
-      id: `demo-rb-${Date.now()}`,
+      id: commandId,
       type: "system_notice",
       ordinal: nextOrd,
       status: "completed",
@@ -1117,6 +1241,7 @@ export class DemoBackend implements BackendAdapter {
     };
     list.push(notice);
     this.emitThread(threadId, { kind: "item.upserted", item: notice });
+    return commandId;
   }
 
   async searchThreads(query: string): Promise<ReadonlyArray<ThreadSearchHit>> {

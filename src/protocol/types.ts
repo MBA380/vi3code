@@ -470,6 +470,7 @@ export interface UserInputRequestTurnItem extends TurnItemBase {
   readonly type: "user_input_request";
   readonly requestId: string;
   readonly questions: ReadonlyArray<UserInputQuestion>;
+  readonly responseMode?: "live" | "message" | string;
 }
 
 export interface ProposedPlanTurnItem extends TurnItemBase {
@@ -570,15 +571,46 @@ export interface SecretRequestTurnItem extends TurnItemBase {
 
 export interface LinkRequestTurnItem extends TurnItemBase {
   readonly type: "link_request";
+  readonly requestId?: string;
   readonly reason: string;
   readonly url?: string;
   readonly linkStatus: string;
+  readonly failure?: string | null;
 }
 
 export interface HandoffRequestTurnItem extends TurnItemBase {
   readonly type: "handoff_request";
+  readonly requestId?: string;
   readonly label?: string;
+  readonly targetEnvironmentId?: string;
   readonly handoffStatus: string;
+  readonly failure?: string | null;
+}
+
+export interface FeedbackRequestTurnItem extends TurnItemBase {
+  readonly type: "feedback_request";
+  readonly requestId?: string;
+  readonly summary?: string;
+  readonly reason?: string;
+  readonly feedbackStatus?: string;
+}
+
+export interface RunInterruptRequestTurnItem extends TurnItemBase {
+  readonly type: "run_interrupt_request";
+  readonly reason?: string | null;
+}
+
+export interface RunInterruptResultTurnItem extends TurnItemBase {
+  readonly type: "run_interrupt_result";
+  readonly outcome?: string | null;
+  readonly message?: string | null;
+}
+
+export interface NotificationTurnItem extends TurnItemBase {
+  readonly type: "notification";
+  readonly message?: string;
+  readonly summary?: string;
+  readonly level?: "info" | "warning" | "error";
 }
 
 export interface ErrorTurnItem extends TurnItemBase {
@@ -621,6 +653,10 @@ export type TurnItem =
   | SecretRequestTurnItem
   | LinkRequestTurnItem
   | HandoffRequestTurnItem
+  | FeedbackRequestTurnItem
+  | RunInterruptRequestTurnItem
+  | RunInterruptResultTurnItem
+  | NotificationTurnItem
   | ErrorTurnItem
   | SystemNoticeTurnItem
   | UnknownTurnItem;
@@ -631,6 +667,12 @@ export interface ThreadMessageRecord {
   readonly text: string;
   readonly streaming?: boolean;
   readonly updatedAt?: string;
+  readonly attachments?: ReadonlyArray<TurnItemAttachment>;
+  readonly delegatedCompletion?: unknown;
+  readonly notification?: unknown;
+  readonly context?: {
+    readonly guest?: { readonly text?: string };
+  };
 }
 
 export interface ThreadPlanRecord {
@@ -641,9 +683,69 @@ export interface ThreadPlanRecord {
   readonly updatedAt?: string;
 }
 
+export interface ThreadRunRecord {
+  readonly id: string;
+  readonly threadId?: string;
+  readonly ordinal: number;
+  readonly status: ThreadRunStatus | "rolled_back";
+  readonly userMessageId?: string | null;
+  readonly activeAttemptId?: string | null;
+  readonly queuePosition?: number | null;
+  readonly queueHeld?: boolean;
+  readonly explicitQueue?: boolean;
+  readonly freshContext?: boolean;
+  readonly outputSchema?: unknown;
+  readonly requestedAt?: string | null;
+  readonly startedAt?: string | null;
+  readonly completedAt?: string | null;
+  readonly workStartedAt?: string | null;
+  readonly failure?: { readonly message?: string; readonly class?: string } | null;
+  readonly error?: string | null;
+}
+
+export interface RuntimeRequestRecord {
+  readonly id: string;
+  readonly kind: string;
+  readonly status: string;
+  readonly runId?: string | null;
+  readonly createdAt?: string;
+  readonly responseCapability?: {
+    readonly type?: "live" | "message" | "not_resumable" | string;
+    readonly supportsFeedback?: boolean;
+  };
+  readonly prompt?: string;
+  readonly detail?: string;
+  readonly reason?: string;
+  readonly appName?: string;
+  readonly options?: ReadonlyArray<{ readonly id?: string; readonly label?: string; readonly decision?: string }>;
+}
+
+export interface CheckpointRecord {
+  readonly id: string;
+  readonly scopeId?: string;
+  readonly status?: string;
+  readonly rollbackRequestId?: string | null;
+  readonly rollbackFailure?: string | { readonly message?: string } | null;
+  readonly rollbackUnrestored?: ReadonlyArray<unknown> | null;
+}
+
+export interface QueuedMessageView {
+  readonly runId: string;
+  readonly messageId: string | null;
+  readonly text: string;
+  readonly attachments: ReadonlyArray<TurnItemAttachment>;
+  readonly queuePosition: number;
+  readonly queueHeld: boolean;
+  readonly startsOwnTurn: boolean;
+}
+
 export interface ThreadProjection {
   readonly thread: ThreadShell;
   readonly items: ReadonlyArray<TurnItem>;
+  readonly rawTurnItems?: ReadonlyArray<TurnItem>;
+  readonly runs?: ReadonlyArray<ThreadRunRecord>;
+  readonly runtimeRequests?: ReadonlyArray<RuntimeRequestRecord>;
+  readonly checkpoints?: ReadonlyArray<CheckpointRecord>;
   readonly messages?: ReadonlyArray<ThreadMessageRecord>;
   readonly plans?: ReadonlyArray<ThreadPlanRecord>;
   readonly updatedAt?: string;
@@ -683,6 +785,9 @@ export type ThreadStreamEvent =
   | { readonly kind: "item.upserted"; readonly item: TurnItem }
   | { readonly kind: "message.updated"; readonly message: ThreadMessageRecord }
   | { readonly kind: "plan.updated"; readonly plan: ThreadPlanRecord }
+  | { readonly kind: "run.upserted"; readonly run: ThreadRunRecord }
+  | { readonly kind: "runtime-request.upserted"; readonly request: RuntimeRequestRecord }
+  | { readonly kind: "checkpoint.upserted"; readonly checkpoint: CheckpointRecord }
   | {
       readonly kind: "text-delta";
       readonly target: "message" | "turn-item" | "plan";
@@ -878,9 +983,16 @@ export interface BackendAdapter {
       readonly activeRunId?: string | null;
       readonly steer?: boolean;
       readonly attachments?: ReadonlyArray<ChatAttachmentInput>;
+      readonly sourcePlanRef?: { readonly threadId: string; readonly planId: string };
     },
   ): Promise<void>;
   stopThread(threadId: string, activeRunId?: string | null): Promise<void>;
+  promoteQueuedMessage?(threadId: string, queuedRunId: string, targetRunId: string): Promise<void>;
+  startQueuedRun?(threadId: string, runId: string): Promise<void>;
+  editQueuedRun?(threadId: string, runId: string, text: string): Promise<void>;
+  cancelQueuedRun?(threadId: string, runId: string): Promise<void>;
+  resumeQueue?(threadId: string): Promise<void>;
+  dismissUserInput?(threadId: string, requestId: string): Promise<void>;
   respondToRequest(
     threadId: string,
     requestId: string,
@@ -909,7 +1021,7 @@ export interface BackendAdapter {
     scopeId: string,
     checkpointId: string,
     restoreFiles?: boolean,
-  ): Promise<void>;
+  ): Promise<string | void>;
   searchThreads(query: string): Promise<ReadonlyArray<ThreadSearchHit>>;
   addProject(workspaceRoot: string, title?: string): Promise<void>;
   createNewProject(name: string): Promise<void>;

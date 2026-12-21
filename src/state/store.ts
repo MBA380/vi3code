@@ -6,14 +6,17 @@ import type {
   ApprovalDecision,
   BackendAdapter,
   ChatAttachmentInput,
+  CheckpointRecord,
   ConnectionState,
   ModelSelection,
   ProjectScript,
   ProjectShell,
+  QueuedMessageView,
   RuntimeMode,
   ServerConfigSnapshot,
   ShellEvent,
   ThreadProjection,
+  ThreadRunRecord,
   ThreadShell,
   ThreadStreamEvent,
   TurnItem,
@@ -179,6 +182,229 @@ export function isThreadRunning(thread: ThreadShell): boolean {
   );
 }
 
+const ACTIVE_RUN_STATUSES = new Set<string>(["preparing", "starting", "running", "waiting"]);
+const WORKING_RUN_STATUSES = new Set<string>(["preparing", "starting", "running"]);
+
+export interface PendingApprovalView {
+  readonly requestId: string;
+  readonly requestKind: string;
+  readonly createdAt?: string;
+  readonly detail?: string;
+  readonly reason?: string;
+  readonly appName?: string;
+  readonly options?: ReadonlyArray<{ readonly id?: string; readonly label?: string; readonly decision?: string }>;
+  readonly responseCapability: "live" | "not_resumable";
+  readonly supportsFeedback: boolean;
+  readonly hasTurnItem: boolean;
+}
+
+export interface PendingUserInputView {
+  readonly requestId: string;
+  readonly responseCapability: string;
+  readonly dismissible: boolean;
+}
+
+export interface ThreadExecutionState {
+  readonly activeRun: ThreadRunRecord | null;
+  readonly interruptibleRun: ThreadRunRecord | null;
+  readonly isWorking: boolean;
+  readonly isWaiting: boolean;
+  readonly isHeldQueue: boolean;
+  readonly queuedMessages: ReadonlyArray<QueuedMessageView>;
+  readonly pendingApprovals: ReadonlyArray<PendingApprovalView>;
+  readonly pendingUserInputs: ReadonlyArray<PendingUserInputView>;
+  readonly latestRunError: string | null;
+  readonly latestTerminalNotice: string | null;
+  readonly pendingStopRequest: boolean;
+}
+
+export function deriveActiveRun(runs: ReadonlyArray<ThreadRunRecord> = []): ThreadRunRecord | null {
+  for (let i = runs.length - 1; i >= 0; i--) {
+    const run = runs[i];
+    if (run && ACTIVE_RUN_STATUSES.has(run.status)) return run;
+  }
+  return null;
+}
+
+export function deriveThreadExecution(
+  thread: ThreadShell | null,
+  projection: ThreadProjection | null,
+): ThreadExecutionState {
+  const effectiveThread = projection?.thread ?? thread;
+  const runs = projection?.runs ?? [];
+  const messages = projection?.messages ?? [];
+  const rawItems = projection?.rawTurnItems ?? projection?.items ?? [];
+  const visibleItems = projection?.items ?? [];
+  const runtimeRequests = projection?.runtimeRequests ?? [];
+
+  const activeRun = deriveActiveRun(runs);
+  const interruptibleRun =
+    activeRun ??
+    (effectiveThread?.activeRunId &&
+    effectiveThread.status !== "queued" &&
+    ACTIVE_RUN_STATUSES.has(effectiveThread.status)
+      ? {
+          id: effectiveThread.activeRunId,
+          ordinal: 0,
+          status: effectiveThread.status,
+        }
+      : null);
+
+  const automaticMessageIds = new Set(
+    messages
+      .filter((m) => m.delegatedCompletion !== undefined || m.notification !== undefined)
+      .map((m) => m.id),
+  );
+
+  const queuedRuns = runs
+    .filter((r) => r.status === "queued" && (!r.userMessageId || !automaticMessageIds.has(r.userMessageId)))
+    .slice()
+    .sort((a, b) => (a.queuePosition ?? a.ordinal) - (b.queuePosition ?? b.ordinal) || a.ordinal - b.ordinal);
+
+  const queuedMessages: QueuedMessageView[] = queuedRuns.map((run, idx) => {
+    const msg = run.userMessageId ? messages.find((m) => m.id === run.userMessageId) : undefined;
+    const rawUserItem = rawItems.find(
+      (it): it is Extract<TurnItem, { type: "user_message" }> =>
+        it.type === "user_message" &&
+        ((run.userMessageId && it.messageId === run.userMessageId) || it.runId === run.id),
+    );
+    const text =
+      msg?.context?.guest?.text ??
+      msg?.text ??
+      rawUserItem?.text ??
+      "Queued message";
+    const attachments = msg?.attachments ?? rawUserItem?.attachments ?? [];
+    return {
+      runId: run.id,
+      messageId: run.userMessageId ?? null,
+      text,
+      attachments,
+      queuePosition: run.queuePosition ?? idx + 1,
+      queueHeld: run.queueHeld === true,
+      startsOwnTurn: run.freshContext === true || run.outputSchema !== undefined,
+    };
+  });
+
+  const isHeldQueue = queuedRuns.some((r) => r.queueHeld === true);
+
+  const pendingApprovals: PendingApprovalView[] = [];
+  const pendingUserInputs: PendingUserInputView[] = [];
+  for (const req of runtimeRequests) {
+    if (req.status !== "pending") continue;
+    const capType = req.responseCapability?.type ?? "live";
+    if (req.kind === "user_input") {
+      const item = rawItems.find(
+        (it): it is Extract<TurnItem, { type: "user_input_request" }> =>
+          it.type === "user_input_request" && it.requestId === req.id,
+      );
+      pendingUserInputs.push({
+        requestId: req.id,
+        responseCapability: capType,
+        dismissible: item?.responseMode === "message" || capType === "message",
+      });
+      continue;
+    }
+    if (req.kind === "auth_refresh" || req.kind === "dynamic_tool_call") continue;
+    const item = visibleItems.find(
+      (it): it is Extract<TurnItem, { type: "approval_request" }> =>
+        it.type === "approval_request" && it.requestId === req.id,
+    );
+    pendingApprovals.push({
+      requestId: req.id,
+      requestKind: req.kind,
+      createdAt: req.createdAt,
+      detail: item?.prompt ?? req.prompt ?? req.detail,
+      reason: item?.reason ?? req.reason,
+      appName: item?.appName ?? req.appName,
+      options: item?.options ?? req.options,
+      responseCapability: capType === "live" ? "live" : "not_resumable",
+      supportsFeedback: capType === "live" && req.responseCapability?.supportsFeedback !== false,
+      hasTurnItem: Boolean(item),
+    });
+  }
+
+  const isWaiting =
+    activeRun?.status === "waiting" ||
+    pendingApprovals.length > 0 ||
+    pendingUserInputs.length > 0 ||
+    effectiveThread?.status === "waiting" ||
+    Boolean(effectiveThread?.pendingRuntimeRequest);
+
+  const isWorking =
+    (activeRun !== null && WORKING_RUN_STATUSES.has(activeRun.status)) ||
+    (runs.length === 0 &&
+      Boolean(effectiveThread && WORKING_RUN_STATUSES.has(effectiveThread.status)));
+
+  const latestNonQueuedRun = [...runs].reverse().find((r) => r.status !== "queued") ?? null;
+  const rawError =
+    (latestNonQueuedRun?.status === "failed"
+      ? latestNonQueuedRun.failure?.message || latestNonQueuedRun.error
+      : null) ||
+    (effectiveThread?.status === "failed" || (!isWorking && effectiveThread?.lastError)
+      ? effectiveThread?.lastError ?? null
+      : null);
+
+  const hasMatchingErrorItem =
+    Boolean(rawError) &&
+    visibleItems.some(
+      (it) =>
+        it.type === "error" &&
+        it.failure?.message &&
+        it.failure.message.trim() === rawError!.trim(),
+    );
+  const latestRunError = rawError && !hasMatchingErrorItem ? rawError : null;
+
+  const latestTerminalNotice =
+    !isWorking && !isWaiting && !latestRunError
+      ? latestNonQueuedRun?.status === "interrupted" || effectiveThread?.status === "interrupted"
+        ? "Run interrupted."
+        : latestNonQueuedRun?.status === "cancelled" || effectiveThread?.status === "cancelled"
+          ? "Run cancelled."
+          : null
+      : null;
+
+  const pendingStopRequest = Boolean(
+    activeRun &&
+      rawItems.some(
+        (it) =>
+          it.type === "run_interrupt_request" &&
+          it.runId === activeRun.id &&
+          (it.status === "running" || it.status === "waiting"),
+      ),
+  );
+
+  return {
+    activeRun,
+    interruptibleRun,
+    isWorking,
+    isWaiting,
+    isHeldQueue,
+    queuedMessages,
+    pendingApprovals,
+    pendingUserInputs,
+    latestRunError,
+    latestTerminalNotice,
+    pendingStopRequest,
+  };
+}
+
+function isQueuedUserItemHidden(
+  item: TurnItem,
+  runs: ReadonlyArray<ThreadRunRecord> = [],
+): boolean {
+  if (item.type !== "user_message" || item.inputIntent !== "queued_turn") return false;
+  if (!item.runId) return item.status === "pending";
+  const run = runs.find((r) => r.id === item.runId);
+  return run ? run.status === "queued" : item.status === "pending";
+}
+
+function upsertByOrdinal(items: ReadonlyArray<TurnItem>, item: TurnItem): TurnItem[] {
+  const idx = items.findIndex((i) => i.id === item.id);
+  return idx >= 0
+    ? items.map((i, pos) => (pos === idx ? item : i))
+    : [...items, item].sort((a, b) => (a.ordinal ?? 0) - (b.ordinal ?? 0));
+}
+
 function upsert<T extends { readonly id: string }>(records: readonly T[] = [], record: T): T[] {
   const index = records.findIndex((value) => value.id === record.id);
   return index < 0 ? [...records, record] : records.with(index, record);
@@ -253,6 +479,7 @@ class WorkspaceStore {
   private unsubShell: (() => void) | null = null;
   private lastResync = new Map<string, number>();
   private pendingResync = new Map<string, ReturnType<typeof setTimeout>>();
+  private pendingRollbacks = new Map<string, { threadId: string; checkpointId: string }>();
   private threadSubs = new Map<string, () => void>();
 
   constructor() {
@@ -680,6 +907,10 @@ class WorkspaceStore {
       if (event.kind === "snapshot") {
         clearTimeout(this.pendingResync.get(threadId));
         this.pendingResync.delete(threadId);
+        // Reconcile any pending rollback results from snapshot checkpoints
+        for (const cp of event.projection.checkpoints ?? []) {
+          this.reconcileCheckpointOutcome(cp);
+        }
         const items = event.projection.items;
         const lastIdx = Math.max(0, items.length - 1);
         const cursorPatch =
@@ -701,17 +932,91 @@ class WorkspaceStore {
           : { plans: upsert(existing.plans, event.plan) };
         return { ...prev, projections: { ...prev.projections, [threadId]: { ...existing, ...patch } } };
       }
-      if (event.kind === "item.upserted") {
-        const idx = existing.items.findIndex((i) => i.id === event.item.id);
-        const nextItems =
-          idx >= 0
-            ? existing.items.map((i, pos) => (pos === idx ? event.item : i))
-            : [...existing.items, event.item].sort((a, b) => (a.ordinal ?? 0) - (b.ordinal ?? 0));
+      if (event.kind === "run.upserted") {
+        const prevRun = existing.runs?.find((r) => r.id === event.run.id);
+        const nextRuns = upsert(existing.runs, event.run);
+        const nextActiveRun = deriveActiveRun(nextRuns);
+        const wasQueued = prevRun?.status === "queued";
+        let nextItems = existing.items;
+        if (wasQueued && event.run.status !== "queued" && event.run.status !== "cancelled") {
+          for (const raw of existing.rawTurnItems ?? []) {
+            if (
+              raw.type === "user_message" &&
+              raw.inputIntent === "queued_turn" &&
+              raw.runId === event.run.id
+            ) {
+              nextItems = upsertByOrdinal(nextItems, raw);
+            }
+          }
+        }
+        const latestNonQueued = [...nextRuns].reverse().find((r) => r.status !== "queued");
+        const nextStatus: ThreadShell["status"] = nextActiveRun
+          ? (nextActiveRun.status as ThreadShell["status"])
+          : latestNonQueued && latestNonQueued.status !== "rolled_back"
+            ? (latestNonQueued.status === "completed" ? "idle" : (latestNonQueued.status as ThreadShell["status"]))
+            : existing.thread.status;
         return {
           ...prev,
           projections: {
             ...prev.projections,
-            [threadId]: { ...existing, items: nextItems },
+            [threadId]: {
+              ...existing,
+              runs: nextRuns,
+              items: nextItems,
+              thread: {
+                ...existing.thread,
+                status: nextStatus,
+                activeRunId: nextActiveRun?.id ?? null,
+                ...(latestNonQueued ? { latestRunId: latestNonQueued.id } : {}),
+                ...(event.run.status === "failed" && (event.run.failure?.message || event.run.error)
+                  ? { lastError: event.run.failure?.message || event.run.error || null }
+                  : {}),
+              },
+            },
+          },
+        };
+      }
+      if (event.kind === "runtime-request.upserted") {
+        const nextRequests = upsert(existing.runtimeRequests, event.request);
+        const firstPending = nextRequests.find((r) => r.status === "pending");
+        return {
+          ...prev,
+          projections: {
+            ...prev.projections,
+            [threadId]: {
+              ...existing,
+              runtimeRequests: nextRequests,
+              thread: {
+                ...existing.thread,
+                pendingRuntimeRequest: firstPending
+                  ? { id: firstPending.id, kind: firstPending.kind, createdAt: firstPending.createdAt }
+                  : null,
+              },
+            },
+          },
+        };
+      }
+      if (event.kind === "checkpoint.upserted") {
+        this.reconcileCheckpointOutcome(event.checkpoint);
+        const nextCheckpoints = upsert(existing.checkpoints, event.checkpoint);
+        return {
+          ...prev,
+          projections: {
+            ...prev.projections,
+            [threadId]: { ...existing, checkpoints: nextCheckpoints },
+          },
+        };
+      }
+      if (event.kind === "item.upserted") {
+        const nextRaw = upsertByOrdinal(existing.rawTurnItems ?? existing.items, event.item);
+        const nextItems = isQueuedUserItemHidden(event.item, existing.runs)
+          ? existing.items.filter((i) => i.id !== event.item.id)
+          : upsertByOrdinal(existing.items, event.item);
+        return {
+          ...prev,
+          projections: {
+            ...prev.projections,
+            [threadId]: { ...existing, items: nextItems, rawTurnItems: nextRaw },
           },
         };
       }
@@ -726,6 +1031,27 @@ class WorkspaceStore {
       }
       return prev;
     });
+  }
+
+  private reconcileCheckpointOutcome(checkpoint: CheckpointRecord): void {
+    const reqId = checkpoint.rollbackRequestId;
+    if (!reqId || !this.pendingRollbacks.has(reqId)) return;
+    if (checkpoint.rollbackFailure) {
+      this.pendingRollbacks.delete(reqId);
+      const msg =
+        typeof checkpoint.rollbackFailure === "string"
+          ? checkpoint.rollbackFailure
+          : checkpoint.rollbackFailure.message || "Checkpoint rollback failed";
+      this.pushToast(`Rollback failed: ${msg}`, "error");
+    } else if (checkpoint.status === "rolled_back" || checkpoint.rollbackUnrestored !== undefined) {
+      this.pendingRollbacks.delete(reqId);
+      const unrestored = checkpoint.rollbackUnrestored?.length ?? 0;
+      if (unrestored > 0) {
+        this.pushToast(`Rolled back checkpoint (${unrestored} repo(s) left unrestored)`, "warning");
+      } else {
+        this.pushToast("Rolled back checkpoint", "success");
+      }
+    }
   }
 
   // ---- Navigation & UI state mutations ----
@@ -1103,17 +1429,24 @@ class WorkspaceStore {
   async sendMessage(
     threadId: string,
     text: string,
-    options?: { readonly steer?: boolean; readonly attachments?: ReadonlyArray<ChatAttachmentInput> },
+    options?: {
+      readonly steer?: boolean;
+      readonly attachments?: ReadonlyArray<ChatAttachmentInput>;
+      readonly sourcePlanRef?: { readonly threadId: string; readonly planId: string };
+    },
   ): Promise<boolean> {
     const backend = this.backend;
     if (!backend || (!text.trim() && !(options?.attachments?.length))) return false;
     const thread = this.getThreadById(threadId);
+    const projection = this.state.projections[threadId] ?? null;
+    const execution = deriveThreadExecution(thread, projection);
     try {
       await backend.sendMessage(threadId, text.trim(), {
-        modelSelection: thread?.modelSelection,
-        activeRunId: thread?.activeRunId,
+        modelSelection: (projection?.thread ?? thread)?.modelSelection,
+        activeRunId: execution.activeRun?.id ?? null,
         steer: options?.steer,
         attachments: options?.attachments,
+        sourcePlanRef: options?.sourcePlanRef,
       });
       return true;
     } catch (err) {
@@ -1126,11 +1459,78 @@ class WorkspaceStore {
     const backend = this.backend;
     if (!backend) return;
     const thread = this.getThreadById(threadId);
+    const projection = this.state.projections[threadId] ?? null;
+    const execution = deriveThreadExecution(thread, projection);
     try {
-      await backend.stopThread(threadId, thread?.activeRunId);
+      await backend.stopThread(threadId, execution.interruptibleRun?.id ?? null);
       this.pushToast("Stop requested", "info");
     } catch (err) {
       this.pushToast(`Stop failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+    }
+  }
+
+  async sendQueuedNow(threadId: string, queuedRunId: string): Promise<void> {
+    const backend = this.backend;
+    if (!backend) return;
+    const thread = this.getThreadById(threadId);
+    const projection = this.state.projections[threadId] ?? null;
+    const execution = deriveThreadExecution(thread, projection);
+    try {
+      if (execution.activeRun && backend.promoteQueuedMessage) {
+        await backend.promoteQueuedMessage(threadId, queuedRunId, execution.activeRun.id);
+        this.pushToast("Steering active turn with queued message", "info");
+      } else if (backend.startQueuedRun) {
+        await backend.startQueuedRun(threadId, queuedRunId);
+        this.pushToast("Started queued message", "info");
+      }
+    } catch (err) {
+      this.pushToast(`Send now failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+    }
+  }
+
+  async editQueuedRun(threadId: string, runId: string, text: string): Promise<boolean> {
+    const backend = this.backend;
+    if (!backend?.editQueuedRun || !text.trim()) return false;
+    try {
+      await backend.editQueuedRun(threadId, runId, text.trim());
+      this.pushToast("Updated queued message", "success");
+      return true;
+    } catch (err) {
+      this.pushToast(`Edit failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+      return false;
+    }
+  }
+
+  async cancelQueuedRun(threadId: string, runId: string): Promise<void> {
+    const backend = this.backend;
+    if (!backend?.cancelQueuedRun) return;
+    try {
+      await backend.cancelQueuedRun(threadId, runId);
+      this.pushToast("Removed queued message", "info");
+    } catch (err) {
+      this.pushToast(`Cancel failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+    }
+  }
+
+  async resumeQueue(threadId: string): Promise<void> {
+    const backend = this.backend;
+    if (!backend?.resumeQueue) return;
+    try {
+      await backend.resumeQueue(threadId);
+      this.pushToast("Resumed queue", "info");
+    } catch (err) {
+      this.pushToast(`Resume failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+    }
+  }
+
+  async dismissUserInput(threadId: string, requestId: string): Promise<void> {
+    const backend = this.backend;
+    if (!backend?.dismissUserInput) return;
+    try {
+      await backend.dismissUserInput(threadId, requestId);
+      this.pushToast("Dismissed prompt", "info");
+    } catch (err) {
+      this.pushToast(`Dismiss failed: ${err instanceof Error ? err.message : String(err)}`, "error");
     }
   }
 
@@ -1312,12 +1712,17 @@ class WorkspaceStore {
     const backend = this.backend;
     if (!backend) return;
     try {
-      await backend.rollbackCheckpoint(threadId, scopeId, checkpointId, restoreFiles);
+      const commandId = await backend.rollbackCheckpoint(threadId, scopeId, checkpointId, restoreFiles);
       if (this.backend !== backend) return;
+      if (typeof commandId === "string" && commandId) {
+        this.pendingRollbacks.set(commandId, { threadId, checkpointId });
+        this.pushToast("Checkpoint rollback requested…", "info");
+      } else {
+        this.pushToast("Checkpoint rollback requested…", "info");
+      }
       clearTimeout(this.pendingResync.get(threadId));
       this.pendingResync.delete(threadId);
       this.resyncThread(threadId);
-      this.pushToast("Rolled back checkpoint", "success");
     } catch (err) {
       this.pushToast(`Rollback failed: ${err instanceof Error ? err.message : String(err)}`, "error");
     }

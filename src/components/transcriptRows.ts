@@ -5,6 +5,11 @@ import {
   extractToolOutputImages,
 } from "./HtmlRenderCard";
 
+interface LivePreview {
+  readonly kind: "reasoning" | "command" | "tool";
+  readonly text: string;
+}
+
 export interface WorkGroup {
   readonly id: string;
   readonly items: ReadonlyArray<TurnItem>;
@@ -12,6 +17,7 @@ export interface WorkGroup {
   readonly durationSec: number | null;
   readonly label: string;
   readonly timeLabel: string | null;
+  readonly livePreviews: ReadonlyArray<LivePreview>;
   readonly isRunning: boolean;
 }
 
@@ -54,7 +60,7 @@ function isVisualDynamicTool(item: Extract<TurnItem, { type: "dynamic_tool" }>):
  * Determines whether a TurnItem belongs inside T3 Code's collapsible
  * "Worked for Xs >" work-log group rather than standing alone in the transcript.
  */
-export function isWorkLogItem(item: TurnItem): boolean {
+export function isWorkLogItem(item: TurnItem, pendingRequestIds?: ReadonlySet<string>): boolean {
   switch (item.type) {
     case "user_message":
     case "assistant_message":
@@ -63,6 +69,8 @@ export function isWorkLogItem(item: TurnItem): boolean {
       return false;
     case "approval_request":
     case "user_input_request":
+      return pendingRequestIds ? !pendingRequestIds.has(item.requestId) : !isPendingInteractive(item);
+    case "feedback_request":
     case "secret_request":
     case "link_request":
     case "handoff_request":
@@ -79,6 +87,9 @@ export function isWorkLogItem(item: TurnItem): boolean {
     case "subagent":
     case "compaction":
     case "system_notice":
+    case "run_interrupt_request":
+    case "run_interrupt_result":
+    case "notification":
     case "unknown":
       return true;
   }
@@ -115,16 +126,46 @@ function formatTimeLabel(ms: number | null): string | null {
   }
 }
 
+function livePreviews(items: ReadonlyArray<TurnItem>): LivePreview[] {
+  let reasoning: LivePreview | undefined;
+  let activity: LivePreview | undefined;
+  const compact = (text: string) => text.trim().replace(/\s+/g, " ");
+  for (let i = items.length - 1; i >= 0 && !(reasoning && activity); i--) {
+    const item = items[i]!;
+    if (!reasoning && item.type === "reasoning") {
+      const text = compact(item.title?.trim() || item.text).slice(0, 110);
+      if (text) reasoning = { kind: "reasoning", text };
+    }
+    if (activity || item.status !== "running") continue;
+    let summary: string;
+    switch (item.type) {
+      case "command_execution":
+        activity = { kind: "command", text: `Running ${compact(item.input).slice(0, 80)}` };
+        continue;
+      case "dynamic_tool": summary = `Running ${item.toolName || "tool"}`; break;
+      case "file_change": summary = `Editing ${item.fileName}`; break;
+      case "file_search": summary = `Searching files ${item.pattern ?? ""}`; break;
+      case "web_search": summary = `Searching web ${item.patterns?.join(", ") ?? ""}`; break;
+      case "subagent": summary = `Subagent working ${item.prompt ?? ""}`; break;
+      default: continue;
+    }
+    activity = { kind: "tool", text: compact(item.title || summary).slice(0, 110) };
+  }
+  return [reasoning, activity].filter((line): line is LivePreview => !!line);
+}
+
 function buildWorkGroup(
   groupItems: ReadonlyArray<TurnItem>,
   precedingStandalone: TurnItem | null,
   followingStandalone: TurnItem | null,
   nowMs: number,
+  expanded: boolean,
 ): WorkGroup {
   const id = `workgroup:${groupItems[0]!.id}`;
   const isRunning = groupItems.some(
     (item) =>
-      item.status === "running" ||
+      // Grouped requests have resolved even if their item status is stale.
+      (item.status === "running" && item.type !== "approval_request" && item.type !== "user_input_request") ||
       ("streaming" in item && Boolean(item.streaming)),
   );
   const onlyReasoning = groupItems.every((item) => item.type === "reasoning");
@@ -205,6 +246,7 @@ function buildWorkGroup(
     label,
     timeLabel: formatTimeLabel(displayTimeMs),
     isRunning,
+    livePreviews: isRunning && !expanded ? livePreviews(groupItems) : [],
   };
 }
 
@@ -216,6 +258,7 @@ export function buildTranscriptRows(
   items: ReadonlyArray<TurnItem>,
   expandedItems: Readonly<Record<string, boolean>>,
   nowMs: number = Date.now(),
+  pendingRequestIds?: ReadonlySet<string>,
 ): ReadonlyArray<TranscriptRow> {
   const rows: TranscriptRow[] = [];
   let i = 0;
@@ -223,7 +266,7 @@ export function buildTranscriptRows(
 
   while (i < items.length) {
     const item = items[i]!;
-    if (!isWorkLogItem(item)) {
+    if (!isWorkLogItem(item, pendingRequestIds)) {
       rows.push({ kind: "item", id: item.id, item, nested: false });
       lastStandalone = item;
       i += 1;
@@ -231,13 +274,13 @@ export function buildTranscriptRows(
     }
 
     const groupItems: TurnItem[] = [];
-    while (i < items.length && isWorkLogItem(items[i]!)) {
+    while (i < items.length && isWorkLogItem(items[i]!, pendingRequestIds)) {
       groupItems.push(items[i]!);
       i += 1;
     }
     const nextStandalone = i < items.length ? items[i]! : null;
-    const group = buildWorkGroup(groupItems, lastStandalone, nextStandalone, nowMs);
-    const expanded = Boolean(expandedItems[group.id]);
+    const expanded = Boolean(expandedItems[`workgroup:${item.id}`]);
+    const group = buildWorkGroup(groupItems, lastStandalone, nextStandalone, nowMs, expanded);
 
     rows.push({ kind: "workgroup", id: group.id, group, expanded });
     if (expanded) {

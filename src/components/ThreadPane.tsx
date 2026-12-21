@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
+  Brain,
+  Pencil,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -22,12 +24,13 @@ import {
 } from "lucide-react";
 import type {
   ChatAttachmentInput,
+  QueuedMessageView,
   ProjectShell,
   RuntimeMode,
   ThreadProjection,
   ThreadShell,
 } from "../protocol/types";
-import { isThreadRunning, workspaceStore } from "../state/store";
+import { deriveThreadExecution, workspaceStore } from "../state/store";
 import {
   PcmVoiceRecorder,
   isBrowserSpeechAvailable,
@@ -149,24 +152,35 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
   const textareaRef = composerInputRef ?? localInputRef;
 
   const items = projection?.items ?? [];
-  const running = thread ? isThreadRunning(thread) : false;
+  const execution = deriveThreadExecution(thread, projection);
+  const running = execution.isWorking;
+  const pendingRequestIds = projection?.runtimeRequests
+    ? new Set([...execution.pendingApprovals, ...execution.pendingUserInputs].map(r => r.requestId))
+    : undefined;
   const [tickNow, setTickNow] = useState(() => Date.now());
   useEffect(() => {
     if (!running) return;
     const timer = setInterval(() => setTickNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [running]);
-  const rows = buildTranscriptRows(items, expandedItems, tickNow);
+  const rows = buildTranscriptRows(items, expandedItems, tickNow, pendingRequestIds);
   const selectedRowId = rows[Math.min(selectedIndex, Math.max(0, rows.length - 1))]?.id ?? null;
 
-  // Keep selected transcript row scrolled smoothly into view only when the selection actually changes
-  useEffect(() => {
-    if (!active || !selectedRowId || !scrollContainerRef.current) return;
-    const el = scrollContainerRef.current.querySelector<HTMLElement>(
-      `[data-item-id="${CSS.escape(selectedRowId)}"]`,
-    );
-    el?.scrollIntoView({ block: "nearest", behavior: "smooth" });
-  }, [active, selectedRowId]);
+  const isNearBottomRef = useRef(true);
+  const previousIndex = useRef(selectedIndex);
+  React.useLayoutEffect(() => {
+    const scroller = scrollContainerRef.current;
+    const moved = previousIndex.current !== selectedIndex;
+    previousIndex.current = selectedIndex;
+    if (!scroller) return;
+    if (active && moved && selectedRowId) {
+      isNearBottomRef.current = selectedIndex >= rows.length - 1;
+      scroller.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(selectedRowId)}"]`)
+        ?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    } else if (isNearBottomRef.current) {
+      scroller.scrollTop = scroller.scrollHeight;
+    }
+  }, [active, selectedIndex, selectedRowId, rows.length, projection]);
 
   const cwd = workspaceStore.getThreadCwd(thread?.id ?? null);
   const picker = useRef<HTMLInputElement>(null);
@@ -680,11 +694,14 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
           {/* Transcript Scroll Area — centered reading column matching T3 Code */}
           <div
             ref={scrollContainerRef}
+            onScroll={({ currentTarget: el }) => {
+              isNearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+            }}
             data-scroll-pane={paneId}
             className="flex-1 overflow-y-auto px-4 sm:px-6 py-4"
           >
             <div className="max-w-[760px] mx-auto w-full space-y-2.5">
-              {rows.length === 0 ? (
+              {rows.length === 0 && !execution.queuedMessages.length && !execution.pendingApprovals.length && !execution.latestRunError && !execution.latestTerminalNotice ? (
                 <div className="py-12 text-center text-xs font-mono text-[var(--text-muted)]">
                   Empty thread · press <kbd className="text-[var(--accent)]">i</kbd>{" "}
                   to start prompting in{" "}
@@ -699,38 +716,45 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
                   if (row.kind === "workgroup") {
                     const { group, expanded } = row;
                     return (
-                      <div
-                        key={row.id}
-                        data-item-id={row.id}
-                        onClick={() => {
-                          workspaceStore.setActivePane(paneId);
-                          workspaceStore.setItemCursor(paneId, idx);
-                          workspaceStore.toggleItemExpanded(row.id);
-                        }}
-                        className={`group select-none cursor-pointer rounded-md px-2 pt-1.5 pb-2 border-b border-[var(--border)]/80 transition-colors ${
-                          isSelected
-                            ? "ring-1 ring-[var(--border-focus)] bg-[var(--accent-soft)]/30"
-                            : "hover:bg-[var(--bg-hover)]/35"
-                        }`}
-                      >
-                        <div className="flex items-center gap-1.5 text-[13px] text-[var(--text-muted)] group-hover:text-[var(--text-secondary)]">
-                          {group.isRunning && (
-                            <span className="w-1.5 h-1.5 rounded-full bg-[var(--amber)] animate-pulse mr-0.5 shrink-0" />
-                          )}
-                          <span className={group.isRunning ? "text-[var(--text-secondary)]" : ""}>
-                            {group.label}
-                          </span>
-                          {expanded ? (
-                            <ChevronDown className="w-3.5 h-3.5 shrink-0 opacity-75" />
-                          ) : (
-                            <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-75" />
-                          )}
-                          {group.timeLabel && (
-                            <span className="ml-auto font-mono text-[11px] text-[var(--text-muted)]/85 shrink-0">
-                              {group.timeLabel}
+                      <div key={row.id}>
+                        <div
+                          data-item-id={row.id}
+                          onClick={() => {
+                            workspaceStore.setActivePane(paneId);
+                            workspaceStore.setItemCursor(paneId, idx);
+                            workspaceStore.toggleItemExpanded(row.id);
+                          }}
+                          className={`group select-none cursor-pointer rounded-md px-2 pt-1.5 pb-2 border-b border-[var(--border)]/80 transition-colors ${
+                            isSelected
+                              ? "ring-1 ring-[var(--border-focus)] bg-[var(--accent-soft)]/30"
+                              : "hover:bg-[var(--bg-hover)]/35"
+                          }`}
+                        >
+                          <div className="flex items-center gap-1.5 text-[13px] text-[var(--text-muted)] group-hover:text-[var(--text-secondary)]">
+                            {group.isRunning && (
+                              <span className="w-1.5 h-1.5 rounded-full bg-[var(--amber)] animate-pulse mr-0.5 shrink-0" />
+                            )}
+                            <span className={group.isRunning ? "text-[var(--text-secondary)]" : ""}>
+                              {group.label}
                             </span>
-                          )}
+                            {expanded ? (
+                              <ChevronDown className="w-3.5 h-3.5 shrink-0 opacity-75" />
+                            ) : (
+                              <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-75" />
+                            )}
+                            {group.timeLabel && (
+                              <span className="ml-auto font-mono text-[11px] text-[var(--text-muted)]/85 shrink-0">
+                                {group.timeLabel}
+                              </span>
+                            )}
+                          </div>
                         </div>
+                        {!expanded && group.isRunning && group.livePreviews.map(line => (
+                          <div key={line.kind} className="mt-1.5 flex items-center gap-2 px-2 text-xs text-[var(--text-muted)]">
+                            {line.kind === "reasoning" ? <Brain size={13} /> : <Terminal size={13} />}
+                            <span className="truncate">{line.text}</span>
+                          </div>
+                        ))}
                       </div>
                     );
                   }
@@ -773,13 +797,20 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
                           void workspaceStore.rollbackCheckpoint(thread.id, scope, id)
                         }
                         onImplementPlan={async () => {
-                          await workspaceStore.updateThread(thread.id, {
-                            type: "interactionMode",
-                            mode: "default",
-                          });
+                          const planId = (item.type === "proposed_plan" && item.planId) || projection?.plans?.at(-1)?.id;
+                          // The store wrapper swallows update failures. Only send after success.
+                          const backend = workspaceStore.getBackend();
+                          if (!backend) return;
+                          try {
+                            await backend.updateThread(thread.id, { type: "interactionMode", mode: "default" });
+                          } catch (error) {
+                            workspaceStore.pushToast(`Could not switch interaction mode: ${String(error)}`, "error");
+                            return;
+                          }
                           await workspaceStore.sendMessage(
                             thread.id,
                             "Proceed with implementing the proposed plan.",
+                            { sourcePlanRef: planId ? { threadId: thread.id, planId } : undefined },
                           );
                         }}
                       />
@@ -787,6 +818,40 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
                   );
                 })
               )}
+              {execution.pendingApprovals.filter(a => !a.hasTurnItem).map(a => (
+                <div key={a.requestId} className="rounded-xl border border-[var(--amber)]/40 p-3 text-sm">
+                  <p className="whitespace-pre-wrap break-words">{a.detail || a.reason || a.requestKind}</p>
+                  {a.responseCapability === "not_resumable" ? (
+                    <p className="mt-2 text-xs text-[var(--text-muted)]">This approval can no longer be resumed.</p>
+                  ) : (
+                    <div className="mt-2 flex flex-wrap gap-2 text-xs">
+                      {([["accept", "Approve"], ["acceptForSession", "Allow Session"], ["decline", "Decline"]] as const)
+                        .map(([decision, label]) => (
+                          <button key={decision} className={pill}
+                            onClick={() => void workspaceStore.respondToRequest(thread.id, a.requestId, decision)}>
+                            {label}
+                          </button>
+                        ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+              {execution.latestRunError ? (
+                <div role="alert" className="rounded-xl border border-[var(--red)]/40 bg-[var(--red-soft)] p-3 text-sm whitespace-pre-wrap break-words text-[var(--red)]">
+                  {execution.latestRunError}
+                </div>
+              ) : execution.latestTerminalNotice && (
+                <p className="px-2 text-xs text-[var(--text-muted)]">{execution.latestTerminalNotice}</p>
+              )}
+              {execution.isHeldQueue && (
+                <div className="flex items-center justify-between rounded-lg bg-[var(--amber)]/10 px-3 py-2 text-xs text-[var(--amber)]">
+                  Queue paused
+                  <button className={pill} onClick={() => void workspaceStore.resumeQueue(thread.id)}>Resume</button>
+                </div>
+              )}
+              {execution.queuedMessages.map((qm, qIdx) => (
+                <QueuedBubble key={qm.runId} threadId={thread.id} qm={qm} first={qIdx === 0} />
+              ))}
             </div>
           </div>
 
@@ -888,6 +953,12 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
             }}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing) return;
+              if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.shiftKey &&
+                  !draft.trim() && !attachments.length && execution.queuedMessages[0]) {
+                e.preventDefault();
+                void workspaceStore.sendQueuedNow(thread.id, execution.queuedMessages[0].runId);
+                return;
+              }
               if (
                 mention &&
                 paths.length &&
@@ -989,14 +1060,15 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
                   Steer
                 </button>
               )}
-              {running && (
+              {(running || execution.interruptibleRun !== null || execution.pendingStopRequest) && (
                 <button
                   type="button"
+                  disabled={execution.pendingStopRequest}
                   onClick={() => void workspaceStore.stopThread(thread.id)}
                   className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--red-soft)] text-[var(--red)] hover:opacity-90 cursor-pointer"
                 >
                   <Square className="w-2.5 h-2.5 fill-current" />
-                  Stop [S]
+                  {execution.pendingStopRequest ? "Stopping…" : "Stop [S]"}
                 </button>
               )}
               <button
@@ -1063,3 +1135,78 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
     </section>
   );
 };
+
+function QueuedBubble({ threadId, qm, first }: {
+  threadId: string;
+  qm: QueuedMessageView;
+  first: boolean;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [editDraft, setEditDraft] = useState("");
+  const [saving, setSaving] = useState(false);
+  const save = async () => {
+    if (saving || !editDraft.trim()) return;
+    setSaving(true);
+    try {
+      if (await workspaceStore.editQueuedRun(threadId, qm.runId, editDraft)) setEditing(false);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div>
+      <div className={`ml-auto ${editing ? "w-full" : "w-fit"} max-w-[82%] rounded-2xl border border-dashed border-[var(--border)] bg-[var(--bg-panel)]/45 px-4 py-2.5 text-[14px] leading-relaxed text-[var(--text-primary)]`}>
+        {qm.attachments.length > 0 && (
+          <div className="flex flex-wrap gap-1">
+            {qm.attachments.map((a, index) => (
+              <span key={a.id ?? index} title={a.path} className="flex min-w-0 items-center gap-1 rounded bg-[var(--bg-hover)] px-2 py-1 text-xs">
+                <Paperclip size={12} />
+                <span className="truncate">{a.name || a.path || "Attachment"}</span>
+              </span>
+            ))}
+          </div>
+        )}
+        {editing ? (
+          <>
+            <textarea
+              autoFocus
+              aria-label="Edit queued message"
+              className="w-full resize-y bg-transparent outline-none"
+              value={editDraft}
+              disabled={saving}
+              onChange={e => setEditDraft(e.target.value)}
+              onKeyDown={e => {
+                e.stopPropagation();
+                if (e.nativeEvent.isComposing) return;
+                if (e.key === "Escape") setEditing(false);
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  void save();
+                }
+              }}
+            />
+            <div className="flex justify-end gap-2 text-xs">
+              <button className={pill} disabled={saving || !editDraft.trim()} onClick={save}>Save (Enter)</button>
+              <button className={pill} disabled={saving} onClick={() => setEditing(false)}>Cancel (Esc)</button>
+            </div>
+          </>
+        ) : <div className="whitespace-pre-wrap break-words">{qm.text}</div>}
+      </div>
+      {!editing && (
+        <div className="mt-1 flex items-center justify-end gap-2 text-[11.5px] text-[var(--text-muted)]">
+          <button onClick={() => void workspaceStore.sendQueuedNow(threadId, qm.runId)}>
+            ↑ Send now {first && <kbd className="ml-1 opacity-75">Ctrl ↵</kbd>}
+          </button>
+          <button aria-label="Edit queued message" onClick={() => {
+            setEditDraft(qm.text);
+            setEditing(true);
+          }}><Pencil size={13} /></button>
+          <button aria-label="Cancel queued message" onClick={() => void workspaceStore.cancelQueuedRun(threadId, qm.runId)}>
+            <X size={14} />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}

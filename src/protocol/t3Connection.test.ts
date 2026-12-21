@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { deriveThreadExecution } from "../state/store";
 import { T3LiveBackend } from "./t3Connection";
 import type { ShellEvent } from "./types";
 
@@ -515,6 +516,121 @@ describe("T3LiveBackend", () => {
     expect(store.getFocusedThreadId()).toBe("a");
     expect(store.getState().projections.b).toBeUndefined();
     expect(replaceState).toHaveBeenLastCalledWith(null, "", "#/thread/a");
+    store.getBackend()?.disconnect();
+  });
+
+  it("retains queued runs without clobbering activeRunId, restores queued items on start, and dispatches queue/holdQueue/fork commands", async () => {
+    const { store, ws, requests, chunk, shell } = await connectStore("#/thread/t1");
+    const thread = { id: "t1", projectId: "repo", status: "running", activeRunId: "run-active" };
+    chunk(shell, { kind: "snapshot", snapshot: { threads: [thread] } });
+    const stream = requests("orchestration.subscribeThread").find((f) => f.payload.threadId === "t1")!.id;
+
+    chunk(stream, {
+      kind: "snapshot",
+      projection: {
+        thread,
+        runs: [
+          { id: "run-active", ordinal: 1, status: "running", userMessageId: "m-active" },
+          { id: "run-q2", ordinal: 3, status: "queued", userMessageId: "m-q2", queuePosition: 2 },
+          { id: "run-q1", ordinal: 2, status: "queued", userMessageId: "m-q1", queuePosition: 1, queueHeld: true },
+          { id: "run-auto", ordinal: 4, status: "queued", userMessageId: "m-auto", queuePosition: 3 },
+        ],
+        messages: [
+          { id: "m-active", role: "user", text: "first" },
+          { id: "m-q1", role: "user", text: "queued one" },
+          { id: "m-q2", role: "user", text: "queued two" },
+          { id: "m-auto", role: "user", text: "auto", delegatedCompletion: { taskIds: ["x"] } },
+        ],
+        visibleTurnItems: [{ id: "u-active", type: "user_message", ordinal: 1, status: "completed", text: "first" }],
+        turnItems: [
+          { id: "u-active", type: "user_message", ordinal: 1, status: "completed", text: "first" },
+          { id: "u-q1", type: "user_message", ordinal: 2, status: "pending", inputIntent: "queued_turn", runId: "run-q1", messageId: "m-q1", text: "queued one" },
+        ],
+        runtimeRequests: [
+          { id: "req-1", kind: "approval", status: "pending", prompt: "Run deploy?", responseCapability: { type: "live", supportsFeedback: true } },
+          { id: "req-2", kind: "approval", status: "pending", prompt: "Second approval", responseCapability: { type: "live" } },
+        ],
+      },
+    });
+
+    const proj1 = store.getState().projections.t1!;
+    const exec1 = deriveThreadExecution(store.getThreadById("t1"), proj1);
+    expect(exec1.activeRun?.id).toBe("run-active");
+    expect(exec1.isWorking).toBe(true);
+    expect(exec1.isHeldQueue).toBe(true);
+    expect(exec1.queuedMessages.map((q) => [q.runId, q.text])).toEqual([
+      ["run-q1", "queued one"],
+      ["run-q2", "queued two"],
+    ]);
+    expect(exec1.pendingApprovals).toHaveLength(2);
+    expect(exec1.pendingApprovals[0]?.hasTurnItem).toBe(false);
+
+    // Resolving one runtime request keeps the second pending request active
+    chunk(stream, {
+      kind: "event",
+      event: { type: "runtime-request.updated", payload: { id: "req-1", kind: "approval", status: "resolved" } },
+    });
+    expect(deriveThreadExecution(store.getThreadById("t1"), store.getState().projections.t1!).pendingApprovals.map((a) => a.requestId)).toEqual(["req-2"]);
+
+    // Adding another queued run must NOT overwrite activeRunId
+    chunk(stream, {
+      kind: "event",
+      event: { type: "run.created", payload: { id: "run-q3", ordinal: 5, status: "queued", userMessageId: "m-q3", queuePosition: 4 } },
+    });
+    expect(store.getState().projections.t1?.thread.activeRunId).toBe("run-active");
+
+    // Stop sends run.interrupt with holdQueue: true against the active run (never a queued run)
+    const stopping = store.stopThread("t1");
+    const cmds = () => requests("orchestration.dispatchCommand");
+    const stopCmd = cmds().at(-1)!;
+    expect(stopCmd.payload).toMatchObject({ type: "run.interrupt", threadId: "t1", runId: "run-active", holdQueue: true });
+    ws.receive({ _tag: "Exit", requestId: stopCmd.id, exit: { _tag: "Success", value: {} } });
+    await stopping;
+
+    // Send now promotes queued run to steer active run
+    const promoting = store.sendQueuedNow("t1", "run-q1");
+    const promoteCmd = cmds().at(-1)!;
+    expect(promoteCmd.payload).toMatchObject({
+      type: "queued-message.promote-to-steer",
+      threadId: "t1",
+      queuedRunId: "run-q1",
+      targetRunId: "run-active",
+    });
+    ws.receive({ _tag: "Exit", requestId: promoteCmd.id, exit: { _tag: "Success", value: {} } });
+    await promoting;
+
+    // Edit & cancel queued run dispatch exact upstream commands
+    const editing = store.editQueuedRun("t1", "run-q2", "edited text");
+    const editCmd = cmds().at(-1)!;
+    expect(editCmd.payload).toMatchObject({ type: "queued-run.edit", threadId: "t1", runId: "run-q2", text: "edited text" });
+    ws.receive({ _tag: "Exit", requestId: editCmd.id, exit: { _tag: "Success", value: {} } });
+    await editing;
+
+    const cancelling = store.cancelQueuedRun("t1", "run-q2");
+    const cancelCmd = cmds().at(-1)!;
+    expect(cancelCmd.payload).toMatchObject({ type: "queued-run.cancel", threadId: "t1", runId: "run-q2" });
+    ws.receive({ _tag: "Exit", requestId: cancelCmd.id, exit: { _tag: "Success", value: {} } });
+    await cancelling;
+
+    // Side-chat fork uses sourcePoint: { type: "latest_stable" } without hitting getThreadProjection
+    const sideForking = store.forkThread("t1", { sideChat: true });
+    const sideForkCmd = cmds().at(-1)!;
+    expect(sideForkCmd.payload).toMatchObject({
+      type: "thread.fork",
+      sourceThreadId: "t1",
+      sideChat: true,
+      sourcePoint: { type: "latest_stable" },
+    });
+    ws.receive({ _tag: "Exit", requestId: sideForkCmd.id, exit: { _tag: "Success", value: {} } });
+    await sideForking;
+
+    // Transitioning run-q1 from queued to running restores its queued user_message once into visible items
+    chunk(stream, {
+      kind: "event",
+      event: { type: "run.updated", payload: { id: "run-q1", ordinal: 2, status: "running", userMessageId: "m-q1" } },
+    });
+    expect(store.getState().projections.t1?.items.filter((i) => i.id === "u-q1")).toHaveLength(1);
+
     store.getBackend()?.disconnect();
   });
 });

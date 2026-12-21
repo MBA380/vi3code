@@ -3,7 +3,7 @@ import type { ApprovalDecision } from "../protocol/types";
 import { parseExCommand } from "../vim/commands";
 import { INITIAL_KEY_ENGINE_STATE, processNormalKey } from "../vim/keyEngine";
 import type { KeyEngineState, PaneId, VimAction } from "../vim/types";
-import { isThreadAttention, useWorkspaceState, workspaceStore } from "../state/store";
+import { deriveThreadExecution, isThreadAttention, useWorkspaceState, workspaceStore } from "../state/store";
 import { FuzzyFinder } from "./FuzzyFinder";
 import { InspectorDrawer } from "./InspectorDrawer";
 import {
@@ -319,8 +319,14 @@ export const App: React.FC = () => {
           ? pane
           : focusedThreadId && focusedThreadId === state.secondaryThreadId ? "secondary" : "primary";
       const activeTid = focusedThreadId;
-      const activeItems = activeTid ? state.projections[activeTid]?.items ?? [] : [];
-      const activeRows = buildTranscriptRows(activeItems, state.expandedItems);
+      const activeProjection = activeTid ? state.projections[activeTid] ?? null : null;
+      const activeExecution = deriveThreadExecution(focusedThread, activeProjection);
+      const activePendingRequestIds = new Set<string>([
+        ...activeExecution.pendingApprovals.map((a) => a.requestId),
+        ...activeExecution.pendingUserInputs.map((u) => u.requestId),
+      ]);
+      const activeItems = activeProjection?.items ?? [];
+      const activeRows = buildTranscriptRows(activeItems, state.expandedItems, undefined, activePendingRequestIds);
 
       switch (action.type) {
         case "focus.pane": {
@@ -591,12 +597,18 @@ export const App: React.FC = () => {
         case "thread.approve":
         case "thread.decline": {
           if (!focusedThreadId) break;
-          const pendingApproval = activeItems.find(
+          const livePendingId = activeExecution.pendingApprovals.find(
+            (a) => a.responseCapability === "live",
+          )?.requestId;
+          const fallbackItem = activeItems.find(
             (i) => i.type === "approval_request" && (i.status === "waiting" || i.status === "running"),
           );
-          if (pendingApproval && pendingApproval.type === "approval_request") {
+          const requestId =
+            livePendingId ??
+            (fallbackItem && fallbackItem.type === "approval_request" ? fallbackItem.requestId : null);
+          if (requestId) {
             const decision: ApprovalDecision = action.type === "thread.approve" ? "accept" : "decline";
-            void workspaceStore.respondToRequest(focusedThreadId, pendingApproval.requestId, decision);
+            void workspaceStore.respondToRequest(focusedThreadId, requestId, decision);
           }
           break;
         }

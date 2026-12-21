@@ -149,3 +149,51 @@ describe("transcriptRows work-log grouping", () => {
     expect(collectFoldableIds(baseItems)).toEqual(["u1", "workgroup:r1", "r1", "c1", "a1"]);
   });
 });
+
+describe("live work and runtime requests", () => {
+  const base = { ordinal: 1, status: "completed" };
+
+  it("shows only recent reasoning and the latest activity while collapsed and running", () => {
+    const items: TurnItem[] = [
+      { ...base, id: "r", type: "reasoning", text: "Checking\n tests" },
+      { ...base, id: "t", type: "file_search", status: "running", pattern: "test" },
+      { ...base, id: "c", type: "command_execution", status: "running", input: "pnpm test" },
+    ];
+    expect(buildTranscriptRows(items, {})[0]).toMatchObject({
+      group: { livePreviews: [
+        { kind: "reasoning", text: "Checking tests" },
+        { kind: "command", text: "Running pnpm test" },
+      ] },
+    });
+    expect(buildTranscriptRows(items, { "workgroup:r": true })[0]).toMatchObject({
+      group: { livePreviews: [] },
+    });
+    expect(buildTranscriptRows(items.map(item => ({ ...item, status: "completed" })), {})[0])
+      .toMatchObject({ group: { isRunning: false, livePreviews: [] } });
+  });
+
+  it("keeps pending feedback visible and folds interrupt events, notifications and resolved feedback", () => {
+    const items: TurnItem[] = [
+      { ...base, id: "a", type: "feedback_request", status: "waiting" },
+      { ...base, id: "b", type: "feedback_request" },
+      { ...base, id: "c", type: "run_interrupt_request" },
+      { ...base, id: "d", type: "run_interrupt_result" },
+      { ...base, id: "e", type: "notification" },
+    ];
+    expect(buildTranscriptRows(items, {})).toMatchObject([
+      { kind: "item", id: "a" },
+      { kind: "workgroup", group: { items: items.slice(1) } },
+    ]);
+  });
+
+  it("uses runtime request state even when item status lags", () => {
+    const items: TurnItem[] = [
+      { ...base, id: "a", type: "approval_request", requestId: "1" },
+      { ...base, id: "b", type: "user_input_request", requestId: "2", questions: [], status: "running" },
+    ];
+    expect(buildTranscriptRows(items, {}, 0, new Set(["1"]))).toMatchObject([
+      { kind: "item" }, { kind: "workgroup", group: { isRunning: false } },
+    ]);
+    expect(buildTranscriptRows(items, {}).map(row => row.kind)).toEqual(["workgroup", "item"]);
+  });
+});

@@ -5,6 +5,9 @@ import {
   type ApprovalDecision,
   type ThreadMessageRecord,
   type ThreadPlanRecord,
+  type ThreadRunRecord,
+  type RuntimeRequestRecord,
+  type CheckpointRecord,
   type AssetResourceRequest,
   type BackendAdapter,
   type BranchCommitInfo,
@@ -126,6 +129,36 @@ function isMessage(value: unknown): value is ThreadMessageRecord {
 function isPlan(value: unknown): value is ThreadPlanRecord {
   const record = value as Partial<ThreadPlanRecord> | null;
   return typeof record?.id === "string" && typeof record.markdown === "string";
+}
+
+function isRunRecord(value: unknown): value is ThreadRunRecord {
+  const record = value as Partial<ThreadRunRecord> | null;
+  return Boolean(record && typeof record === "object" && typeof record.id === "string" && typeof record.status === "string");
+}
+
+function isRuntimeRequestRecord(value: unknown): value is RuntimeRequestRecord {
+  const record = value as Partial<RuntimeRequestRecord> | null;
+  return Boolean(record && typeof record === "object" && typeof record.id === "string" && typeof record.status === "string");
+}
+
+function isCheckpointRecord(value: unknown): value is CheckpointRecord {
+  const record = value as Partial<CheckpointRecord> | null;
+  return Boolean(record && typeof record === "object" && typeof record.id === "string");
+}
+
+function normalizeRawTurnItems(proj: Record<string, unknown>): TurnItem[] {
+  const raw = Array.isArray(proj.turnItems) ? proj.turnItems : [];
+  const items: TurnItem[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const item = ("item" in entry && entry.item && typeof entry.item === "object"
+      ? entry.item
+      : entry) as Record<string, unknown>;
+    if (typeof item.id === "string" && typeof item.type === "string") {
+      items.push(item as unknown as TurnItem);
+    }
+  }
+  return items;
 }
 
 function normalizeTurnItems(projection: Record<string, unknown>): TurnItem[] {
@@ -615,11 +648,20 @@ export class T3LiveBackend implements BackendAdapter {
           const proj = item.projection as Record<string, unknown>;
           const thread = normalizeThread((proj.thread ?? {}) as ThreadShell);
           const items = normalizeTurnItems(proj);
+          const rawTurnItems = normalizeRawTurnItems(proj);
           onEvent({
             kind: "snapshot",
             projection: {
               thread,
               items,
+              rawTurnItems: rawTurnItems.length > 0 ? rawTurnItems : items,
+              runs: Array.isArray(proj.runs) ? proj.runs.filter(isRunRecord) : [],
+              runtimeRequests: Array.isArray(proj.runtimeRequests)
+                ? proj.runtimeRequests.filter(isRuntimeRequestRecord)
+                : [],
+              checkpoints: Array.isArray(proj.checkpoints)
+                ? proj.checkpoints.filter(isCheckpointRecord)
+                : [],
               messages: Array.isArray(proj.messages) ? proj.messages.filter(isMessage) : [],
               plans: Array.isArray(proj.plans) ? proj.plans.filter(isPlan) : [],
               updatedAt: typeof proj.updatedAt === "string" ? proj.updatedAt : undefined,
@@ -628,6 +670,7 @@ export class T3LiveBackend implements BackendAdapter {
           return;
         }
         if (kind === "text-delta" && typeof item.id === "string" && typeof item.chunk === "string") {
+          const fallbackTs = typeof item.occurredAt === "string" ? item.occurredAt : undefined;
           onEvent({
             kind: "text-delta",
             target:
@@ -639,8 +682,8 @@ export class T3LiveBackend implements BackendAdapter {
             id: item.id,
             chunk: item.chunk,
             mirrorItemId: typeof item.mirrorItemId === "string" ? item.mirrorItemId : undefined,
-            updatedAt: typeof item.updatedAt === "string" ? item.updatedAt : undefined,
-            mirrorUpdatedAt: typeof item.mirrorUpdatedAt === "string" ? item.mirrorUpdatedAt : undefined,
+            updatedAt: typeof item.updatedAt === "string" ? item.updatedAt : fallbackTs,
+            mirrorUpdatedAt: typeof item.mirrorUpdatedAt === "string" ? item.mirrorUpdatedAt : fallbackTs,
             offset: typeof item.offset === "number" ? item.offset : undefined,
             done: item.done === true,
           });
@@ -667,44 +710,40 @@ export class T3LiveBackend implements BackendAdapter {
             onEvent({ kind: "item.upserted", item: payload as unknown as TurnItem });
             return;
           }
-          if (evType === "run.created" || evType === "run.updated") {
-            const status = typeof payload.status === "string" ? (payload.status as ThreadShell["status"]) : undefined;
-            const runId = typeof payload.id === "string" ? payload.id : undefined;
-            if (status) {
-              const isActive =
-                status === "running" ||
-                status === "starting" ||
-                status === "preparing" ||
-                status === "queued" ||
-                status === "waiting";
-              onEvent({
-                kind: "thread.updated",
-                patch: {
-                  status,
-                  activeRunId: isActive ? (runId ?? null) : null,
-                  ...(runId ? { latestRunId: runId } : {}),
-                },
-              });
+          if ((evType === "run.created" || evType === "run.updated") && isRunRecord(payload)) {
+            onEvent({ kind: "run.upserted", run: payload });
+            if (payload.status === "rolled_back") {
+              onEvent({ kind: "resync" });
             }
-          }
-          if (evType.startsWith("run.") || evType.startsWith("attempt.") ||
-              evType === "checkpoint.rollback-requested" || evType === "thread.rolled-back" ||
-              evType === "checkpoint.rolled-back") {
-            onEvent({ kind: "resync" });
             return;
           }
-          if (evType === "runtime-request.updated") {
-            const reqStatus = payload.status;
-            const id = typeof payload.id === "string" ? payload.id : undefined;
-            const reqKind = typeof payload.kind === "string" ? payload.kind : "approval";
-            if (reqStatus === "pending" && id) {
-              onEvent({
-                kind: "thread.updated",
-                patch: { pendingRuntimeRequest: { id, kind: reqKind } },
-              });
-            } else if (reqStatus && reqStatus !== "pending") {
-              onEvent({ kind: "thread.updated", patch: { pendingRuntimeRequest: null } });
-            }
+          if (evType === "runtime-request.updated" && isRuntimeRequestRecord(payload)) {
+            onEvent({ kind: "runtime-request.upserted", request: payload });
+            return;
+          }
+          if (
+            (evType === "checkpoint.captured" ||
+              evType === "checkpoint.rollback-requested" ||
+              evType === "checkpoint.rolled-back") &&
+            isCheckpointRecord(payload)
+          ) {
+            onEvent({ kind: "checkpoint.upserted", checkpoint: payload });
+            if (evType !== "checkpoint.captured") onEvent({ kind: "resync" });
+            return;
+          }
+          if (
+            evType.startsWith("run-attempt.") ||
+            evType.startsWith("attempt.") ||
+            evType === "run.background-work-cancelled" ||
+            evType === "run.output-submitted" ||
+            evType === "subagent.updated" ||
+            evType.startsWith("context-handoff.") ||
+            evType.startsWith("context-transfer.") ||
+            evType === "checkpoint.rollback-requested" ||
+            evType === "thread.rolled-back" ||
+            evType === "checkpoint.rolled-back"
+          ) {
+            onEvent({ kind: "resync" });
             return;
           }
           if (evType.startsWith("thread.") && typeof payload.id === "string") {
@@ -762,6 +801,7 @@ export class T3LiveBackend implements BackendAdapter {
       readonly activeRunId?: string | null;
       readonly steer?: boolean;
       readonly attachments?: ReadonlyArray<ChatAttachmentInput>;
+      readonly sourcePlanRef?: { readonly threadId: string; readonly planId: string };
     },
   ): Promise<void> {
     const messageId = randomId("msg");
@@ -796,6 +836,7 @@ export class T3LiveBackend implements BackendAdapter {
       text,
       attachments,
       ...(options?.modelSelection ? { modelSelection: encodeModelSelection(options.modelSelection) } : {}),
+      ...(options?.sourcePlanRef ? { sourcePlanRef: options.sourcePlanRef } : {}),
       dispatchMode,
     });
   }
@@ -807,6 +848,7 @@ export class T3LiveBackend implements BackendAdapter {
         commandId: randomId("cmd"),
         threadId,
         runId: activeRunId,
+        holdQueue: true,
       });
     } else {
       await this.requireSocket().call("orchestration.dispatchCommand", {
@@ -815,6 +857,61 @@ export class T3LiveBackend implements BackendAdapter {
         threadId,
       });
     }
+  }
+
+  async promoteQueuedMessage(threadId: string, queuedRunId: string, targetRunId: string): Promise<void> {
+    await this.requireSocket().call("orchestration.dispatchCommand", {
+      type: "queued-message.promote-to-steer",
+      commandId: randomId("cmd"),
+      threadId,
+      queuedRunId,
+      targetRunId,
+    });
+  }
+
+  async startQueuedRun(threadId: string, runId: string): Promise<void> {
+    await this.requireSocket().call("orchestration.dispatchCommand", {
+      type: "queued-run.start",
+      commandId: randomId("cmd"),
+      threadId,
+      runId,
+    });
+  }
+
+  async editQueuedRun(threadId: string, runId: string, text: string): Promise<void> {
+    await this.requireSocket().call("orchestration.dispatchCommand", {
+      type: "queued-run.edit",
+      commandId: randomId("cmd"),
+      threadId,
+      runId,
+      text,
+    });
+  }
+
+  async cancelQueuedRun(threadId: string, runId: string): Promise<void> {
+    await this.requireSocket().call("orchestration.dispatchCommand", {
+      type: "queued-run.cancel",
+      commandId: randomId("cmd"),
+      threadId,
+      runId,
+    });
+  }
+
+  async resumeQueue(threadId: string): Promise<void> {
+    await this.requireSocket().call("orchestration.dispatchCommand", {
+      type: "queue.resume",
+      commandId: randomId("cmd"),
+      threadId,
+    });
+  }
+
+  async dismissUserInput(threadId: string, requestId: string): Promise<void> {
+    await this.requireSocket().call("orchestration.dispatchCommand", {
+      type: "thread.user-input.dismiss",
+      commandId: randomId("cmd"),
+      threadId,
+      requestId,
+    });
   }
 
   async answerSecretRequest(threadId: string, turnItemId: string, answer: Parameters<BackendAdapter["answerSecretRequest"]>[2]) {
@@ -886,13 +983,20 @@ export class T3LiveBackend implements BackendAdapter {
     options?: { readonly sideChat?: boolean },
   ): Promise<string | null> {
     const targetThreadId = randomId("thread");
-    const proj = (await this.requireSocket().call("orchestration.getThreadProjection", {
-      threadId,
-      fields: ["runs"],
-    })) as { runs?: Array<{ id: string }> };
-    const latestRun = proj?.runs?.[proj.runs.length - 1];
-    if (!latestRun) {
-      throw new Error("Cannot fork an empty thread without runs");
+    let sourcePoint: { type: "latest_stable" } | { type: "run"; runId: string } = {
+      type: "latest_stable",
+    };
+    if (!options?.sideChat) {
+      const proj = (await this.requireSocket().call("orchestration.getThreadProjection", {
+        threadId,
+        fields: ["runs"],
+      })) as { runs?: Array<{ id: string; status?: string }> };
+      const eligibleRuns = (proj?.runs ?? []).filter((r) => r.status !== "queued");
+      const latestRun = eligibleRuns[eligibleRuns.length - 1];
+      if (!latestRun) {
+        throw new Error("Cannot fork an empty thread without runs");
+      }
+      sourcePoint = { type: "run", runId: latestRun.id };
     }
     await this.requireSocket().call("orchestration.dispatchCommand", {
       type: "thread.fork",
@@ -901,7 +1005,7 @@ export class T3LiveBackend implements BackendAdapter {
       commandId: randomId("cmd"),
       sourceThreadId: threadId,
       targetThreadId,
-      sourcePoint: { type: "run", runId: latestRun.id },
+      sourcePoint,
       ...(options?.sideChat ? { sideChat: true } : {}),
       ...(title ? { title } : {}),
     });
@@ -932,15 +1036,17 @@ export class T3LiveBackend implements BackendAdapter {
     scopeId: string,
     checkpointId: string,
     restoreFiles = true,
-  ): Promise<void> {
+  ): Promise<string> {
+    const commandId = randomId("cmd");
     await this.requireSocket().call("orchestration.dispatchCommand", {
       type: "checkpoint.rollback",
-      commandId: randomId("cmd"),
+      commandId,
       threadId,
       scopeId,
       checkpointId,
       restoreFiles,
     });
+    return commandId;
   }
 
   async searchThreads(query: string): Promise<ReadonlyArray<ThreadSearchHit>> {

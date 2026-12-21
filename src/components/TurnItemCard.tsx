@@ -15,11 +15,14 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  CircleAlert,
   ClipboardList,
   FileCode2,
   FileSearch,
   Globe,
   Info,
+  LoaderCircle,
+  Square,
   ShieldAlert,
   Sparkles,
   Terminal,
@@ -257,10 +260,19 @@ function SecretRequest({
   );
 }
 
+const statusPill =
+  "rounded-full bg-[var(--bg-elevated)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]";
+
 function Questions({
+  pending,
+  status,
+  onDismiss,
   item,
   onRespondInput,
 }: {
+  pending: boolean;
+  status: string;
+  onDismiss?: () => void;
   item: Extract<TurnItem, { type: "user_input_request" }>;
   onRespondInput: TurnItemCardProps["onRespondInput"];
 }) {
@@ -270,7 +282,6 @@ function Questions({
       item.questions.map((q) => [q.id, q.initialAnswer ?? ""]),
     ),
   );
-  const pending = item.status === "waiting" || item.status === "running";
   const answers: Record<string, string | readonly string[]> =
     Object.create(null);
   for (const q of item.questions) {
@@ -367,14 +378,21 @@ function Questions({
         );
       })}
       {pending ? (
-        <button
-          className={action + " text-[var(--accent)]"}
-          disabled={!onRespondInput || !complete}
-        >
-          Submit Answer
-        </button>
+        <div className="flex gap-2">
+          <button
+            className={action + " text-[var(--accent)]"}
+            disabled={!onRespondInput || !complete}
+          >
+            Submit Answer
+          </button>
+          {onDismiss && (
+            <button type="button" className={action} onClick={onDismiss}>
+              Dismiss
+            </button>
+          )}
+        </div>
       ) : (
-        item.status
+        <span className={statusPill}>{status}</span>
       )}
     </form>
   );
@@ -418,6 +436,10 @@ export const TurnItemCard: React.FC<TurnItemCardProps> = ({
   onImplementPlan,
   onRollbackCheckpoint,
 }) => {
+  const runtimeRequests = React.useSyncExternalStore(
+    workspaceStore.subscribe,
+    () => workspaceStore.getState().projections[threadId]?.runtimeRequests,
+  );
   const [live, setLive] = React.useState<string>();
   const [feedback, setFeedback] = React.useState("");
   const [confirm, setConfirm] = React.useState(false);
@@ -684,8 +706,18 @@ export const TurnItemCard: React.FC<TurnItemCardProps> = ({
     );
   }
 
+  const runtimeReq =
+    "requestId" in item && item.requestId
+      ? runtimeRequests?.find((r) => r.id === item.requestId)
+      : undefined;
+  const pending = runtimeReq
+    ? runtimeReq.status === "pending"
+    : item.status === "waiting" || item.status === "running";
+  const capability = runtimeReq?.responseCapability;
+
   if (item.type === "approval_request") {
-    const pending = item.status === "waiting" || item.status === "running";
+    const resumable = capability?.type !== "not_resumable";
+    const supportsFeedback = capability?.supportsFeedback !== false;
     return (
       <div
         onClick={onSelect}
@@ -705,7 +737,7 @@ export const TurnItemCard: React.FC<TurnItemCardProps> = ({
               `Approval Required (${item.requestKind ?? "action"})`}
           </span>
           <span className="ml-auto font-mono text-[10px] uppercase px-1.5 py-0.5 rounded bg-[var(--bg-status)] text-[var(--text-secondary)]">
-            {item.status}
+            {runtimeReq?.status ?? item.status}
           </span>
         </div>
         {item.prompt && (
@@ -716,15 +748,22 @@ export const TurnItemCard: React.FC<TurnItemCardProps> = ({
         {item.reason && (
           <p className="text-[var(--text-secondary)] mb-2.5">{item.reason}</p>
         )}
-        {pending && onApprove && (
+        {!resumable && (
+          <p className="text-[var(--text-secondary)]">
+            Approval expired / not resumable — send a follow-up message to continue
+          </p>
+        )}
+        {pending && resumable && onApprove && (
           <div className="flex flex-wrap gap-2">
-            <input
-              {...inputProps}
-              maxLength={500}
-              placeholder="Optional feedback if declining"
-              value={feedback}
-              onChange={(e) => setFeedback(e.target.value)}
-            />
+            {supportsFeedback && (
+              <input
+                {...inputProps}
+                maxLength={500}
+                placeholder="Optional feedback if declining"
+                value={feedback}
+                onChange={(e) => setFeedback(e.target.value)}
+              />
+            )}
             {(item.options?.length
               ? item.options
               : [
@@ -756,7 +795,7 @@ export const TurnItemCard: React.FC<TurnItemCardProps> = ({
                       onApprove(
                         item.requestId,
                         decision,
-                        decision === "decline"
+                        decision === "decline" && supportsFeedback
                           ? feedback.trim() || undefined
                           : undefined,
                       );
@@ -927,7 +966,19 @@ export const TurnItemCard: React.FC<TurnItemCardProps> = ({
     </div>
   );
   if (item.type === "user_input_request")
-    return card(<Questions item={item} onRespondInput={onRespondInput} />);
+    return card(
+      <Questions
+        item={item}
+        pending={pending}
+        status={runtimeReq?.status ?? item.status}
+        onRespondInput={onRespondInput}
+        onDismiss={
+          item.responseMode === "message" || capability?.type === "message"
+            ? () => void workspaceStore.dismissUserInput(threadId, item.requestId)
+            : undefined
+        }
+      />,
+    );
   if (item.type === "checkpoint") {
     const total = (key: "additions" | "deletions") =>
       item.filesTotal?.[key] ??
@@ -1068,27 +1119,121 @@ export const TurnItemCard: React.FC<TurnItemCardProps> = ({
     );
   if (item.type === "secret_request")
     return card(<SecretRequest item={item} threadId={threadId} />);
-  if (item.type === "link_request")
+  if (
+    item.type === "run_interrupt_request" ||
+    item.type === "run_interrupt_result" ||
+    item.type === "notification"
+  ) {
+    const stopping = item.type === "run_interrupt_request" && pending;
+    const level = item.type === "notification" ? item.level : undefined;
+    const Icon = stopping
+      ? LoaderCircle
+      : item.type !== "notification"
+        ? Square
+        : level === "error"
+          ? CircleAlert
+          : level === "warning"
+            ? AlertTriangle
+            : Info;
+    const tone =
+      level === "error"
+        ? "text-[var(--red)]"
+        : level === "warning"
+          ? "text-[var(--amber)]"
+          : "text-[var(--text-muted)]";
+    return (
+      <div
+        data-item-id={item.id}
+        onClick={onSelect}
+        className={`flex items-center gap-2 rounded-md px-2 py-1 text-xs text-[var(--text-secondary)] cursor-pointer ${selectionRing}`}
+      >
+        <Icon
+          size={14}
+          aria-label={level}
+          className={`shrink-0 ${tone} ${stopping ? "motion-safe:animate-spin" : ""}`}
+        />
+        <span className="break-words">
+          {item.type === "notification"
+            ? item.summary || item.message || "Notification"
+            : item.type === "run_interrupt_request"
+              ? ["Stop requested", item.reason].filter(Boolean).join(" · ")
+              : [`Stop ${item.outcome || item.status}`, item.message]
+                  .filter(Boolean)
+                  .join(" · ")}
+        </span>
+      </div>
+    );
+  }
+  if (
+    item.type === "link_request" ||
+    item.type === "handoff_request" ||
+    item.type === "feedback_request"
+  ) {
+    const { requestId } = item;
+    const title =
+      item.type === "link_request"
+        ? "Link request"
+        : item.type === "handoff_request"
+          ? item.label || "Thread handoff"
+          : item.summary || "Feedback requested";
+    const detail =
+      item.type === "handoff_request" ? item.targetEnvironmentId : item.reason;
+    const status =
+      item.type === "link_request"
+        ? item.linkStatus
+        : item.type === "handoff_request"
+          ? item.handoffStatus
+          : item.feedbackStatus;
+    const url = item.type === "link_request" ? item.url : undefined;
+    const failure = item.type !== "feedback_request" && item.failure;
+    const needsDecision =
+      status === "pending" ||
+      runtimeReq?.status === "pending" ||
+      (!status && pending);
     return card(
       <>
-        <strong>Link request · {item.linkStatus}</strong>
-        <p>{item.reason}</p>
-        {item.url && /^https?:\/\//i.test(item.url) && (
+        <div className="flex items-center gap-2">
+          <strong className="text-[var(--text-primary)]">{title}</strong>
+          <span className={statusPill}>
+            {status ?? runtimeReq?.status ?? item.status}
+          </span>
+        </div>
+        {detail && <p className="text-[var(--text-secondary)]">{detail}</p>}
+        {url && /^https?:\/\//i.test(url) && (
           <button
-            className={action}
-            onClick={() => workspaceStore.openBrowserUrl(item.url)}
+            type="button"
+            className="break-all text-left text-[var(--accent)] underline"
+            onClick={() => workspaceStore.openBrowserUrl(url)}
           >
-            {item.url}
+            {url}
           </button>
+        )}
+        {failure && (
+          <p className="rounded border border-[var(--red)]/40 px-2 py-1 text-[var(--red)]">
+            {failure}
+          </p>
+        )}
+        {requestId && needsDecision && onApprove && (
+          <div className="flex gap-2">
+            <button
+              type="button"
+              className={action + " text-[var(--green)]"}
+              onClick={() => onApprove(requestId, "accept")}
+            >
+              Approve
+            </button>
+            <button
+              type="button"
+              className={action + " text-[var(--red)]"}
+              onClick={() => onApprove(requestId, "decline")}
+            >
+              Decline
+            </button>
+          </div>
         )}
       </>,
     );
-  if (item.type === "handoff_request")
-    return card(
-      <>
-        <strong>{item.label || "Thread handoff"}</strong> · {item.handoffStatus}
-      </>,
-    );
+  }
   // Forward-compatible renderer for dynamic_tool, subagent, or any future upstream Orchestration v2 turn item
   return (
     <div
