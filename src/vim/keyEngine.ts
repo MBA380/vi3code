@@ -154,7 +154,9 @@ export const ALL_KEYBINDINGS_REFERENCE = [
   { category: "Inspector", bindings: [
     ...hints(inspector),
     { key: "Shift+Esc / Ctrl+\\ Ctrl+n", label: "Terminal → NORMAL" },
-    { key: "Ctrl+h (in terminal)", label: "Leave terminal → Chat" },
+    { key: "Shift+Esc / Alt+Esc / F6", label: "Browser → NORMAL" },
+    { key: "Ctrl+h (terminal / browser)", label: "Leave → Chat" },
+    { key: "Ctrl+l (in browser)", label: "Focus URL bar" },
   ] },
 ] as const;
 

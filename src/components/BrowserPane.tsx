@@ -4,9 +4,21 @@ import {
   Minus, MousePointer2, Plus, RefreshCw, RotateCw, Square, X,
 } from "lucide-react";
 import type {
-  DesktopPreviewBridge, DesktopPreviewWebviewConfig, PreviewSessionInfo, PreviewStreamEvent, ChatAttachmentInput,
+  DesktopPreviewBridge, DesktopPreviewForwardedShortcut, DesktopPreviewWebviewConfig, PreviewSessionInfo, PreviewStreamEvent, ChatAttachmentInput,
 } from "../protocol/types";
 import { workspaceStore } from "../state/store";
+
+const BROWSER_FORWARDED_SHORTCUTS: ReadonlyArray<DesktopPreviewForwardedShortcut> = [
+  // Shift+Esc / Alt+Esc / F6: release browser focus back to Inspector NORMAL mode
+  { command: "workspace.focusNext", shortcut: { key: "escape", metaKey: false, ctrlKey: false, shiftKey: true, altKey: false, modKey: false } },
+  { command: "workspace.focusNext", shortcut: { key: "escape", metaKey: false, ctrlKey: false, shiftKey: false, altKey: true, modKey: false } },
+  { command: "workspace.focusNext", shortcut: { key: "f6", metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, modKey: false } },
+  // Ctrl+h / Shift+F6: jump directly out of browser back to the active chat pane
+  { command: "workspace.focusPrevious", shortcut: { key: "h", metaKey: false, ctrlKey: true, shiftKey: false, altKey: false, modKey: false } },
+  { command: "workspace.focusPrevious", shortcut: { key: "f6", metaKey: false, ctrlKey: false, shiftKey: true, altKey: false, modKey: false } },
+  // Ctrl+l: focus browser URL address bar
+  { command: "preview.focusUrl", shortcut: { key: "l", metaKey: false, ctrlKey: true, shiftKey: false, altKey: false, modKey: false } },
+];
 
 export interface BrowserPaneProps {
   readonly threadId: string | null;
@@ -107,6 +119,7 @@ function DesktopGuest({ threadId, bridge, config, tab, shown, update, open }: Gu
   const [registered, setRegistered] = useState(false);
   const [initialUrl, setInitialUrl] = useState(tab.url);
   const revision = useRef(tab.revision);
+  const attachedIdRef = useRef<number | undefined>(undefined);
   useEffect(() => {
     if (!initialUrl && tab.url) {
       revision.current = tab.revision;
@@ -121,6 +134,10 @@ function DesktopGuest({ threadId, bridge, config, tab, shown, update, open }: Gu
     let serverTabId = tab.serverTabId;
     const unsubscribe = bridge.onStateChange?.((target, state) => {
       if (target !== id) return;
+      if (state.webContentsId === null) {
+        attachedIdRef.current = undefined;
+        setRegistered(false);
+      }
       const patch: Partial<Tab> = {};
       const nav = state.navStatus;
       if (nav) {
@@ -131,8 +148,9 @@ function DesktopGuest({ threadId, bridge, config, tab, shown, update, open }: Gu
         patch.error = nav.kind === "LoadFailed" ? nav.description : undefined;
         patch.loading = nav.kind === "Loading";
         if (nav.kind !== "Idle") {
-          patch.url = address(nav.url);
-          patch.title = nav.title;
+          const nextUrl = address(nav.url);
+          if (nextUrl) patch.url = nextUrl;
+          if (nav.title) patch.title = nav.title;
         }
       } else {
         if (state.url && address(state.url)) patch.url = address(state.url);
@@ -168,24 +186,48 @@ function DesktopGuest({ threadId, bridge, config, tab, shown, update, open }: Gu
   const attach = useCallback((node: HTMLElement | null) => {
     if (!node) return;
     const guest = node as HTMLElement & { getWebContentsId(): number };
-    let attachedId: number | undefined;
-    const register = async () => {
+    const register = async (isDomReady: boolean) => {
+      if (!guest.isConnected) return;
+      let contentsId: number;
       try {
-        const contentsId = guest.getWebContentsId();
-        if (!contentsId || attachedId === contentsId) return;
-        attachedId = contentsId;
+        contentsId = guest.getWebContentsId();
+      } catch (error) {
+        // Electron throws on did-attach before dom-ready has fired; wait for dom-ready silently.
+        if (!isDomReady) return;
+        report(error);
+        return;
+      }
+      if (!Number.isInteger(contentsId) || contentsId <= 0 || attachedIdRef.current === contentsId) return;
+      attachedIdRef.current = contentsId;
+      try {
         await bridge.registerWebview(id, contentsId);
         setRegistered(true);
       } catch (error) {
-        attachedId = undefined;
+        attachedIdRef.current = undefined;
         report(error);
       }
     };
-    guest.addEventListener("did-attach", register);
-    guest.addEventListener("dom-ready", register);
+    const onDidAttach = () => { void register(false); };
+    const onDomReady = () => { void register(true); };
+    const onFocus = () => {
+      workspaceStore.setActivePane("inspector");
+      workspaceStore.setVimMode("INSERT");
+    };
+    const onBlur = () => {
+      if (workspaceStore.getState().vimMode === "INSERT") {
+        workspaceStore.setVimMode("NORMAL");
+      }
+    };
+    guest.addEventListener("did-attach", onDidAttach);
+    guest.addEventListener("dom-ready", onDomReady);
+    guest.addEventListener("focus", onFocus);
+    guest.addEventListener("blur", onBlur);
     return () => {
-      guest.removeEventListener("did-attach", register);
-      guest.removeEventListener("dom-ready", register);
+      guest.removeEventListener("did-attach", onDidAttach);
+      guest.removeEventListener("dom-ready", onDomReady);
+      guest.removeEventListener("focus", onFocus);
+      guest.removeEventListener("blur", onBlur);
+      if (document.activeElement === guest) onBlur();
     };
   }, [bridge, id]);
 
@@ -228,6 +270,31 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
   const [draft, setDraft] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const tab = tabs.find(item => item.tabId === activeTabId || item.serverTabId === activeTabId) ?? tabs[0];
+
+  // Register Electron webview forwarded shortcuts so Shift+Esc / Alt+Esc / Ctrl+h / Ctrl+l
+  // pull keyboard focus reliably out of the guest <webview> process back to vi3code.
+  useEffect(() => {
+    if (!active || !desktopPreview?.setForwardedShortcuts) return;
+    void desktopPreview.setForwardedShortcuts(BROWSER_FORWARDED_SHORTCUTS).catch(() => {});
+    const unsubMenu = window.desktopBridge?.onMenuAction?.((action) => {
+      if (action === "workspace.focusNext") {
+        (document.activeElement as HTMLElement | null)?.blur?.();
+        workspaceStore.setVimMode("NORMAL");
+        workspaceStore.setActivePane("inspector");
+      } else if (action === "workspace.focusPrevious") {
+        (document.activeElement as HTMLElement | null)?.blur?.();
+        workspaceStore.setVimMode("NORMAL");
+        workspaceStore.setActivePane(workspaceStore.getState().lastThreadPane);
+      } else if (action === "preview.focusUrl") {
+        workspaceStore.setActivePane("inspector");
+        input.current?.focus();
+      }
+    });
+    return () => {
+      unsubMenu?.();
+      void desktopPreview.setForwardedShortcuts?.([]).catch(() => {});
+    };
+  }, [active, desktopPreview]);
 
   useEffect(() => {
     let disposed = false;
@@ -468,6 +535,18 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
         {control("Capture screenshot", <Camera size={14}/>, desktop.captureScreenshot && captureScreenshot)}
         {control("DevTools", <CodeXml size={14}/>, desktop.openDevTools && (() => desktop.openDevTools?.(id)))}
       </>}
+      <button
+        type="button"
+        title="Release browser focus: Shift+Esc (Inspector NORMAL), Ctrl+h (Chat), Ctrl+l (URL bar)"
+        onClick={() => {
+          (document.activeElement as HTMLElement | null)?.blur?.();
+          workspaceStore.setVimMode("NORMAL");
+          workspaceStore.setActivePane(workspaceStore.getState().lastThreadPane);
+        }}
+        className="ml-auto rounded border border-[var(--border)] bg-[var(--bg-app)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)] hover:text-[var(--accent)] hover:border-[var(--accent)]/60 cursor-pointer"
+      >
+        Shift+Esc · Ctrl+h
+      </button>
     </div>
     {tab.error && <div role="alert" className="break-words px-3 py-2 text-[var(--red)]">{tab.error}</div>}
     <div className="min-h-0 flex-1 overflow-auto">

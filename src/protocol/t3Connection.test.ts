@@ -285,7 +285,7 @@ describe("T3LiveBackend", () => {
     expect(persist.payload).toEqual({ threadId: "t", messageId: expect.any(String), attachments: [upload] });
     expect(requestsFor(ws, "orchestration.dispatchCommand")).toHaveLength(0);
     complete(ws, persist.id, { attachments: [image] });
-    await Promise.resolve();
+    await vi.waitFor(() => expect(requestsFor(ws, "orchestration.dispatchCommand")).toHaveLength(1));
     const [dispatch] = requestsFor(ws, "orchestration.dispatchCommand");
     expect(dispatch.payload).toMatchObject({
       type: "message.dispatch",
@@ -780,6 +780,51 @@ describe("T3LiveBackend", () => {
     expect(String(pinCmd.payload.orderKey) < "n").toBe(true);
     ws.receive({ _tag: "Exit", requestId: pinCmd.id, exit: { _tag: "Success", value: {} } });
     await pinningWithOrder;
+
+    // Editing a queued message with existing + newly attached images persists new images and preserves order
+    store.requestEditQueuedRun("t1", "run-q1");
+    const editReq = store.getState().editQueuedRequest;
+    expect(editReq).toMatchObject({ threadId: "t1", runId: "run-q1" });
+    store.clearEditQueuedRequest(editReq!.nonce);
+    expect(store.getState().editQueuedRequest).toBeNull();
+
+    const editingWithImages = store.editQueuedRun("t1", "run-q1", "", {
+      messageId: "m-q1",
+      attachments: [
+        { id: "att-existing", type: "image", name: "first.png", mimeType: "image/png", sizeBytes: 120 },
+        { id: "tmp-new", name: "second.png", mimeType: "image/png", sizeBytes: 64, dataUrl: "data:image/png;base64,iVBORw0KGgo=" },
+      ],
+    });
+    const persistReq = requests("assets.persistChatAttachments").at(-1)!;
+    expect(persistReq?.payload).toMatchObject({
+      threadId: "t1",
+      messageId: "m-q1",
+      attachments: [{ id: "tmp-new", type: "image", name: "second.png", mimeType: "image/png", sizeBytes: 64 }],
+    });
+    ws.receive({
+      _tag: "Exit",
+      requestId: persistReq.id,
+      exit: {
+        _tag: "Success",
+        value: {
+          attachments: [{ id: "att-persisted", type: "image", name: "second.png", mimeType: "image/png", sizeBytes: 64 }],
+        },
+      },
+    });
+    await vi.waitFor(() => expect(cmds().at(-1)?.payload.type).toBe("queued-run.edit"));
+    const editAttCmd = cmds().at(-1)!;
+    expect(editAttCmd.payload).toMatchObject({
+      type: "queued-run.edit",
+      threadId: "t1",
+      runId: "run-q1",
+      text: "",
+      attachments: [
+        { id: "att-existing", type: "image", name: "first.png", mimeType: "image/png", sizeBytes: 120 },
+        { id: "att-persisted", type: "image", name: "second.png", mimeType: "image/png", sizeBytes: 64 },
+      ],
+    });
+    ws.receive({ _tag: "Exit", requestId: editAttCmd.id, exit: { _tag: "Success", value: {} } });
+    await expect(editingWithImages).resolves.toBe(true);
 
     store.getBackend()?.disconnect();
   });

@@ -28,6 +28,7 @@ import type {
   RuntimeMode,
   ThreadProjection,
   ThreadShell,
+  TurnItemAttachment,
 } from "../protocol/types";
 import { LATEST_ROW, deriveThreadExecution, workspaceStore } from "../state/store";
 import {
@@ -41,6 +42,7 @@ import { ThreadToolbar, SidebarToggle } from "./ThreadToolbar";
 import { TranscriptFind, type FindHandle } from "./TranscriptFind";
 import { ThreadContextRail } from "./ThreadContextRail";
 import { TurnItemCard } from "./TurnItemCard";
+import { ImageLightbox, type LightboxImage } from "./RichMarkdown";
 import { buildTranscriptRows } from "./transcriptRows";
 
 interface ThreadPaneProps {
@@ -187,7 +189,16 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
     preferences.timestampFormat,
     running ? { running: true, waiting: activeRunWaiting, startedAt: activeRunStartedAt } : undefined,
   );
-  const selectedRowId = rows[Math.min(selectedIndex, Math.max(0, rows.length - 1))]?.id ?? null;
+  const totalNavigableRows = rows.length + execution.queuedMessages.length;
+  const clampedSelectedIndex =
+    totalNavigableRows > 0 ? Math.min(selectedIndex, totalNavigableRows - 1) : -1;
+  const selectedRowId =
+    clampedSelectedIndex < 0
+      ? null
+      : clampedSelectedIndex < rows.length
+        ? rows[clampedSelectedIndex]?.id ?? null
+        : `queued:${execution.queuedMessages[clampedSelectedIndex - rows.length]?.runId ?? ""}`;
+  const [draftLightboxIdx, setDraftLightboxIdx] = useState<number | null>(null);
 
   const isNearBottomRef = useRef(true);
   const [showLatest, setShowLatest] = useState(false);
@@ -220,13 +231,13 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
     if (active && moved && selectedRowId && selectedIndex !== LATEST_ROW) {
       scroller.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(selectedRowId)}"]`)
         ?.scrollIntoView({ block: "nearest" });
-      isNearBottomRef.current = selectedIndex >= rows.length - 1 &&
+      isNearBottomRef.current = selectedIndex >= totalNavigableRows - 1 &&
         scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 24;
     } else if (moved && selectedIndex === LATEST_ROW) {
       isNearBottomRef.current = true;
       scroller.scrollTop = scroller.scrollHeight;
     }
-  }, [active, selectedIndex, selectedRowId, rows.length]);
+  }, [active, selectedIndex, selectedRowId, totalNavigableRows]);
 
   const cwd = workspaceStore.getThreadCwd(thread?.id ?? null);
   const picker = useRef<HTMLInputElement>(null);
@@ -610,7 +621,7 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
                 </div>
               ) : (
                 rows.map((row, idx) => {
-                  const isSelected = active && vimMode === "NORMAL" && idx === Math.min(selectedIndex, rows.length - 1);
+                  const isSelected = active && vimMode === "NORMAL" && idx === clampedSelectedIndex;
                   if (row.kind === "workgroup") {
                     const { group, expanded } = row;
                     const expandable = group.items.length > 0;
@@ -765,9 +776,20 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
                   <button className={pill} onClick={() => void workspaceStore.resumeQueue(thread.id)}>Resume</button>
                 </div>
               )}
-              {execution.queuedMessages.map((qm, qIdx) => (
-                <QueuedBubble key={qm.runId} threadId={thread.id} qm={qm} first={qIdx === 0} />
-              ))}
+              {execution.queuedMessages.map((qm, qIdx) => {
+                const navIdx = rows.length + qIdx;
+                return (
+                  <QueuedBubble
+                    key={qm.runId}
+                    threadId={thread.id}
+                    paneId={paneId}
+                    rowIndex={navIdx}
+                    selected={active && vimMode === "NORMAL" && clampedSelectedIndex === navIdx}
+                    qm={qm}
+                    first={qIdx === 0}
+                  />
+                );
+              })}
             </div>
           </div>
 
@@ -782,6 +804,18 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
             )}
             <div style={{maxWidth:width}} className="mx-auto w-full">
               <div
+                onDragOver={(e) => {
+                  if (Array.from(e.dataTransfer.types).includes("Files")) e.preventDefault();
+                }}
+                onDrop={(e) => {
+                  const files = Array.from(e.dataTransfer.files).filter((f) =>
+                    f.type.startsWith("image/"),
+                  );
+                  if (files.length) {
+                    e.preventDefault();
+                    attach(files);
+                  }
+                }}
                 className={`vi-composer relative rounded-2xl border transition-colors bg-[var(--bg-panel)] shadow-sm ${
                   active && vimMode === "INSERT"
                     ? "border-[var(--accent)]/70 ring-2 ring-[var(--accent-soft)]"
@@ -821,31 +855,38 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
               e.target.value = "";
             }}
           />
-          {attachments.some(a=>!a.mimeType.startsWith("audio/")) && (
-            <div className="flex gap-2 px-2 pt-2 overflow-x-auto">
-              {attachments.filter(a=>!a.mimeType.startsWith("audio/")).map((a) => (
-                <button
-                  title={"Remove " + a.name}
-                  className={pill + " text-xs"}
-                  key={a.id}
-                  onClick={() =>
-                    setAttachments((prev) => prev.filter((x) => x.id !== a.id))
-                  }
-                >
-                  {a.dataUrl ? (
-                    <img
-                      className="w-9 h-9 rounded object-cover"
-                      alt={a.name}
-                      src={a.dataUrl}
+          {attachments.some(a=>!a.mimeType.startsWith("audio/")) && (() => {
+            const draftImages = attachments.filter(a=>!a.mimeType.startsWith("audio/"));
+            const readyLightboxImages: LightboxImage[] = draftImages
+              .filter((a): a is ChatAttachmentInput & { dataUrl: string } => Boolean(a.dataUrl))
+              .map((a) => ({ src: a.dataUrl, alt: a.name || "Image" }));
+            return (
+              <>
+                <div className="flex flex-wrap gap-2.5 px-3 pt-3 pb-0.5">
+                  {draftImages.map((a) => (
+                    <AttachmentThumb
+                      key={a.id}
+                      attachment={a}
+                      onOpen={(src) => {
+                        const idx = readyLightboxImages.findIndex((img) => img.src === src);
+                        setDraftLightboxIdx(idx >= 0 ? idx : 0);
+                      }}
+                      onRemove={() =>
+                        setAttachments((prev) => prev.filter((x) => x.id !== a.id))
+                      }
                     />
-                  ) : (
-                    "Reading…"
-                  )}
-                  <X size={13} />
-                </button>
-              ))}
-            </div>
-          )}
+                  ))}
+                </div>
+                {draftLightboxIdx !== null && readyLightboxImages.length > 0 && (
+                  <ImageLightbox
+                    images={readyLightboxImages}
+                    initialIndex={draftLightboxIdx}
+                    close={() => setDraftLightboxIdx(null)}
+                  />
+                )}
+              </>
+            );
+          })()}
           <textarea
             onPaste={(e) => {
               const files = Array.from(e.clipboardData.files).filter((f) =>
@@ -1033,76 +1074,461 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
   );
 };
 
-function QueuedBubble({ threadId, qm, first }: {
+function isImageAttachment(a: TurnItemAttachment | ChatAttachmentInput): boolean {
+  if ("type" in a && a.type === "image") return true;
+  if (a.mimeType?.startsWith("image/")) return true;
+  return Boolean(a.dataUrl?.startsWith("data:image/"));
+}
+
+function AttachmentThumb({
+  attachment,
+  onOpen,
+  onRemove,
+  onResolved,
+}: {
+  attachment: TurnItemAttachment | ChatAttachmentInput;
+  onOpen?: (src: string) => void;
+  onRemove?: () => void;
+  onResolved?: (src: string | null) => void;
+}) {
+  const directSrc =
+    attachment.dataUrl ||
+    ("path" in attachment && attachment.path && /^(https?:|data:)/i.test(attachment.path)
+      ? attachment.path
+      : undefined);
+  const [resolved, setResolved] = useState<string | null | undefined>(directSrc);
+  const name = attachment.name || ("path" in attachment && attachment.path) || "image.png";
+
+  useEffect(() => {
+    if (directSrc) {
+      setResolved(directSrc);
+      onResolved?.(directSrc);
+      return;
+    }
+    if (!attachment.id) {
+      setResolved(undefined);
+      return;
+    }
+    let live = true;
+    setResolved(undefined);
+    const req = workspaceStore.getBackend()?.createAssetUrl({
+      _tag: "attachment",
+      attachmentId: attachment.id,
+      fileName: attachment.name,
+      mimeType: attachment.mimeType,
+      disposition: "inline",
+    });
+    void Promise.resolve(req)
+      .catch(() => null)
+      .then((url) => {
+        if (!live) return;
+        const next = url || null;
+        setResolved(next);
+        onResolved?.(next);
+      });
+    return () => {
+      live = false;
+    };
+  }, [directSrc, attachment.id, attachment.name, attachment.mimeType]);
+
+  return (
+    <div className="relative shrink-0 group/att">
+      <button
+        type="button"
+        title={resolved ? `Open ${name}` : name}
+        aria-label={`Open ${name}`}
+        disabled={!resolved}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (resolved) onOpen?.(resolved);
+        }}
+        className="flex h-16 w-16 items-center justify-center overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] hover:border-[var(--accent)]/70 transition-colors cursor-zoom-in disabled:cursor-default"
+      >
+        {resolved ? (
+          <img
+            src={resolved}
+            alt={name}
+            className="h-full w-full object-cover"
+            onError={() => {
+              setResolved(null);
+              onResolved?.(null);
+            }}
+          />
+        ) : (
+          <span className="px-1 text-center text-[10px] text-[var(--text-muted)] truncate">
+            {resolved === null ? "Unavailable" : "Loading…"}
+          </span>
+        )}
+      </button>
+      {onRemove && (
+        <button
+          type="button"
+          title={`Remove ${name}`}
+          aria-label={`Remove ${name}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onRemove();
+          }}
+          className="absolute -top-1.5 -right-1.5 z-10 flex h-5 w-5 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--bg-app)] text-[var(--text-secondary)] hover:border-[var(--red)] hover:text-[var(--red)] shadow-sm cursor-pointer"
+        >
+          <X size={11} />
+        </button>
+      )}
+    </div>
+  );
+}
+
+interface EditableQueuedAttachment {
+  readonly key: string;
+  readonly attachment: TurnItemAttachment | ChatAttachmentInput;
+  readonly reading?: boolean;
+}
+
+function QueuedBubble({
+  threadId,
+  paneId,
+  rowIndex,
+  selected,
+  qm,
+  first,
+}: {
   threadId: string;
+  paneId: "primary" | "secondary";
+  rowIndex: number;
+  selected: boolean;
   qm: QueuedMessageView;
   first: boolean;
 }) {
   const [editing, setEditing] = useState(false);
   const [editDraft, setEditDraft] = useState("");
+  const [editAttachments, setEditAttachments] = useState<EditableQueuedAttachment[]>([]);
   const [saving, setSaving] = useState(false);
+  const [resolvedUrls, setResolvedUrls] = useState<Record<string, string>>({});
+  const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
+  const editPickerRef = useRef<HTMLInputElement>(null);
+  const editTextareaRef = useRef<HTMLTextAreaElement>(null);
+
+  const editQueuedRequest = useSyncExternalStore(
+    workspaceStore.subscribe,
+    () => workspaceStore.getState().editQueuedRequest,
+  );
+
+  const startEditing = () => {
+    setEditDraft(qm.text);
+    setEditAttachments(
+      qm.attachments.map((att, idx) => ({
+        key: att.id ?? `existing-${idx}`,
+        attachment: att,
+      })),
+    );
+    setEditing(true);
+    workspaceStore.setActivePane(paneId);
+    workspaceStore.setItemCursor(paneId, rowIndex);
+    workspaceStore.setVimMode("INSERT");
+    requestAnimationFrame(() => {
+      const el = editTextareaRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(el.value.length, el.value.length);
+      }
+    });
+  };
+
+  const cancelEditing = () => {
+    setEditing(false);
+    workspaceStore.setVimMode("NORMAL");
+  };
+
+  useEffect(() => {
+    if (
+      !editQueuedRequest ||
+      editQueuedRequest.threadId !== threadId ||
+      editQueuedRequest.runId !== qm.runId
+    ) {
+      return;
+    }
+    workspaceStore.clearEditQueuedRequest(editQueuedRequest.nonce);
+    startEditing();
+  }, [editQueuedRequest, threadId, qm.runId]);
+
+  const attachFilesToEdit = (files: File[]) => {
+    for (const file of files) {
+      if (!file.type.startsWith("image/")) continue;
+      const id = crypto.randomUUID?.() ?? `qatt-${++attachmentSequence}`;
+      const key = `new-${id}`;
+      setEditAttachments((prev) => [
+        ...prev,
+        {
+          key,
+          reading: true,
+          attachment: { id, name: file.name || "image.png", mimeType: file.type, sizeBytes: file.size },
+        },
+      ]);
+      const reader = new FileReader();
+      reader.onload = () => {
+        const dataUrl = String(reader.result);
+        setEditAttachments((prev) =>
+          prev.map((entry) =>
+            entry.key === key
+              ? { ...entry, reading: false, attachment: { ...entry.attachment, dataUrl } }
+              : entry,
+          ),
+        );
+      };
+      reader.onerror = () => {
+        setEditAttachments((prev) => prev.filter((entry) => entry.key !== key));
+        workspaceStore.pushToast("Could not read " + file.name, "error");
+      };
+      reader.readAsDataURL(file);
+    }
+  };
+
+  const hasPendingRead = editAttachments.some((entry) => entry.reading);
+  const canSave = !saving && !hasPendingRead && (Boolean(editDraft.trim()) || editAttachments.length > 0);
+
   const save = async () => {
-    if (saving || !editDraft.trim()) return;
+    if (!canSave) return;
     setSaving(true);
     try {
-      if (await workspaceStore.editQueuedRun(threadId, qm.runId, editDraft)) setEditing(false);
+      const ok = await workspaceStore.editQueuedRun(threadId, qm.runId, editDraft, {
+        messageId: qm.messageId,
+        attachments: editAttachments.map((entry) => entry.attachment),
+      });
+      if (ok) {
+        setEditing(false);
+        workspaceStore.setVimMode("NORMAL");
+      }
     } finally {
       setSaving(false);
     }
   };
 
+  const displayedItems: Array<{ key: string; attachment: TurnItemAttachment | ChatAttachmentInput }> = editing
+    ? editAttachments
+    : qm.attachments.map((att, idx) => ({ key: att.id ?? `view-${idx}`, attachment: att }));
+
+  const galleryImages: LightboxImage[] = displayedItems
+    .filter(({ attachment }) => isImageAttachment(attachment))
+    .map(({ key, attachment }) => {
+      const src =
+        resolvedUrls[key] ||
+        attachment.dataUrl ||
+        ("path" in attachment && attachment.path && /^(https?:|data:)/i.test(attachment.path)
+          ? attachment.path
+          : undefined);
+      return src ? { src, alt: attachment.name || "image.png" } : null;
+    })
+    .filter((img): img is LightboxImage => img !== null);
+
   return (
-    <div>
-      <div className={`ml-auto ${editing ? "w-full" : "w-fit"} max-w-[82%] rounded-2xl border border-dashed border-[var(--border)] bg-[var(--bg-panel)]/45 px-4 py-2.5 text-[14px] leading-relaxed text-[var(--text-primary)]`}>
-        {qm.attachments.length > 0 && (
-          <div className="flex flex-wrap gap-1">
-            {qm.attachments.map((a, index) => a.mimeType?.startsWith("audio/") ? <AudioNote key={a.id ?? index} file={a}/> : (
-              <span key={a.id ?? index} title={a.path} className="flex min-w-0 items-center gap-1 rounded bg-[var(--bg-hover)] px-2 py-1 text-xs">
-                <Paperclip size={12} />
-                <span className="truncate">{a.name || a.path || "Attachment"}</span>
-              </span>
-            ))}
+    <div
+      data-item-id={`queued:${qm.runId}`}
+      data-queued-run-id={qm.runId}
+      data-selected={selected ? "true" : undefined}
+      onClick={() => {
+        workspaceStore.setActivePane(paneId);
+        workspaceStore.setItemCursor(paneId, rowIndex);
+      }}
+      onDragOver={(e) => {
+        if (!editing) return;
+        if (Array.from(e.dataTransfer.types).includes("Files")) e.preventDefault();
+      }}
+      onDrop={(e) => {
+        if (!editing) return;
+        const files = Array.from(e.dataTransfer.files).filter((f) => f.type.startsWith("image/"));
+        if (files.length) {
+          e.preventDefault();
+          attachFilesToEdit(files);
+        }
+      }}
+    >
+      <div
+        className={`ml-auto ${editing ? "w-full" : "w-fit"} max-w-[82%] rounded-2xl border border-dashed px-4 py-2.5 text-[14px] leading-relaxed text-[var(--text-primary)] transition-colors ${
+          selected
+            ? "border-[var(--border-focus)] ring-1 ring-[var(--border-focus)] bg-[var(--accent-soft)]/15"
+            : "border-[var(--border)] bg-[var(--bg-panel)]/45"
+        }`}
+      >
+        {displayedItems.length > 0 && (
+          <div className="mb-2 flex flex-wrap items-center gap-2">
+            {displayedItems.map(({ key, attachment }) => {
+              if (attachment.mimeType?.startsWith("audio/")) {
+                return (
+                  <AudioNote
+                    key={key}
+                    file={attachment}
+                    remove={
+                      editing
+                        ? () => setEditAttachments((prev) => prev.filter((x) => x.key !== key))
+                        : undefined
+                    }
+                  />
+                );
+              }
+              if (isImageAttachment(attachment)) {
+                return (
+                  <AttachmentThumb
+                    key={key}
+                    attachment={attachment}
+                    onResolved={(src) => {
+                      if (!src) return;
+                      setResolvedUrls((prev) => (prev[key] === src ? prev : { ...prev, [key]: src }));
+                    }}
+                    onOpen={(src) => {
+                      const idx = galleryImages.findIndex((img) => img.src === src);
+                      setLightboxIdx(idx >= 0 ? idx : 0);
+                    }}
+                    onRemove={
+                      editing
+                        ? () => setEditAttachments((prev) => prev.filter((x) => x.key !== key))
+                        : undefined
+                    }
+                  />
+                );
+              }
+              return (
+                <span
+                  key={key}
+                  title={"path" in attachment ? attachment.path : attachment.name}
+                  className="flex min-w-0 items-center gap-1 rounded bg-[var(--bg-hover)] px-2 py-1 text-xs"
+                >
+                  <Paperclip size={12} />
+                  <span className="truncate">
+                    {attachment.name || ("path" in attachment && attachment.path) || "Attachment"}
+                  </span>
+                  {editing && (
+                    <button
+                      type="button"
+                      aria-label={`Remove ${attachment.name || "attachment"}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setEditAttachments((prev) => prev.filter((x) => x.key !== key));
+                      }}
+                      className="ml-1 hover:text-[var(--red)] cursor-pointer"
+                    >
+                      <X size={11} />
+                    </button>
+                  )}
+                </span>
+              );
+            })}
           </div>
         )}
         {editing ? (
           <>
+            <input
+              ref={editPickerRef}
+              hidden
+              type="file"
+              accept="image/*"
+              multiple
+              onChange={(e) => {
+                attachFilesToEdit(Array.from(e.target.files ?? []));
+                e.target.value = "";
+              }}
+            />
             <textarea
+              ref={editTextareaRef}
               autoFocus
               aria-label="Edit queued message"
-              className="w-full resize-y bg-transparent outline-none"
+              className="w-full min-h-[56px] resize-y bg-transparent outline-none"
               value={editDraft}
               disabled={saving}
-              onChange={e => setEditDraft(e.target.value)}
-              onKeyDown={e => {
+              onFocus={() => workspaceStore.setVimMode("INSERT")}
+              onChange={(e) => setEditDraft(e.target.value)}
+              onPaste={(e) => {
+                const files = Array.from(e.clipboardData.files).filter((f) =>
+                  f.type.startsWith("image/"),
+                );
+                if (files.length) {
+                  e.preventDefault();
+                  attachFilesToEdit(files);
+                }
+              }}
+              onKeyDown={(e) => {
                 e.stopPropagation();
                 if (e.nativeEvent.isComposing) return;
-                if (e.key === "Escape") setEditing(false);
+                if (e.key === "Escape" || (e.ctrlKey && e.key === "[")) {
+                  e.preventDefault();
+                  cancelEditing();
+                  return;
+                }
                 if (e.key === "Enter" && !e.shiftKey) {
                   e.preventDefault();
                   void save();
                 }
               }}
             />
-            <div className="flex justify-end gap-2 text-xs">
-              <button className={pill} disabled={saving || !editDraft.trim()} onClick={save}>Save (Enter)</button>
-              <button className={pill} disabled={saving} onClick={() => setEditing(false)}>Cancel (Esc)</button>
+            <div className="mt-1.5 flex items-center justify-between gap-2 text-xs">
+              <button
+                type="button"
+                title="Attach images (or paste / drop)"
+                aria-label="Attach images to queued message"
+                disabled={saving}
+                className={pill}
+                onClick={() => editPickerRef.current?.click()}
+              >
+                <Paperclip size={13} />
+                <span>Attach</span>
+              </button>
+              <div className="flex items-center gap-2">
+                <button type="button" className={pill} disabled={!canSave} onClick={() => void save()}>
+                  {saving ? "Saving…" : "Save (Enter)"}
+                </button>
+                <button type="button" className={pill} disabled={saving} onClick={cancelEditing}>
+                  Cancel (Esc)
+                </button>
+              </div>
             </div>
           </>
-        ) : <div className="whitespace-pre-wrap break-words">{qm.text}</div>}
+        ) : (
+          qm.text ? <div className="whitespace-pre-wrap break-words">{qm.text}</div> : null
+        )}
       </div>
       {!editing && (
         <div className="mt-1 flex items-center justify-end gap-2 text-[11.5px] text-[var(--text-muted)]">
-          <button onClick={() => void workspaceStore.sendQueuedNow(threadId, qm.runId)}>
+          <button
+            type="button"
+            className="hover:text-[var(--text-primary)] cursor-pointer"
+            onClick={(e) => {
+              e.stopPropagation();
+              void workspaceStore.sendQueuedNow(threadId, qm.runId);
+            }}
+          >
             ↑ Send now {first && <kbd className="ml-1 opacity-75">Ctrl ↵</kbd>}
           </button>
-          <button aria-label="Edit queued message" onClick={() => {
-            setEditDraft(qm.text);
-            setEditing(true);
-          }}><Pencil size={13} /></button>
-          <button aria-label="Cancel queued message" onClick={() => void workspaceStore.cancelQueuedRun(threadId, qm.runId)}>
+          <button
+            type="button"
+            aria-label="Edit queued message"
+            title="Edit queued message (Enter)"
+            className="hover:text-[var(--text-primary)] cursor-pointer"
+            onClick={(e) => {
+              e.stopPropagation();
+              startEditing();
+            }}
+          >
+            <Pencil size={13} />
+          </button>
+          <button
+            type="button"
+            aria-label="Cancel queued message"
+            title="Cancel queued message"
+            className="hover:text-[var(--red)] cursor-pointer"
+            onClick={(e) => {
+              e.stopPropagation();
+              void workspaceStore.cancelQueuedRun(threadId, qm.runId);
+            }}
+          >
             <X size={14} />
           </button>
         </div>
+      )}
+      {lightboxIdx !== null && galleryImages.length > 0 && (
+        <ImageLightbox
+          images={galleryImages}
+          initialIndex={lightboxIdx}
+          close={() => setLightboxIdx(null)}
+        />
       )}
     </div>
   );

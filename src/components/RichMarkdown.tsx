@@ -10,8 +10,125 @@ import {
 import { createPortal } from "react-dom";
 import Markdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { Check, Copy, ExternalLink, Maximize2, X } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, Copy, ExternalLink, Maximize2, X } from "lucide-react";
 import { workspaceStore } from "../state/store";
+
+export interface LightboxImage {
+  readonly src: string;
+  readonly alt: string;
+}
+
+export function ImageLightbox({
+  images,
+  initialIndex = 0,
+  close,
+}: {
+  images: readonly LightboxImage[];
+  initialIndex?: number;
+  close: () => void;
+}) {
+  const [index, setIndex] = useState(() =>
+    Math.min(Math.max(0, initialIndex), Math.max(0, images.length - 1)),
+  );
+  const ref = useRef<HTMLDialogElement>(null);
+  const current = images[index] ?? images[0];
+  const hasMany = images.length > 1;
+  const step = (delta: number) => {
+    if (!hasMany) return;
+    setIndex((prev) => (prev + delta + images.length) % images.length);
+  };
+  useEffect(() => {
+    const dialog = ref.current;
+    if (!dialog) return;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+  if (!current) return null;
+  const label = hasMany
+    ? `${current.alt || "Image"} (${index + 1}/${images.length})`
+    : current.alt || "Image";
+  return createPortal(
+    <dialog
+      ref={ref}
+      aria-label={label}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.key === "ArrowLeft" || e.key === "h") {
+          e.preventDefault();
+          step(-1);
+        } else if (e.key === "ArrowRight" || e.key === "l") {
+          e.preventDefault();
+          step(1);
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          close();
+        }
+      }}
+      onCancel={(e) => {
+        e.preventDefault();
+        close();
+      }}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (e.target === e.currentTarget) close();
+      }}
+      className="m-auto w-[96vw] h-[94vh] rounded-xl border border-[var(--border)] bg-[var(--bg-panel)] text-[var(--text-primary)] backdrop:bg-[var(--bg-app)]/85 p-0"
+    >
+      <div className="flex h-full flex-col">
+        <header className="flex items-center gap-2 px-4 py-3 border-b border-[var(--border)] text-sm shrink-0">
+          <span className="truncate font-medium">{label}</span>
+          <button
+            type="button"
+            className="ml-auto rounded p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+            aria-label="Close viewer"
+            onClick={close}
+          >
+            <X size={18} />
+          </button>
+        </header>
+        <div
+          className="relative flex-1 min-h-0 overflow-auto grid place-items-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) close();
+          }}
+        >
+          {hasMany && (
+            <button
+              type="button"
+              aria-label="Previous image"
+              onClick={(e) => {
+                e.stopPropagation();
+                step(-1);
+              }}
+              className="absolute left-3 top-1/2 -translate-y-1/2 z-10 rounded-full border border-[var(--border)] bg-[var(--bg-elevated)]/90 p-2 text-[var(--text-primary)] hover:bg-[var(--bg-hover)] shadow cursor-pointer"
+            >
+              <ChevronLeft size={18} />
+            </button>
+          )}
+          <img
+            src={current.src}
+            alt={current.alt}
+            className="max-h-[82vh] max-w-[90vw] object-contain rounded-lg"
+          />
+          {hasMany && (
+            <button
+              type="button"
+              aria-label="Next image"
+              onClick={(e) => {
+                e.stopPropagation();
+                step(1);
+              }}
+              className="absolute right-3 top-1/2 -translate-y-1/2 z-10 rounded-full border border-[var(--border)] bg-[var(--bg-elevated)]/90 p-2 text-[var(--text-primary)] hover:bg-[var(--bg-hover)] shadow cursor-pointer"
+            >
+              <ChevronRight size={18} />
+            </button>
+          )}
+        </div>
+      </div>
+    </dialog>,
+    document.body,
+  );
+}
 
 export function Viewer({
   title,

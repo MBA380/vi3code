@@ -86,7 +86,20 @@ export interface PreviewAnnotationSubmissionResult {
   readonly screenshotFailed?: boolean;
 }
 
+export interface DesktopPreviewForwardedShortcut {
+  readonly command: string;
+  readonly shortcut: {
+    readonly key: string;
+    readonly metaKey: boolean;
+    readonly ctrlKey: boolean;
+    readonly shiftKey: boolean;
+    readonly altKey: boolean;
+    readonly modKey: boolean;
+  };
+}
+
 export interface DesktopPreviewBridge {
+  readonly setForwardedShortcuts?: (shortcuts: ReadonlyArray<DesktopPreviewForwardedShortcut>) => Promise<void>;
   readonly createTab: (
     tabId: string,
     defaults?: {
@@ -139,6 +152,7 @@ export interface DesktopBridge {
   readonly pickFolder?: (options?: { initialPath?: string; title?: string }) => Promise<string | null>;
   readonly revealWindow?: () => Promise<void>;
   readonly openExternal?: (url: string) => Promise<void>;
+  readonly onMenuAction?: (listener: (action: string) => void) => () => void;
   readonly preview?: DesktopPreviewBridge;
 }
 
@@ -418,6 +432,8 @@ export interface TurnItemAttachment {
   readonly mimeType?: string;
   readonly sizeBytes?: number;
   readonly path?: string;
+  readonly dataUrl?: string;
+  readonly source?: unknown;
 }
 
 export interface UserMessageTurnItem extends TurnItemBase {
@@ -1045,7 +1061,15 @@ export interface BackendAdapter {
   stopThread(threadId: string, activeRunId?: string | null): Promise<void>;
   promoteQueuedMessage?(threadId: string, queuedRunId: string, targetRunId: string): Promise<void>;
   startQueuedRun?(threadId: string, runId: string): Promise<void>;
-  editQueuedRun?(threadId: string, runId: string, text: string): Promise<void>;
+  editQueuedRun?(
+    threadId: string,
+    runId: string,
+    text: string,
+    options?: {
+      readonly messageId?: string | null;
+      readonly attachments?: ReadonlyArray<TurnItemAttachment | ChatAttachmentInput>;
+    },
+  ): Promise<void>;
   cancelQueuedRun?(threadId: string, runId: string): Promise<void>;
   resumeQueue?(threadId: string): Promise<void>;
   dismissUserInput?(threadId: string, requestId: string): Promise<void>;

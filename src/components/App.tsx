@@ -363,7 +363,29 @@ export const App: React.FC = () => {
         ...activeExecution.pendingUserInputs.map((u) => u.requestId),
       ]);
       const activeItems = activeProjection?.items ?? [];
-      const activeRows = buildTranscriptRows(activeItems, state.expandedItems, undefined, activePendingRequestIds);
+      const activeRunning = activeExecution.isWorking;
+      const activeRunStartedAt =
+        activeExecution.activeRun?.workStartedAt ??
+        activeExecution.activeRun?.startedAt ??
+        activeExecution.activeRun?.requestedAt ??
+        focusedThread?.activityRunStartedAt ??
+        focusedThread?.latestRunStartedAt ??
+        focusedThread?.latestRunRequestedAt ??
+        null;
+      const activeRunWaiting =
+        focusedThread?.status === "waiting" ||
+        activeExecution.pendingApprovals.length > 0 ||
+        activeExecution.pendingUserInputs.length > 0;
+      const activeRows = buildTranscriptRows(
+        activeItems,
+        state.expandedItems,
+        undefined,
+        activePendingRequestIds,
+        prefs.timestampFormat,
+        activeRunning ? { running: true, waiting: activeRunWaiting, startedAt: activeRunStartedAt } : undefined,
+      );
+      const activeQueued = activeExecution.queuedMessages;
+      const totalActiveRows = activeRows.length + activeQueued.length;
 
       switch (action.type) {
         case "focus.pane": {
@@ -419,7 +441,7 @@ export const App: React.FC = () => {
             const el = document.querySelector<HTMLElement>('[data-scroll-pane="inspector"]');
             el?.scrollBy({ top: action.delta * 48, behavior: "smooth" });
           } else {
-            const max = Math.max(0, activeRows.length - 1);
+            const max = Math.max(0, totalActiveRows - 1);
             const curr = Math.min(max, state.itemCursorByPane[paneKey]);
             workspaceStore.setItemCursor(paneKey, Math.min(max, Math.max(0, curr + action.delta)));
           }
@@ -521,7 +543,14 @@ export const App: React.FC = () => {
           } else if (pane === "inspector" && state.inspectorTab === "terminal" && action.type === "fold.toggle") {
             workspaceStore.requestFocusTerminal();
           } else if (pane === "primary" || pane === "secondary") {
-            const clampedIdx = Math.min(Math.max(0, activeRows.length - 1), state.itemCursorByPane[paneKey]);
+            const clampedIdx = Math.min(Math.max(0, totalActiveRows - 1), state.itemCursorByPane[paneKey]);
+            if (clampedIdx >= activeRows.length) {
+              const qm = activeQueued[clampedIdx - activeRows.length];
+              if (qm && activeTid && (action.type === "fold.toggle" || action.type === "fold.open")) {
+                workspaceStore.requestEditQueuedRun(activeTid, qm.runId);
+              }
+              break;
+            }
             const row = activeRows[clampedIdx];
             if (!row) break;
             if (row.kind === "workgroup") {
@@ -639,7 +668,12 @@ export const App: React.FC = () => {
           if (focusedThreadId) void workspaceStore.stopThread(focusedThreadId);
           break;
         case "thread.yank": {
-          const clampedIdx = Math.min(Math.max(0, activeRows.length - 1), state.itemCursorByPane[paneKey]);
+          const clampedIdx = Math.min(Math.max(0, totalActiveRows - 1), state.itemCursorByPane[paneKey]);
+          if (clampedIdx >= activeRows.length) {
+            const qm = activeQueued[clampedIdx - activeRows.length];
+            if (qm) void workspaceStore.copyMessage(qm.text);
+            break;
+          }
           const row = activeRows[clampedIdx];
           if (!row) break;
           const text =
@@ -681,6 +715,12 @@ export const App: React.FC = () => {
         case "mode.insert": {
           if (pane === "inspector" && state.inspectorTab === "terminal") {
             workspaceStore.requestFocusTerminal();
+            break;
+          }
+          if (pane === "inspector" && state.inspectorTab === "browser") {
+            document
+              .querySelector<HTMLInputElement>('section[aria-label="Browser preview"] input[aria-label="Address"]')
+              ?.focus();
             break;
           }
           const ref = paneKey === "secondary" ? secondaryComposerRef : primaryComposerRef;
@@ -755,6 +795,7 @@ export const App: React.FC = () => {
       sidebarRows,
       focusedThreadId,
       focusedThread,
+      prefs.timestampFormat,
     ],
   );
 
@@ -808,6 +849,30 @@ export const App: React.FC = () => {
       if (inTerminal) {
         // Let xterm's custom key handler pass Escape to shell TUIs and handle Shift+Esc / Ctrl+\ Ctrl+n / Ctrl+h
         return;
+      }
+
+      const inWebview =
+        event.target instanceof HTMLElement &&
+        (event.target.tagName === "WEBVIEW" || Boolean(event.target.closest("webview")));
+      if (inWebview) {
+        if ((event.shiftKey || event.altKey) && event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          (document.activeElement as HTMLElement | null)?.blur?.();
+          workspaceStore.setVimMode("NORMAL");
+          workspaceStore.setActivePane("inspector");
+          setKeyState(INITIAL_KEY_ENGINE_STATE);
+          return;
+        }
+        if (event.ctrlKey && !event.altKey && event.key.toLowerCase() === "h") {
+          event.preventDefault();
+          event.stopPropagation();
+          (document.activeElement as HTMLElement | null)?.blur?.();
+          workspaceStore.setVimMode("NORMAL");
+          workspaceStore.setActivePane(workspaceStore.getState().lastThreadPane);
+          setKeyState(INITIAL_KEY_ENGINE_STATE);
+          return;
+        }
       }
 
       if (state.vimMode === "INSERT" || isEditableElement(event.target)) {

@@ -23,6 +23,7 @@ import type {
   ThreadShell,
   ThreadStreamEvent,
   TurnItem,
+  TurnItemAttachment,
 } from "../protocol/types";
 import type {
   InspectorTab,
@@ -81,6 +82,7 @@ export interface WorkspaceState {
   }>>;
   readonly focusComposerRequest: { readonly threadId: string; readonly nonce: number } | null;
   readonly voiceToggleRequest: { readonly threadId: string; readonly nonce: number } | null;
+  readonly editQueuedRequest: { readonly threadId: string; readonly runId: string; readonly nonce: number } | null;
   readonly focusTerminalNonce: number;
   readonly connection: ConnectionState;
   readonly serverConfig: ServerConfigSnapshot | null;
@@ -529,6 +531,7 @@ class WorkspaceStore {
       composerInjections: {},
       focusComposerRequest: null,
       voiceToggleRequest: null,
+      editQueuedRequest: null,
       focusTerminalNonce: 0,
       connection: { status: "disconnected" },
       serverConfig: null,
@@ -1582,11 +1585,33 @@ class WorkspaceStore {
     }
   }
 
-  async editQueuedRun(threadId: string, runId: string, text: string): Promise<boolean> {
+  requestEditQueuedRun(threadId: string, runId: string): void {
+    this.setState({
+      editQueuedRequest: { threadId, runId, nonce: ++this.injectionNonce },
+    });
+  }
+
+  clearEditQueuedRequest(nonce: number): void {
+    if (this.state.editQueuedRequest?.nonce === nonce) {
+      this.setState({ editQueuedRequest: null });
+    }
+  }
+
+  async editQueuedRun(
+    threadId: string,
+    runId: string,
+    text: string,
+    options?: {
+      readonly messageId?: string | null;
+      readonly attachments?: ReadonlyArray<TurnItemAttachment | ChatAttachmentInput>;
+    },
+  ): Promise<boolean> {
     const backend = this.backend;
-    if (!backend?.editQueuedRun || !text.trim()) return false;
+    const trimmed = text.trim();
+    const hasAttachments = (options?.attachments?.length ?? 0) > 0;
+    if (!backend?.editQueuedRun || (!trimmed && !hasAttachments)) return false;
     try {
-      await backend.editQueuedRun(threadId, runId, text.trim());
+      await backend.editQueuedRun(threadId, runId, trimmed, options);
       this.pushToast("Updated queued message", "success");
       return true;
     } catch (err) {

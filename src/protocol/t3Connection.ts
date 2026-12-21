@@ -41,6 +41,7 @@ import {
   type ThreadShell,
   type ThreadStreamEvent,
   type TurnItem,
+  type TurnItemAttachment,
   type VcsStatusInfo,
 } from "./types";
 
@@ -851,6 +852,108 @@ export class T3LiveBackend implements BackendAdapter {
     }
   }
 
+  private async prepareOutgoingAttachments(
+    threadId: string,
+    messageId: string,
+    files: ReadonlyArray<TurnItemAttachment | ChatAttachmentInput>,
+  ): Promise<unknown[]> {
+    const socket = this.requireSocket();
+    const newImages: Array<{
+      index: number;
+      payload: { id?: string; type: "image"; name: string; mimeType: string; sizeBytes?: number; dataUrl: string };
+    }> = [];
+    const newAudio: Array<{
+      index: number;
+      file: { name: string; mimeType: string; dataUrl: string };
+    }> = [];
+    const ordered: Array<unknown | undefined> = new Array(files.length);
+
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i]!;
+      const mimeType = f.mimeType || "application/octet-stream";
+      if (f.dataUrl) {
+        if (mimeType.startsWith("audio/")) {
+          newAudio.push({ index: i, file: { name: f.name || "recording.wav", mimeType, dataUrl: f.dataUrl } });
+        } else {
+          newImages.push({
+            index: i,
+            payload: {
+              id: f.id,
+              type: "image",
+              name: f.name || "image.png",
+              mimeType,
+              sizeBytes: f.sizeBytes,
+              dataUrl: f.dataUrl,
+            },
+          });
+        }
+      } else if (f.id) {
+        const persistedType =
+          ("type" in f && f.type) || (mimeType.startsWith("image/") ? "image" : "file");
+        ordered[i] = {
+          type: persistedType,
+          id: f.id,
+          name: f.name || "Attachment",
+          mimeType,
+          sizeBytes: Math.max(1, f.sizeBytes ?? 1),
+          ...("source" in f && f.source !== undefined ? { source: f.source } : {}),
+        };
+      }
+    }
+
+    if (newImages.length) {
+      const result = await socket.call<{ attachments?: unknown[] }>("assets.persistChatAttachments", {
+        threadId,
+        messageId,
+        attachments: newImages.map((entry) => entry.payload),
+      });
+      if (
+        !Array.isArray(result.attachments) ||
+        result.attachments.length !== newImages.length ||
+        result.attachments.some((a) => !a || typeof a !== "object" || "dataUrl" in a)
+      ) {
+        throw new Error("Failed to persist message attachments");
+      }
+      for (let j = 0; j < newImages.length; j++) {
+        ordered[newImages[j]!.index] = result.attachments[j];
+      }
+    }
+
+    const pendingAudioIds: string[] = [];
+    try {
+      for (const entry of newAudio) {
+        const { name, mimeType, dataUrl } = entry.file;
+        const prefix = "data:audio/wav;base64,";
+        if (mimeType !== "audio/wav" || !dataUrl.startsWith(prefix)) throw Error("Invalid WAV recording");
+        const bytes = Uint8Array.from(atob(dataUrl.slice(prefix.length)), (c) => c.charCodeAt(0));
+        const meta = { type: "file", name, mimeType, sizeBytes: bytes.length };
+        const { relativeUrl, attachmentId } = await socket.call<{ relativeUrl: string; attachmentId: string }>(
+          "attachments.createUploadUrl",
+          meta,
+        );
+        if (!attachmentId || !/^\/api\/attachments\/upload\/[\w.-]+$/.test(relativeUrl)) {
+          throw Error("Invalid attachment upload URL");
+        }
+        pendingAudioIds.push(attachmentId);
+        const response = await fetch(this.httpBaseUrl + relativeUrl, {
+          method: "POST",
+          headers: { "Content-Type": mimeType },
+          body: bytes,
+          redirect: "error",
+        });
+        if (!response.ok) throw Error("Voice upload failed (" + response.status + ")");
+        ordered[entry.index] = { ...meta, id: attachmentId };
+      }
+    } catch (error) {
+      for (const attachmentId of pendingAudioIds) {
+        void socket.call("attachments.delete", { attachmentId }).catch(() => {});
+      }
+      throw error;
+    }
+
+    return ordered.filter((a) => a !== undefined);
+  }
+
   async sendMessage(
     threadId: string,
     text: string,
@@ -871,39 +974,9 @@ export class T3LiveBackend implements BackendAdapter {
           ? { type: "queue_after_active" }
           : { type: "start_immediately" };
 
-    const files = options?.attachments ?? [];
-    const uploads = files.filter((a) => a.dataUrl && !a.mimeType.startsWith("audio/"))
-      .map(({ id, name, mimeType, sizeBytes, dataUrl }) => ({ id, type: "image", name, mimeType, sizeBytes, dataUrl }));
-    let attachments: unknown[] = [];
-    if (uploads.length) {
-      const result = await socket.call<{ attachments?: unknown[] }>("assets.persistChatAttachments", {
-        threadId, messageId, attachments: uploads,
-      });
-      if (!Array.isArray(result.attachments) || result.attachments.length !== uploads.length ||
-          result.attachments.some((a) => !a || typeof a !== "object" || "dataUrl" in a)) {
-        throw new Error("Failed to persist message attachments");
-      }
-      attachments = result.attachments;
-    }
-    const pending:string[]=[];
-    try {
-      for(const file of files.filter(a=>a.mimeType.startsWith("audio/"))) {
-        const {name,mimeType,dataUrl}=file;
-        const prefix="data:audio/wav;base64,";
-        if(mimeType!=="audio/wav" || !dataUrl?.startsWith(prefix))throw Error("Invalid WAV recording");
-        const bytes=Uint8Array.from(atob(dataUrl.slice(prefix.length)),c=>c.charCodeAt(0));
-        const meta={type:"file",name,mimeType,sizeBytes:bytes.length};
-        const {relativeUrl,attachmentId}=await socket.call<{relativeUrl:string;attachmentId:string}>("attachments.createUploadUrl",meta);
-        if(!attachmentId || !/^\/api\/attachments\/upload\/[\w.-]+$/.test(relativeUrl)) throw Error("Invalid attachment upload URL");
-        pending.push(attachmentId);
-        const response=await fetch(this.httpBaseUrl+relativeUrl,{method:"POST",headers:{"Content-Type":mimeType},body:bytes,redirect:"error"});
-        if(!response.ok) throw Error("Voice upload failed ("+response.status+")");
-        attachments.push({...meta,id:attachmentId});
-      }
-    } catch(error) {
-      for(const attachmentId of pending)void socket.call("attachments.delete",{attachmentId}).catch(()=>{});
-      throw error;
-    }
+    const attachments = options?.attachments?.length
+      ? await this.prepareOutgoingAttachments(threadId, messageId, options.attachments)
+      : [];
     await socket.call("orchestration.dispatchCommand", {
       type: "message.dispatch",
       createdBy: "user",
@@ -956,13 +1029,30 @@ export class T3LiveBackend implements BackendAdapter {
     });
   }
 
-  async editQueuedRun(threadId: string, runId: string, text: string): Promise<void> {
+  async editQueuedRun(
+    threadId: string,
+    runId: string,
+    text: string,
+    options?: {
+      readonly messageId?: string | null;
+      readonly attachments?: ReadonlyArray<TurnItemAttachment | ChatAttachmentInput>;
+    },
+  ): Promise<void> {
+    const attachments =
+      options?.attachments !== undefined
+        ? await this.prepareOutgoingAttachments(
+            threadId,
+            options.messageId || randomId("msg"),
+            options.attachments,
+          )
+        : undefined;
     await this.requireSocket().call("orchestration.dispatchCommand", {
       type: "queued-run.edit",
       commandId: randomId("cmd"),
       threadId,
       runId,
       text,
+      ...(attachments !== undefined ? { attachments } : {}),
     });
   }
 

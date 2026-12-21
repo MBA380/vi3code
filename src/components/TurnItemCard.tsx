@@ -1,6 +1,6 @@
 import {AudioNote} from "./AudioNote";
 import React from "react";
-import { Media, RichMarkdown, Viewer } from "./RichMarkdown";
+import { ImageLightbox, Media, RichMarkdown, type LightboxImage } from "./RichMarkdown";
 import {
   HtmlRenderCard,
   extractHtmlRenderRef,
@@ -85,10 +85,14 @@ function AssetImage({
   resource,
   title,
   fallback,
+  onOpen,
+  onResolved,
 }: {
   resource: AssetResourceRequest;
   title: string;
   fallback?: string;
+  onOpen?: (src: string) => void;
+  onResolved?: (src: string | null) => void;
 }) {
   const [url, setUrl] = React.useState<string | null>();
   const [zoom, setZoom] = React.useState(false);
@@ -100,7 +104,10 @@ function AssetImage({
     void Promise.resolve(request)
       .catch(() => null)
       .then((src) => {
-        if (active) setUrl(src || fallback || null);
+        if (!active) return;
+        const resolved = src || fallback || null;
+        setUrl(resolved);
+        onResolved?.(resolved);
       });
     return () => {
       active = false;
@@ -117,19 +124,25 @@ function AssetImage({
       <button
         type="button"
         className="cursor-zoom-in"
-        onClick={() => setZoom(true)}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (onOpen) onOpen(url);
+          else setZoom(true);
+        }}
       >
         <img
           src={url}
           alt={title}
           className="max-h-56 max-w-full rounded object-contain"
-          onError={() => setUrl((url !== fallback && fallback) || null)}
+          onError={() => {
+            const next = (url !== fallback && fallback) || null;
+            setUrl(next);
+            onResolved?.(next);
+          }}
         />
       </button>
       {zoom && (
-        <Viewer title={title} close={() => setZoom(false)}>
-          <img src={url} alt={title} className="max-w-none" />
-        </Viewer>
+        <ImageLightbox images={[{ src: url, alt: title }]} close={() => setZoom(false)} />
       )}
     </>
   );
@@ -142,23 +155,48 @@ function AttachmentGallery({
   threadId: string;
   attachments: readonly TurnItemAttachment[];
 }) {
+  const [resolvedUrls, setResolvedUrls] = React.useState<Record<number, string>>({});
+  const [lightboxIdx, setLightboxIdx] = React.useState<number | null>(null);
+  const imageEntries = attachments
+    .map((a, i) => ({ a, i, title: a.name || a.path || "Image" }))
+    .filter(({ a }) => a.type === "image" || a.mimeType?.startsWith("image/"));
+  const galleryImages: LightboxImage[] = imageEntries
+    .map(({ a, i, title }) => {
+      const src =
+        resolvedUrls[i] ||
+        a.dataUrl ||
+        (a.path && /^(https?:|data:)/i.test(a.path) ? a.path : undefined);
+      return src ? { src, alt: title } : null;
+    })
+    .filter((entry): entry is LightboxImage => entry !== null);
+
   return (
     <div className="mt-2 flex flex-wrap gap-2">
       {attachments.map((a, i) => {
         if (a.mimeType?.startsWith("audio/")) return <AudioNote key={a.id ?? i} file={a}/>;
         const title = a.name || a.path || "Attachment";
         if (a.type === "image" || a.mimeType?.startsWith("image/")) {
+          const fallback = a.dataUrl || (a.path && /^(https?:|data:)/i.test(a.path) ? a.path : undefined);
           if (a.id)
             return (
               <AssetImage
                 key={a.id}
                 title={title}
+                fallback={fallback}
                 resource={{
                   _tag: "attachment",
                   attachmentId: a.id,
                   fileName: a.name,
                   mimeType: a.mimeType,
                   disposition: "inline",
+                }}
+                onResolved={(src) => {
+                  if (!src) return;
+                  setResolvedUrls((prev) => (prev[i] === src ? prev : { ...prev, [i]: src }));
+                }}
+                onOpen={(src) => {
+                  const foundIdx = galleryImages.findIndex((img) => img.src === src);
+                  setLightboxIdx(foundIdx >= 0 ? foundIdx : 0);
                 }}
               />
             );
@@ -176,6 +214,13 @@ function AttachmentGallery({
           </span>
         );
       })}
+      {lightboxIdx !== null && galleryImages.length > 0 && (
+        <ImageLightbox
+          images={galleryImages}
+          initialIndex={lightboxIdx}
+          close={() => setLightboxIdx(null)}
+        />
+      )}
     </div>
   );
 }

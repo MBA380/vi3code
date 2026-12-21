@@ -951,10 +951,12 @@ export class DemoBackend implements BackendAdapter {
         text,
         attachments: (options.attachments ?? []).map((a) => ({
           id: a.id,
+          type: a.mimeType.startsWith("image/") ? "image" : "file",
           name: a.name,
           mimeType: a.mimeType,
           sizeBytes: a.sizeBytes,
           path: a.dataUrl,
+          dataUrl: a.dataUrl,
         })),
         updatedAt: new Date().toISOString(),
       };
@@ -1250,19 +1252,55 @@ export class DemoBackend implements BackendAdapter {
     const cancelled: ThreadRunRecord = { ...queued, status: "cancelled", completedAt: new Date().toISOString() };
     this.runsByThread.set(threadId, runs.map((r) => (r.id === queuedRunId ? cancelled : r)));
     this.emitThread(threadId, { kind: "run.upserted", run: cancelled });
-    if (msg) await this.sendMessage(threadId, msg.text, { steer: true });
+    if (msg) {
+      await this.sendMessage(threadId, msg.text, {
+        steer: true,
+        attachments: msg.attachments?.map((a) => ({
+          id: a.id,
+          name: a.name || "Attachment",
+          mimeType: a.mimeType || "application/octet-stream",
+          sizeBytes: a.sizeBytes,
+          dataUrl: a.dataUrl ?? (a.path?.startsWith("data:") ? a.path : undefined),
+        })),
+      });
+    }
   }
 
   async startQueuedRun(threadId: string, runId: string): Promise<void> {
     await this.promoteQueuedMessage(threadId, runId);
   }
 
-  async editQueuedRun(threadId: string, runId: string, text: string): Promise<void> {
+  async editQueuedRun(
+    threadId: string,
+    runId: string,
+    text: string,
+    options?: {
+      readonly messageId?: string | null;
+      readonly attachments?: ReadonlyArray<import("./types").TurnItemAttachment | ChatAttachmentInput>;
+    },
+  ): Promise<void> {
     const runs = this.runsByThread.get(threadId) ?? [];
     const queued = runs.find((r) => r.id === runId && r.status === "queued");
     if (!queued?.userMessageId) return;
     const msgs = this.messagesByThread.get(threadId) ?? [];
-    const updatedMsgs = msgs.map((m) => (m.id === queued.userMessageId ? { ...m, text } : m));
+    const nextAttachments = options?.attachments?.map((a) => {
+      const mimeType = a.mimeType || "application/octet-stream";
+      const path = ("path" in a && a.path) || a.dataUrl;
+      return {
+        id: a.id ?? `demo-att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        type: ("type" in a && a.type) || (mimeType.startsWith("image/") ? "image" : "file"),
+        name: a.name || "Attachment",
+        mimeType,
+        sizeBytes: a.sizeBytes,
+        path,
+        dataUrl: a.dataUrl ?? (path?.startsWith("data:") ? path : undefined),
+      };
+    });
+    const updatedMsgs = msgs.map((m) =>
+      m.id === queued.userMessageId
+        ? { ...m, text, ...(nextAttachments !== undefined ? { attachments: nextAttachments } : {}) }
+        : m,
+    );
     this.messagesByThread.set(threadId, updatedMsgs);
     const updated = updatedMsgs.find((m) => m.id === queued.userMessageId);
     if (updated) this.emitThread(threadId, { kind: "message.updated", message: updated });
