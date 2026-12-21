@@ -53,6 +53,8 @@ export interface WorkspaceState {
     readonly nonce: number;
   }>>;
   readonly focusComposerRequest: { readonly threadId: string; readonly nonce: number } | null;
+  readonly voiceToggleRequest: { readonly threadId: string; readonly nonce: number } | null;
+  readonly focusTerminalNonce: number;
   readonly connection: ConnectionState;
   readonly serverConfig: ServerConfigSnapshot | null;
   readonly projects: ReadonlyArray<ProjectShell>;
@@ -271,6 +273,8 @@ class WorkspaceStore {
     this.state = {
       composerInjections: {},
       focusComposerRequest: null,
+      voiceToggleRequest: null,
+      focusTerminalNonce: 0,
       connection: { status: "disconnected" },
       serverConfig: null,
       projects: [],
@@ -926,6 +930,7 @@ class WorkspaceStore {
           sidebarOpen: !closing && narrow ? false : prev.sidebarOpen,
           zenMode: false,
           activePane: !closing ? "inspector" : prev.lastThreadPane,
+          focusTerminalNonce: !closing && tab === "terminal" ? prev.focusTerminalNonce + 1 : prev.focusTerminalNonce,
         };
       }
       const nextOpen = !prev.inspectorOpen;
@@ -946,6 +951,19 @@ class WorkspaceStore {
       inspectorOpen: true,
       inspectorCursor: 0,
       sidebarOpen: narrow ? false : prev.sidebarOpen,
+      focusTerminalNonce: inspectorTab === "terminal" ? prev.focusTerminalNonce + 1 : prev.focusTerminalNonce,
+    }));
+  }
+
+  requestFocusTerminal(): void {
+    const narrow = typeof window !== "undefined" && window.innerWidth < 1040;
+    this.setState((prev) => ({
+      ...prev,
+      inspectorOpen: true,
+      inspectorTab: "terminal",
+      activePane: "inspector",
+      sidebarOpen: narrow ? false : prev.sidebarOpen,
+      focusTerminalNonce: prev.focusTerminalNonce + 1,
     }));
   }
 
@@ -1188,6 +1206,20 @@ class WorkspaceStore {
   clearFocusComposerRequest(nonce: number): void {
     if (this.state.focusComposerRequest?.nonce !== nonce) return;
     this.setState({ focusComposerRequest: null });
+  }
+
+  toggleVoice(threadId?: string): void {
+    const targetId = threadId ?? this.getFocusedThreadId();
+    if (!targetId) {
+      this.pushToast("Open a thread to use voice dictation", "warning");
+      return;
+    }
+    this.setState({ voiceToggleRequest: { threadId: targetId, nonce: ++this.injectionNonce } });
+  }
+
+  clearVoiceToggleRequest(nonce: number): void {
+    if (this.state.voiceToggleRequest?.nonce !== nonce) return;
+    this.setState({ voiceToggleRequest: null });
   }
 
   async forkThread(

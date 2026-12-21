@@ -39,6 +39,7 @@ export type VimAction =
   | { type: "thread.yank" }
   | { type: "thread.approve" }
   | { type: "thread.decline" }
+  | { type: "thread.voiceToggle" }
   | { type: "mode.insert"; position?: "end" | "start" }
   | { type: "mode.normal" }
   | { type: "mode.command"; initial?: string }

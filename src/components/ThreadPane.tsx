@@ -281,6 +281,8 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
     thread ? workspaceStore.getState().composerInjections[thread.id] : undefined);
   const focusRequest = useSyncExternalStore(workspaceStore.subscribe, () =>
     workspaceStore.getState().focusComposerRequest);
+  const voiceToggleRequest = useSyncExternalStore(workspaceStore.subscribe, () =>
+    workspaceStore.getState().voiceToggleRequest);
   const providers = useSyncExternalStore(workspaceStore.subscribe, () => workspaceStore.getState().serverConfig?.providers);
   const threadId = thread?.id;
 
@@ -412,6 +414,17 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
     textareaRef.current?.focus();
     workspaceStore.setVimMode("INSERT");
   }, [injection, threadId, draftKey, textareaRef]);
+  const toggleVoiceRef = useRef<() => void>(() => {});
+  toggleVoiceRef.current = () => {
+    void toggleVoiceDictation();
+  };
+
+  useEffect(() => {
+    if (!threadId || !voiceToggleRequest || voiceToggleRequest.threadId !== threadId) return;
+    workspaceStore.clearVoiceToggleRequest(voiceToggleRequest.nonce);
+    toggleVoiceRef.current();
+  }, [threadId, voiceToggleRequest]);
+
   const rawOptions = thread?.modelSelection?.options;
   const options = Array.isArray(rawOptions)
     ? Object.fromEntries(rawOptions.filter(o => typeof o?.id === "string").map(o => [o.id, o.value]))
@@ -990,10 +1003,10 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
                 type="button"
                 title={
                   voiceState === "recording"
-                    ? "Stop recording & transcribe"
+                    ? "Stop recording & transcribe (Alt+v)"
                     : voiceState === "transcribing"
                       ? "Transcribing..."
-                      : "Voice dictation"
+                      : "Voice dictation (Alt+v)"
                 }
                 disabled={voiceState === "transcribing"}
                 onMouseDown={(event) => event.preventDefault()}

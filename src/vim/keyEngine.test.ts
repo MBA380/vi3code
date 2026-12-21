@@ -145,10 +145,13 @@ describe("pane bindings", () => {
     });
   }
   bindings("inspector", {
+    i: { type: "mode.insert", position: "end" },
+    a: { type: "mode.insert", position: "end" },
     Tab: { type: "inspector.nextTab" }, q: { type: "inspector.toggle" },
     "Shift+Tab": { type: "inspector.prevTab" },
     Enter: { type: "fold.toggle" }, n: { type: "search.next", direction: 1 },
     N: { type: "search.next", direction: -1 },
+    "Space V": { type: "thread.voiceToggle" },
   });
 });
 
@@ -172,7 +175,7 @@ describe("Ex commands", () => {
     "model m": { kind: "model" },
     plan: { kind: "mode", mode: "plan" },
     default: { kind: "mode", mode: "default" },
-    theme: { kind: "theme" }, connect: { kind: "connect" },
+    theme: { kind: "theme" }, voice: { kind: "voice" }, connect: { kind: "connect" },
     demo: { kind: "demo" }, "help h": { kind: "help" },
   };
   for (const [names, expected] of Object.entries(cases)) {

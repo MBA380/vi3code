@@ -27,6 +27,7 @@ const leader: Binding[] = [
   ["p", "Toggle Plan Mode", { type: "thread.toggleInteractionMode" }],
   ["a", "Next Attention", { type: "workspace.nextAttention", direction: 1 }],
   ["s", "Settle Thread", { type: "thread.settleToggle" }],
+  ["V", "Voice Dictation", { type: "thread.voiceToggle" }],
   ["c", "Connection", { type: "modal.open", modal: "connection" }],
   ["?", "Help", { type: "modal.open", modal: "help" }],
 ];
@@ -112,6 +113,8 @@ const transcript: Binding[] = [
 ];
 const inspector: Binding[] = [
   ...reading,
+  ["i", "Focus terminal", { type: "mode.insert", position: "end" }],
+  ["a", "Focus terminal", { type: "mode.insert", position: "end" }],
   ["Tab", "Next tab", { type: "inspector.nextTab" }],
   ["Shift+Tab", "Previous tab", { type: "inspector.prevTab" }],
   ["q", "Close inspector", { type: "inspector.toggle" }],
@@ -132,6 +135,7 @@ for (const [key, bindings] of [["z", folds], ["]", jumps(1)], ["[", jumps(-1)]] 
 export const ALL_KEYBINDINGS_REFERENCE = [
   { category: "Normal", bindings: [
     { key: "Esc / Ctrl+[", label: "Cancel" },
+    { key: "Alt+v", label: "Toggle voice dictation" },
     { key: "[count] j / ↓", label: "Move down" },
     { key: "[count] k / ↑", label: "Move up" },
     { key: "Alt+1–9 / g1–9", label: "Select thread" },
@@ -140,7 +144,11 @@ export const ALL_KEYBINDINGS_REFERENCE = [
   ...Array.from(prefixes, ([category, prefix]) => ({ category, bindings: prefix.hints })),
   { category: "Sidebar", bindings: [...hints(sidebar), { key: "dd", label: "Archive" }] },
   { category: "Transcript", bindings: [...hints(transcript), { key: "yy", label: "Yank" }] },
-  { category: "Inspector", bindings: hints(inspector) },
+  { category: "Inspector", bindings: [
+    ...hints(inspector),
+    { key: "Shift+Esc / Ctrl+\\ Ctrl+n", label: "Terminal → NORMAL" },
+    { key: "Ctrl+h (in terminal)", label: "Leave terminal → Chat" },
+  ] },
 ] as const;
 
 function lookup(bindings: Binding[], key: string) {

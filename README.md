@@ -142,9 +142,12 @@ Open `http://127.0.0.1:5173` in any browser:
 | **Thread** | `yy` / `Y` | Yank focused message, workgroup summary, diff, or output |
 | **Thread** | `A` / `D` | Approve / Decline pending approval card |
 | **Thread** | `S` | Stop / interrupt active agent run |
-| **Inspector** | `gd` / `gf` / `gb` / `gt` | Open Diff / Files / Browser / Terminal inspector drawer |
+| **Inspector** | `gd` / `gf` / `gb` / `gt` | Open Diff / Files / Browser / Terminal (auto-focuses terminal) |
 | **Inspector** | `Tab` / `Shift+Tab` / `q` | Next tab / Previous tab / Close inspector |
-| **Terminal** | `Ctrl+\ Ctrl+n` | Escape PTY terminal back to `NORMAL` mode |
+| **Terminal** | `i` / `a` / `Enter` | Focus terminal and start typing (`INSERT` mode) |
+| **Terminal** | `Shift+Esc` or `Ctrl+\ Ctrl+n` | Unfocus terminal back to Inspector `NORMAL` mode |
+| **Terminal** | `Ctrl+h` | Jump straight out of terminal back to the chat pane |
+| **Global** | `Alt+v` (or `Space V` / `:voice`) | Toggle voice dictation (works in Normal & Insert modes) |
 
 ### Leader (`Space`) & `:ex` Commands
 | Leader | `:ex` Command | Action |
@@ -211,7 +214,7 @@ vi3code/
 ```bash
 pnpm dev             # Start dev server (with T3 Code Desktop plugin) on 127.0.0.1:5173
 pnpm build           # Type-check and build production bundle to dist/
-pnpm test            # Run Vitest suite (233 tests covering Vim engine, :ex parser, voice, sidebar, protocol v2)
+pnpm test            # Run Vitest suite (237 tests covering Vim engine, :ex parser, voice, sidebar, protocol v2)
 pnpm check:upstream  # Verify protocol v2 & all 41 RPC methods against pingdotgg/t3code main
 ```
 

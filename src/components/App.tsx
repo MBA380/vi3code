@@ -295,6 +295,9 @@ export const App: React.FC = () => {
           void workspaceStore.connectDemo();
           workspaceStore.pushToast("Switched to Interactive Sandbox", "info");
           break;
+        case "voice":
+          workspaceStore.toggleVoice();
+          break;
         case "help":
           workspaceStore.setActiveModal("help");
           break;
@@ -464,6 +467,8 @@ export const App: React.FC = () => {
             } else if (row?.kind === "thread" && action.type === "fold.open") {
               workspaceStore.openThread(row.thread.id, { focus: true });
             }
+          } else if (pane === "inspector" && state.inspectorTab === "terminal" && action.type === "fold.toggle") {
+            workspaceStore.requestFocusTerminal();
           } else if (pane === "primary" || pane === "secondary") {
             const clampedIdx = Math.min(Math.max(0, activeRows.length - 1), state.itemCursorByPane[paneKey]);
             const row = activeRows[clampedIdx];
@@ -595,7 +600,14 @@ export const App: React.FC = () => {
           }
           break;
         }
+        case "thread.voiceToggle":
+          workspaceStore.toggleVoice();
+          break;
         case "mode.insert": {
+          if (pane === "inspector" && state.inspectorTab === "terminal") {
+            workspaceStore.requestFocusTerminal();
+            break;
+          }
           const ref = paneKey === "secondary" ? secondaryComposerRef : primaryComposerRef;
           workspaceStore.setVimMode("INSERT");
           setTimeout(() => {
@@ -660,6 +672,7 @@ export const App: React.FC = () => {
       state.expandedItems,
       state.threads,
       state.sidebarOpen,
+      state.inspectorTab,
       visiblePaneOrder,
       indexedThreads,
       sidebarRows,
@@ -681,11 +694,26 @@ export const App: React.FC = () => {
       }
       if (state.vimMode === "COMMAND" || state.vimMode === "SEARCH") return;
 
+      // Global Alt+v toggles voice dictation from BOTH Normal and Insert modes
+      if (event.altKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === "v") {
+        event.preventDefault();
+        event.stopPropagation();
+        workspaceStore.toggleVoice();
+        setKeyState(INITIAL_KEY_ENGINE_STATE);
+        return;
+      }
+
       if (overlay && (sidebarOpen || inspectorOpen) && state.vimMode === "NORMAL" && event.key === "Escape") {
         event.preventDefault();
         (document.activeElement as HTMLElement | null)?.blur?.();
         closeOverlay();
         setKeyState(INITIAL_KEY_ENGINE_STATE);
+        return;
+      }
+
+      const inTerminal = event.target instanceof HTMLElement && Boolean(event.target.closest(".xterm"));
+      if (inTerminal) {
+        // Let xterm's custom key handler pass Escape to shell TUIs and handle Shift+Esc / Ctrl+\ Ctrl+n / Ctrl+h
         return;
       }
 

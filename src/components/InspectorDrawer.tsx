@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal as XTerm } from "@xterm/xterm";
 import { BrowserPane } from "./BrowserPane";
@@ -40,6 +40,11 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
   const [revision, setRevision] = useState(0);
   const [loading, setLoading] = useState(false);
   const termHostRef = useRef<HTMLDivElement>(null);
+  const termRef = useRef<XTerm | null>(null);
+  const focusTerminalNonce = useSyncExternalStore(
+    workspaceStore.subscribe,
+    () => workspaceStore.getState().focusTerminalNonce,
+  );
   const [sessions, setSessions] = useState<Record<string, Session>>({});
   const [metadataSource, setMetadataSource] = useState<{ backend: typeof backend; environmentId?: string }>();
   useEffect(() => {
@@ -157,18 +162,34 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
     term.loadAddon(fit);
     const host = termHostRef.current;
     term.open(host);
-    const enter = () => workspaceStore.setVimMode("INSERT");
+    termRef.current = term;
+    const enter = () => {
+      workspaceStore.setActivePane("inspector");
+      workspaceStore.setVimMode("INSERT");
+    };
     const leave = () => {
       if (workspaceStore.getState().vimMode === "INSERT") workspaceStore.setVimMode("NORMAL");
     };
     host.addEventListener("focusin", enter);
     host.addEventListener("focusout", leave);
     fit.fit();
+    if (workspaceStore.getState().activePane === "inspector") {
+      requestAnimationFrame(() => term.focus());
+    }
 
     let ctrlBackslashPending = false;
     term.attachCustomKeyEventHandler((ev) => {
       if (ev.type !== "keydown") return true;
-      // Neovim terminal escape: Ctrl+\ followed by Ctrl+n (or Shift+Esc) returns to NORMAL mode
+      // Single-chord escape from terminal back to Inspector NORMAL mode
+      if ((ev.shiftKey || ev.altKey) && ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        ctrlBackslashPending = false;
+        term.blur();
+        workspaceStore.setVimMode("NORMAL");
+        return false;
+      }
+      // Neovim terminal escape: Ctrl+\ followed by Ctrl+n returns to NORMAL mode
       if (ev.ctrlKey && ev.key === "\\") {
         ev.preventDefault();
         ctrlBackslashPending = true;
@@ -176,15 +197,20 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
       }
       if (ctrlBackslashPending && ev.ctrlKey && ev.key.toLowerCase() === "n") {
         ev.preventDefault();
+        ev.stopPropagation();
         ctrlBackslashPending = false;
         term.blur();
         workspaceStore.setVimMode("NORMAL");
         return false;
       }
       ctrlBackslashPending = false;
-      if (ev.ctrlKey && ["h", "j", "k", "l"].includes(ev.key)) {
+      // Ctrl+h jumps directly out of the terminal back to the chat pane in one keypress
+      if (ev.ctrlKey && !ev.altKey && ev.key.toLowerCase() === "h") {
+        ev.preventDefault();
+        ev.stopPropagation();
         term.blur();
         workspaceStore.setVimMode("NORMAL");
+        workspaceStore.setActivePane(workspaceStore.getState().lastThreadPane);
         return false;
       }
       return true;
@@ -229,9 +255,17 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
       observer.disconnect();
       onDataSub.dispose();
       unsub();
+      if (termRef.current === term) termRef.current = null;
       term.dispose();
     };
   }, [ready, open, tab, threadId, cwd, activeTermId, backend]);
+
+  // Focus xterm whenever the user requests terminal focus (gt, Space t, or i/a/Enter in Inspector)
+  useEffect(() => {
+    if (!open || tab !== "terminal" || focusTerminalNonce === 0) return;
+    const id = requestAnimationFrame(() => termRef.current?.focus());
+    return () => cancelAnimationFrame(id);
+  }, [open, tab, focusTerminalNonce, ready, activeTermId]);
 
   if (!open) return null;
   return (
@@ -319,9 +353,9 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
       )}
       {tab === "terminal" && (
         <div className="flex-1 min-h-0 flex flex-col bg-[var(--bg-status)]">
-          <div className="px-3 py-1 border-b border-[var(--border)] bg-[var(--bg-status)] text-[10px] font-mono text-[var(--text-muted)] flex items-center justify-between">
+          <div className="px-3 py-1 border-b border-[var(--border)] bg-[var(--bg-status)] text-[10px] font-mono text-[var(--text-muted)] flex items-center justify-between gap-2">
             <span className="truncate">{cwd}</span>
-            <span>Ctrl+\ Ctrl+n → NORMAL</span>
+            <span className="shrink-0">i focus · Ctrl+h ← chat · Shift+Esc → NORMAL</span>
           </div>
           <div className="flex items-center gap-1 px-2 py-1 text-xs font-mono">
             <div className="flex gap-1 overflow-x-auto">
