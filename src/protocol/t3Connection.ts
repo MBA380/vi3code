@@ -1675,9 +1675,11 @@ export class T3LiveBackend implements BackendAdapter {
 
   async openPreviewSession(threadId: string, url?: string): Promise<PreviewSessionInfo | null> {
     try {
+      const runtime = typeof window !== "undefined" && window.desktopBridge?.preview ? "desktop" : undefined;
       const s = (await this.requireSocket().call("preview.open", {
         threadId,
         ...(url ? { url } : {}),
+        ...(runtime ? { runtime } : {}),
       })) as Record<string, unknown>;
       return normalizePreviewSession(s, threadId, url);
     } catch {

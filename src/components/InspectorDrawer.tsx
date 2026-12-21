@@ -39,6 +39,10 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
   const backend = workspaceStore.getBackend();
   const [revision, setRevision] = useState(0);
   const [loading, setLoading] = useState(false);
+  const [browserMounted, setBrowserMounted] = useState(tab === "browser");
+  useEffect(() => {
+    if (open && tab === "browser") setBrowserMounted(true);
+  }, [open, tab]);
   const termHostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<XTerm | null>(null);
   const focusTerminalNonce = useSyncExternalStore(
@@ -342,14 +346,16 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
         />
       )}
       {tab === "files" && <FilesPanel key={key + cwd} {...{ cwd, cursor, fileToOpen, filesMode, grepQuery }} />}
-      {tab === "browser" && (
-        <BrowserPane
-          threadId={threadId}
-          environmentId={environmentId}
-          pendingUrl={browserPendingUrl}
-          onConsumePendingUrl={() => workspaceStore.consumeBrowserPendingUrl()}
-          active={active && tab === "browser"}
-        />
+      {browserMounted && (
+        <div className={tab === "browser" ? "flex-1 min-h-0 flex flex-col overflow-hidden" : "hidden"}>
+          <BrowserPane
+            threadId={threadId}
+            environmentId={environmentId}
+            pendingUrl={browserPendingUrl}
+            onConsumePendingUrl={() => workspaceStore.consumeBrowserPendingUrl()}
+            active={open && active && tab === "browser"}
+          />
+        </div>
       )}
       {tab === "terminal" && (
         <div className="flex-1 min-h-0 flex flex-col bg-[var(--bg-status)]">

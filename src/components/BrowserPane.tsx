@@ -47,6 +47,59 @@ interface Tab {
   session?: Promise<PreviewSessionInfo | null>;
 }
 
+const previewConfigPromiseCache = new Map<string, Promise<DesktopPreviewWebviewConfig | undefined>>();
+const previewConfigValueCache = new Map<string, DesktopPreviewWebviewConfig>();
+
+function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return new Promise<T>((resolve) => {
+    let settled = false;
+    const timer = window.setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        resolve(fallback);
+      }
+    }, ms);
+    promise.then(
+      (value) => {
+        if (!settled) {
+          settled = true;
+          window.clearTimeout(timer);
+          resolve(value);
+        }
+      },
+      () => {
+        if (!settled) {
+          settled = true;
+          window.clearTimeout(timer);
+          resolve(fallback);
+        }
+      },
+    );
+  });
+}
+
+export function prewarmPreviewConfig(environmentId?: string): Promise<DesktopPreviewWebviewConfig | undefined> {
+  const desktopPreview = typeof window !== "undefined" ? window.desktopBridge?.preview : undefined;
+  if (!desktopPreview?.getPreviewConfig) return Promise.resolve(undefined);
+  const envKey = environmentId || "local";
+  const cachedValue = previewConfigValueCache.get(envKey);
+  if (cachedValue) return Promise.resolve(cachedValue);
+  const existing = previewConfigPromiseCache.get(envKey);
+  if (existing) return existing;
+  const req = desktopPreview
+    .getPreviewConfig(envKey)
+    .then((cfg) => {
+      if (cfg) previewConfigValueCache.set(envKey, cfg);
+      return cfg || undefined;
+    })
+    .catch((err) => {
+      previewConfigPromiseCache.delete(envKey);
+      throw err;
+    });
+  previewConfigPromiseCache.set(envKey, req);
+  return req;
+}
+
 const ports = [3000, 5173, 8080, 4173];
 const quickLinks = [
   "http://127.0.0.1:5173", "http://localhost:3000",
@@ -107,13 +160,14 @@ interface GuestProps {
   threadId: string | null;
   bridge: DesktopPreviewBridge;
   config?: DesktopPreviewWebviewConfig;
+  configReady: boolean;
   tab: Tab;
   shown: boolean;
   update: (id: string, patch: Partial<Tab>) => void;
   open: (url: string, background?: boolean) => void;
 }
 
-function DesktopGuest({ threadId, bridge, config, tab, shown, update, open }: GuestProps) {
+function DesktopGuest({ threadId, bridge, config, configReady, tab, shown, update, open }: GuestProps) {
   const id = tab.runtimeTabId;
   const [created, setCreated] = useState(false);
   const [registered, setRegistered] = useState(false);
@@ -166,7 +220,10 @@ function DesktopGuest({ threadId, bridge, config, tab, shown, update, open }: Gu
       if (event.tabId === id) open(event.url, event.background);
     });
     // Skip the discarded effect during React's development mount check.
-    void Promise.resolve(tab.session).then(async session => {
+    const sessionPromise = tab.session
+      ? withTimeout(Promise.resolve(tab.session), 2000, null)
+      : Promise.resolve(null);
+    void sessionPromise.then(async session => {
       if (disposed) return;
       serverTabId = session?.tabId ?? serverTabId;
       const serverTab = threadId && session ? { threadId, tabId: session.tabId } : undefined;
@@ -242,7 +299,7 @@ function DesktopGuest({ threadId, bridge, config, tab, shown, update, open }: Gu
   }, [registered, bridge, id, tab.revision, tab.url]);
 
   // Changing src on bridge events would reload redirects and break native history.
-  return created && initialUrl ? React.createElement("webview", {
+  return created && configReady && initialUrl ? React.createElement("webview", {
     ref: attach, src: initialUrl, partition: config?.partition,
     preload: config?.preloadUrl ?? config?.preloadPath ?? config?.preload ?? undefined,
     webpreferences: config?.webPreferences, allowpopups: "true",
@@ -264,9 +321,12 @@ export const BrowserPane: React.FC<BrowserPaneProps> = props => (
 
 function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUrl, active }: BrowserPaneProps) {
   const desktopPreview = window.desktopBridge?.preview;
-  const [config, setConfig] = useState<DesktopPreviewWebviewConfig>();
-  const [tabs, setTabs] = useState<Tab[]>([]);
-  const [activeTabId, select] = useState("");
+  const envKey = environmentId || "local";
+  const initialCachedConfig = previewConfigValueCache.get(envKey);
+  const [config, setConfig] = useState<DesktopPreviewWebviewConfig | undefined>(initialCachedConfig);
+  const [configReady, setConfigReady] = useState<boolean>(!desktopPreview?.getPreviewConfig || Boolean(initialCachedConfig));
+  const [tabs, setTabs] = useState<Tab[]>(() => [makeTab()]);
+  const [activeTabId, select] = useState<string>(() => tabs[0]?.tabId ?? "");
   const [draft, setDraft] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const tab = tabs.find(item => item.tabId === activeTabId || item.serverTabId === activeTabId) ?? tabs[0];
@@ -335,21 +395,58 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
       }
     }
     const unsubscribe = threadId ? backend?.subscribePreviewEvents?.(apply) : undefined;
-    void Promise.all([
-      threadId ? backend?.listPreviewSessions(threadId).catch(report) : undefined,
-      desktopPreview?.getPreviewConfig?.(environmentId ?? "local").catch(report),
-    ]).then(([sessions, settings]) => {
-      if (disposed) return;
-      const restored = sessions?.length ? sessions.map(makeTab) : [makeTab()];
-      setConfig(settings || undefined);
-      setTabs(restored);
-      select(sessions?.find(s => s.reveal)?.tabId ?? restored[0].tabId);
+    if (desktopPreview?.getPreviewConfig) {
+      void withTimeout(
+        prewarmPreviewConfig(envKey).catch((err) => {
+          report(err);
+          return undefined;
+        }),
+        4000,
+        undefined,
+      ).then((settings) => {
+        if (disposed) return;
+        if (settings) setConfig(settings);
+        setConfigReady(true);
+      });
+    } else {
+      setConfigReady(true);
+    }
+    if (threadId && backend) {
+      void withTimeout(
+        backend.listPreviewSessions(threadId).catch((err) => {
+          report(err);
+          return [] as ReadonlyArray<PreviewSessionInfo>;
+        }),
+        4000,
+        [] as ReadonlyArray<PreviewSessionInfo>,
+      ).then((sessions) => {
+        if (disposed) return;
+        if (sessions && sessions.length > 0) {
+          const restored = sessions.map(makeTab);
+          let replacedBlank = false;
+          setTabs((current) => {
+            const onlyBlank = current.length === 1 && !current[0]!.url && !current[0]!.session;
+            if (onlyBlank) {
+              replacedBlank = true;
+              return restored;
+            }
+            const existingServerIds = new Set(current.map((t) => t.serverTabId).filter(Boolean));
+            const additions = restored.filter((t) => !t.serverTabId || !existingServerIds.has(t.serverTabId));
+            return additions.length ? [...current, ...additions] : current;
+          });
+          const revealId = sessions.find((s) => s.reveal)?.tabId;
+          if (revealId) select(revealId);
+          else if (replacedBlank && restored[0]) select(restored[0].tabId);
+        }
+        loaded = true;
+        queued.forEach(apply);
+        queued.length = 0;
+      });
+    } else {
       loaded = true;
-      queued.forEach(apply);
-      queued.length = 0;
-    });
+    }
     return () => { disposed = true; unsubscribe?.(); };
-  }, [threadId, environmentId, desktopPreview]);
+  }, [threadId, envKey, desktopPreview]);
 
   // A local open and its stream event may arrive in either order. Keep the mounted guest.
   useEffect(() => {
@@ -559,7 +656,7 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
           className="mb-2 block w-full truncate rounded border border-[var(--border)] bg-[var(--bg-elevated)] p-2.5 text-left hover:text-[var(--accent)]">{url}</button>)}
       </div>}
       {tabs.map(item => (desktop || item.url) && <div key={item.runtimeTabId} className="h-full" hidden={item !== tab || !item.url}>
-        {desktop ? <DesktopGuest threadId={threadId} bridge={desktop} tab={item} config={config} shown={active && item === tab}
+        {desktop ? <DesktopGuest threadId={threadId} bridge={desktop} tab={item} config={config} configReady={configReady} shown={active && item === tab}
           update={update} open={open}/> :
           <iframe key={item.revision} title={item.title || "Preview"} className="h-full w-full border-0 bg-white"
             sandbox="allow-scripts allow-same-origin allow-forms allow-popups" src={item.url}

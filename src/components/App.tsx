@@ -5,6 +5,7 @@ import { INITIAL_KEY_ENGINE_STATE, processNormalKey } from "../vim/keyEngine";
 import type { KeyEngineState, PaneId, VimAction } from "../vim/types";
 import { LATEST_ROW, deriveThreadExecution, isThreadAttention, useWorkspaceState, workspaceStore } from "../state/store";
 import { FuzzyFinder } from "./FuzzyFinder";
+import { prewarmPreviewConfig } from "./BrowserPane";
 import { InspectorDrawer } from "./InspectorDrawer";
 import {
   AddProjectModal,
@@ -98,6 +99,10 @@ export const App: React.FC = () => {
   useEffect(() => {
     workspaceStore.setSidebarGrouping(prefs.boringSidebarEnabled === true);
   }, [prefs.boringSidebarEnabled]);
+  useEffect(() => {
+    if (state.connection.status !== "connected") return;
+    void prewarmPreviewConfig(state.serverConfig?.environmentId).catch(() => {});
+  }, [state.connection.status, state.serverConfig?.environmentId]);
   const threadGroupsEnabled = state.serverConfig?.threadGroupsEnabled === true;
   const groupTintEnabled = prefs.sidebarThreadGroupTint === true;
   const { rows: sidebarRows, indexedThreads } = useMemo(
