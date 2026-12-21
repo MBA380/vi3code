@@ -21,6 +21,7 @@ import { Sidebar, buildSidebarRows } from "./Sidebar";
 import { Settings } from "./Settings";
 import { ThreadGroupModal } from "./ThreadGroupModal";
 import { useDevicePreferences, loadPreferences } from "../state/preferences";
+import { ThreadDetailsMenu } from "./ThreadDetailsMenu";
 import { UsageIndicator } from "./UsageIndicator";
 import { StatusLine } from "./StatusLine";
 import type { FindHandle } from "./TranscriptFind";
@@ -332,6 +333,9 @@ export const App: React.FC = () => {
           break;
         case "settings":
           workspaceStore.setActiveModal("settings");
+          break;
+        case "details":
+          workspaceStore.setActiveModal("details");
           break;
         case "usage":
           workspaceStore.setActiveModal("usage");
@@ -1132,7 +1136,8 @@ export const App: React.FC = () => {
         onClose={() => workspaceStore.setActiveModal(null)}
       />
 
-      {state.activeModal==="settings" && <Settings state={state}/>}
+      {state.activeModal==="details" && <ThreadDetailsMenu/>}
+      {(state.activeModal==="settings" || state.activeModal==="automations") && <Settings state={state}/>}
       <ConnectionModal
         open={state.activeModal === "connection"}
         connection={state.connection}

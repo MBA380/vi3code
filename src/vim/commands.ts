@@ -13,6 +13,7 @@ export type ParsedCommand =
   | { kind: "mode"; mode: "plan" | "default" }
   | { kind: "theme"; theme?: ThemeId }
   | { kind: "settings" }
+  | { kind: "details" }
   | { kind: "usage" }
   | { kind: "voice" }
   | { kind: "connect"; url?: string }
@@ -60,6 +61,7 @@ const definitions: [string, string, string][] = [
   ["default", "", "Enter default mode"],
   ["theme", "[" + themes.join("|") + "]", "Choose a theme"],
   ["settings", "", "Open settings"],
+  ["details", "", "Customize thread details"],
   ["usage", "", "Configure the usage indicator"],
   ["voice", "", "Toggle voice input"],
   ["connect", "[url]", "Connect to a server"],
@@ -152,6 +154,7 @@ export function parseExCommand(raw: string): ParsedCommand {
       return { kind: "mode", mode: command };
     case "demo":
     case "settings":
+    case "details":
     case "usage":
     case "voice":
     case "help":

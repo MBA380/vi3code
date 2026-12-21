@@ -141,7 +141,18 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
     ro.observe(el);
     return () => ro.disconnect();
   }, [thread?.id]);
-  const showContextRail = paneId === "primary" && contextRailOpen && paneWidth >= 760;
+  const [drawer,setDrawer]=useState(false);
+  const compactDetails=paneWidth<760;
+  const showContextRail = paneId === "primary" && (compactDetails ? drawer : contextRailOpen);
+  useEffect(()=>{
+    if (!compactDetails) setDrawer(false);
+    if (!drawer || !compactDetails) return;
+    const exit=(e:KeyboardEvent)=>{
+      if(e.key==="Escape"&&!workspaceStore.getState().activeModal){setDrawer(false);e.stopPropagation()}
+    };
+    window.addEventListener("keydown",exit,true);
+    return ()=>window.removeEventListener("keydown",exit,true);
+  },[drawer,compactDetails]);
   // Readers retain their original key. Only mounted subscribers see the result.
   const readDraft = () => drafts.get(draftKey) ?? emptyDraft;
   const { draft, attachments, sending } = useSyncExternalStore(subscribeDrafts, readDraft);
@@ -593,11 +604,12 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
       } ${active ? "ring-1 ring-inset ring-[var(--border-focus)]/70" : ""}`}
     >
       <ThreadToolbar thread={thread} width={paneWidth} primary={paneId === "primary"}
-        active={active} split={isSplit} contextOpen={contextRailOpen}
+        active={active} split={isSplit} contextOpen={showContextRail}
+        onToggleContext={() => compactDetails ? setDrawer(!drawer) : workspaceStore.toggleContextRail()}
         onFind={() => findRef?.current?.open()} showSidebarButton={showSidebarButton} inset={headerInsetClasses} />
 
       {/* Main Body: Centered Reading Column + Optional T3 Code Context Rail */}
-      <div className="flex-1 min-h-0 flex overflow-hidden">
+      <div className="relative flex-1 min-h-0 flex overflow-hidden">
         <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
           <TranscriptFind paneId={paneId} scroller={scrollContainerRef} ref={findRef} />
           {/* Transcript Scroll Area — centered reading column matching T3 Code */}
@@ -731,7 +743,7 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
                           void workspaceStore.rollbackCheckpoint(thread.id, scope, id)
                         }
                         onImplementPlan={async () => {
-                          const planId = (item.type === "proposed_plan" && item.planId) || projection?.plans?.at(-1)?.id;
+                          const planId = (item.type === "proposed_plan" && item.planId) || projection?.plans?.findLast(plan=>plan.markdown!=null)?.id;
                           // The store wrapper swallows update failures. Only send after success.
                           const backend = workspaceStore.getBackend();
                           if (!backend) return;
@@ -1065,16 +1077,24 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
         </div>
 
         {showContextRail && (
-          <ThreadContextRail
-            thread={thread}
-            project={project}
-            projection={projection}
-            cwd={cwd}
-            hostname={hostname}
-            availableEditors={availableEditors}
-            familyCandidates={familyCandidates}
-            secondaryThreadId={secondaryThreadId}
-          />
+          <div
+            className={compactDetails ? "absolute inset-0 z-30 flex justify-end bg-black/30" : "flex shrink-0"}
+            onClick={(e) => {
+              if (compactDetails && e.target === e.currentTarget) setDrawer(false);
+            }}
+          >
+            <ThreadContextRail key={thread.id}
+              onDismiss={compactDetails ? () => setDrawer(false) : undefined}
+              thread={thread}
+              project={project}
+              projection={projection}
+              cwd={cwd}
+              hostname={hostname}
+              availableEditors={availableEditors}
+              familyCandidates={familyCandidates}
+              secondaryThreadId={secondaryThreadId}
+            />
+          </div>
         )}
       </div>
     </section>

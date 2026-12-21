@@ -59,6 +59,7 @@ export type VimAction =
         | "fuzzy"
         | "models"
         | "settings"
+        | "details"
         | "usage"
         | "connection"
         | "help"

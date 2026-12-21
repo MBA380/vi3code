@@ -1,6 +1,22 @@
+import { useDevicePreferences } from "../state/preferences";
+import { blockOrder, sectionGroup, visibility, type Block } from "../state/threadDetails";
+import { currentContext } from "../protocol/threadDetails";
+import {
+  useGitStatus,
+  GitActions,
+  Changes,
+  Servers,
+  Repositories,
+  Automations,
+  UsageMeters,
+  ContextMeter,
+  MachineLoad,
+} from "./DetailWidgets";
 import React, { useMemo, useState } from "react";
 import {
   Bot,
+  SlidersHorizontal,
+  X,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -24,12 +40,7 @@ import {
   Terminal,
   Trash2,
 } from "lucide-react";
-import type {
-  ProjectScript,
-  ProjectShell,
-  ThreadProjection,
-  ThreadShell,
-} from "../protocol/types";
+import type { ProjectScript, ProjectShell, ThreadProjection, ThreadShell } from "../protocol/types";
 import { isThreadRunning, workspaceStore } from "../state/store";
 
 const EDITOR_LABELS: Readonly<Record<string, string>> = {
@@ -78,10 +89,7 @@ function savePreferredEditor(editorId: string): void {
 }
 
 function isSubagentThread(thread: ThreadShell): boolean {
-  return (
-    thread.lineage?.relationshipToParent === "subagent" ||
-    thread.id.includes(":delegated-task:")
-  );
+  return thread.lineage?.relationshipToParent === "subagent" || thread.id.includes(":delegated-task:");
 }
 
 function isSideChatThread(thread: ThreadShell): boolean {
@@ -118,7 +126,7 @@ export function partitionThreadFamily(
   const rootId = current.lineage?.rootThreadId ?? current.id;
   const parent =
     current.lineage?.parentThreadId && current.lineage.parentThreadId !== current.id
-      ? byId.get(current.lineage.parentThreadId) ?? null
+      ? (byId.get(current.lineage.parentThreadId) ?? null)
       : null;
 
   const activeAgents: ThreadShell[] = [];
@@ -131,9 +139,7 @@ export function partitionThreadFamily(
     const tRoot = t.lineage?.rootThreadId;
     const tParent = t.lineage?.parentThreadId;
     const belongs =
-      tParent === current.id ||
-      tRoot === current.id ||
-      (rootId && (tRoot === rootId || tParent === rootId));
+      tParent === current.id || tRoot === current.id || (rootId && (tRoot === rootId || tParent === rootId));
     if (!belongs) continue;
 
     if (isSideChatThread(t)) {
@@ -159,6 +165,7 @@ export function partitionThreadFamily(
 }
 
 interface ThreadContextRailProps {
+  readonly onDismiss?: () => void;
   readonly thread: ThreadShell;
   readonly project: ProjectShell | null;
   readonly projection: ThreadProjection | null;
@@ -170,6 +177,7 @@ interface ThreadContextRailProps {
 }
 
 export const ThreadContextRail: React.FC<ThreadContextRailProps> = ({
+  onDismiss,
   thread,
   project,
   projection,
@@ -190,20 +198,28 @@ export const ThreadContextRail: React.FC<ThreadContextRailProps> = ({
   const [copiedPath, setCopiedPath] = useState(false);
   const [prevAgentsOpen, setPrevAgentsOpen] = useState(false);
   const [forksOpen, setForksOpen] = useState(false);
+  const [tasksOpen, setTasksOpen] = useState(false);
   const [addingScript, setAddingScript] = useState(false);
   const [scriptName, setScriptName] = useState("");
   const [scriptCommand, setScriptCommand] = useState("");
 
-  const family = useMemo(
-    () => partitionThreadFamily(thread, familyCandidates),
-    [thread, familyCandidates],
-  );
+  const family = useMemo(() => partitionThreadFamily(thread, familyCandidates), [thread, familyCandidates]);
 
-  const pr = thread.linkedPullRequest ?? thread.branchPullRequest;
+  const prefs = useDevicePreferences();
+  const show = visibility(prefs);
+  const order = blockOrder(prefs.threadDetailsOrder);
+  const status = useGitStatus(cwd, show.branch || show.changes || show.gitActions, show.branch);
+  const branch = status?.isRepo ? (status.branch ?? "Detached HEAD") : thread.branch;
+  const pr = thread.linkedPullRequest ?? thread.branchPullRequest ?? status?.pr;
+  const openOptions = () => workspaceStore.setActiveModal("details");
   const issues = thread.issues ?? [];
   const scripts = project?.scripts ?? [];
-  const latestPlan = projection?.plans?.[projection.plans.length - 1];
+  const latestPlan = projection?.plans?.findLast(
+    (plan) => plan.status !== "superseded" && (plan.steps?.length || plan.markdown),
+  );
   const planSteps = useMemo<Array<{ step: string; status: string }>>(() => {
+    if (latestPlan?.steps?.length)
+      return latestPlan.steps.map((s) => ({ step: s.title || s.text || "", status: s.status }));
     const items = projection?.items ?? [];
     for (let i = items.length - 1; i >= 0; i--) {
       const it = items[i];
@@ -225,7 +241,7 @@ export const ThreadContextRail: React.FC<ThreadContextRailProps> = ({
       if (parsed.length > 0) return parsed;
     }
     return [] as Array<{ step: string; status: string }>;
-  }, [projection?.items, latestPlan?.markdown]);
+  }, [projection?.items, latestPlan]);
 
   const handleOpenInEditor = (editorId: string) => {
     setEditorMenuOpen(false);
@@ -236,15 +252,17 @@ export const ThreadContextRail: React.FC<ThreadContextRailProps> = ({
       ?.openInEditor(cwd, editorId)
       .then(() => workspaceStore.pushToast(`Opened in ${formatEditorLabel(editorId)}`, "info"))
       .catch((err) =>
-        workspaceStore.pushToast(
-          `Open failed: ${err instanceof Error ? err.message : String(err)}`,
-          "error",
-        ),
+        workspaceStore.pushToast(`Open failed: ${err instanceof Error ? err.message : String(err)}`, "error"),
       );
   };
 
-  const handleCopyCwd = () => {
-    void navigator.clipboard?.writeText(cwd).catch(() => {});
+  const handleCopyCwd = async () => {
+    if (!navigator.clipboard) return workspaceStore.pushToast("Clipboard unavailable", "warning");
+    try {
+      await navigator.clipboard.writeText(cwd);
+    } catch {
+      return workspaceStore.pushToast("Could not copy path", "warning");
+    }
     setCopiedPath(true);
     workspaceStore.pushToast(`Copied ${cwd}`, "info");
     setTimeout(() => setCopiedPath(false), 1500);
@@ -290,48 +308,54 @@ export const ThreadContextRail: React.FC<ThreadContextRailProps> = ({
       );
     }
     if (t.status === "waiting" || t.pendingRuntimeRequest) {
-      return (
-        <span className="text-[10px] font-mono text-[var(--amber)] shrink-0">Wait</span>
-      );
+      return <span className="text-[10px] font-mono text-[var(--amber)] shrink-0">Wait</span>;
     }
     if (t.status === "failed") {
-      return (
-        <span className="text-[10px] font-mono text-[var(--red)] shrink-0">Err</span>
-      );
+      return <span className="text-[10px] font-mono text-[var(--red)] shrink-0">Err</span>;
     }
-    return (
-      <span className="text-[10px] font-mono text-[var(--text-muted)] shrink-0">Done</span>
-    );
+    return <span className="text-[10px] font-mono text-[var(--text-muted)] shrink-0">Done</span>;
   };
 
-  return (
-    <aside
-      aria-label="Thread context"
-      className="w-[236px] xl:w-[252px] shrink-0 overflow-y-auto px-3 py-4 space-y-4 select-none border-l border-[var(--border)]/50 bg-[var(--bg-app)]"
-    >
-      {/* Environment & Workspace Card */}
-      <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-panel)]/75 p-2.5 space-y-1 text-xs">
-        {/* Hostname & Copy path */}
-        <div className="flex items-center gap-2 px-1.5 py-1 rounded-md text-[var(--text-secondary)]">
-          <Laptop className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-          <span className="truncate font-mono text-[12px] text-[var(--text-primary)]">
-            {hostname || "local"}
-          </span>
-          <button
-            type="button"
-            title={`Copy workspace path (${cwd})`}
-            onClick={(e) => {
-              e.stopPropagation();
-              handleCopyCwd();
-            }}
-            className="ml-auto p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer shrink-0"
-          >
-            {copiedPath ? <Check className="w-3 h-3 text-[var(--green)]" /> : <Copy className="w-3 h-3" />}
-          </button>
-        </div>
-
+  const blocks: Record<Block, React.ReactNode> = {
+    environment: show.environment && (
+      <div className="vi-detail-row">
+        <Laptop size={15} />
+        <span className="truncate" title={hostname}>
+          {hostname || "local"}
+        </span>
+        <button
+          className="ml-auto"
+          title="Open workspace folder"
+          onClick={() =>
+            void workspaceStore
+              .getBackend()
+              ?.openInEditor(cwd, "file-manager")
+              .catch(() => workspaceStore.pushToast("Could not open folder", "error"))
+          }
+        >
+          <FolderOpen size={15} />
+        </button>
+      </div>
+    ),
+    workspace: show.workspace && (
+      <button className="vi-detail-row" title={"Copy workspace path · " + cwd} onClick={handleCopyCwd}>
+        <GitFork size={14} />
+        <span className="shrink-0">{thread.worktreePath ? "Worktree" : "Local"}</span>
+        <span className="text-[var(--text-muted)] truncate grow" dir="rtl">
+          {cwd.split(/[\\/]/).filter(Boolean).at(-1) || cwd}
+        </span>
+        {copiedPath ? <Check size={13} /> : <Copy size={13} />}
+      </button>
+    ),
+    openIn: show.openIn && (
+      <>
         {/* Open in Editor split-button */}
-        <div className="relative flex items-center">
+        <div
+          className="relative flex items-center"
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget)) setEditorMenuOpen(false);
+          }}
+        >
           <button
             type="button"
             title={`Open ${cwd} in ${formatEditorLabel(activeEditor)}`}
@@ -346,14 +370,13 @@ export const ThreadContextRail: React.FC<ThreadContextRailProps> = ({
             ) : (
               <SquareCode className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
             )}
-            <span className="truncate text-[12px]">
-              Open in {formatEditorLabel(activeEditor)}
-            </span>
+            <span className="truncate text-[12px]">Open in {formatEditorLabel(activeEditor)}</span>
           </button>
           {editors.length > 1 && (
             <button
               type="button"
               title="Choose editor"
+              aria-expanded={editorMenuOpen}
               onClick={(e) => {
                 e.stopPropagation();
                 setEditorMenuOpen((o) => !o);
@@ -385,23 +408,10 @@ export const ThreadContextRail: React.FC<ThreadContextRailProps> = ({
             </div>
           )}
         </div>
-
-        {/* Branch / Worktree quick button */}
-        {thread.branch && (
-          <button
-            type="button"
-            title="Switch branch or manage worktree"
-            onClick={(e) => {
-              e.stopPropagation();
-              workspaceStore.setActiveModal("git-branch");
-            }}
-            className="w-full flex items-center gap-2 px-1.5 py-1 rounded-md text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer text-left"
-          >
-            <GitBranch className="w-3.5 h-3.5 text-[var(--cyan)] shrink-0" />
-            <span className="truncate font-mono text-[11px]">{thread.branch}</span>
-          </button>
-        )}
-
+      </>
+    ),
+    scripts: show.scripts && (
+      <>
         {/* Saved Project Scripts */}
         {scripts.length > 0 && (
           <div className="pt-1 mt-1 border-t border-[var(--border)]/60 space-y-0.5">
@@ -429,7 +439,7 @@ export const ThreadContextRail: React.FC<ThreadContextRailProps> = ({
                     e.stopPropagation();
                     handleDeleteScript(script.id);
                   }}
-                  className="opacity-0 group-hover:opacity-100 p-0.5 text-[var(--text-muted)] hover:text-[var(--red)] cursor-pointer"
+                  className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 p-0.5 text-[var(--text-muted)] hover:text-[var(--red)] cursor-pointer"
                 >
                   <Trash2 className="w-3 h-3" />
                 </button>
@@ -492,307 +502,425 @@ export const ThreadContextRail: React.FC<ThreadContextRailProps> = ({
             </div>
           </form>
         )}
-      </div>
-
-      {/* Lineage & Agents Section */}
-      <div className="border-t border-[var(--border)]/70 pt-3 space-y-1.5">
-        <div className="flex items-center justify-between px-1">
-          <span className="text-xs font-semibold text-[var(--text-secondary)]">Lineage</span>
-          <div className="flex items-center gap-1 text-[var(--text-muted)]">
-            <button
-              type="button"
-              title="Fork thread"
-              onClick={(e) => {
-                e.stopPropagation();
-                void workspaceStore.forkThread(thread.id, { openInSplit: true });
-              }}
-              className="p-0.5 rounded hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
-            >
-              <GitFork className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              title="Open terminal"
-              onClick={(e) => {
-                e.stopPropagation();
-                workspaceStore.toggleInspector("terminal");
-              }}
-              className="p-0.5 rounded hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
-            >
-              <Terminal className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
-
-        {/* Parent thread link */}
-        {family.parent && (
+      </>
+    ),
+    branch: show.branch && (
+      <>
+        {/* Branch / Worktree quick button */}
+        {branch && (
           <button
             type="button"
+            title="Switch branch or manage worktree"
             onClick={(e) => {
               e.stopPropagation();
-              workspaceStore.openThread(family.parent!.id, { focus: true });
+              workspaceStore.setActiveModal("git-branch");
             }}
-            className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer text-left"
+            className="w-full flex items-center gap-2 px-1.5 py-1 rounded-md text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer text-left"
           >
-            <GitFork className="w-3.5 h-3.5 text-[var(--accent)] shrink-0 rotate-180" />
-            <span className="truncate">{family.parent.title}</span>
+            <GitBranch className="w-3.5 h-3.5 text-[var(--cyan)] shrink-0" />
+            <span className="truncate font-mono text-[11px] grow">{branch}</span>
+            {!!status?.ahead && (
+              <span title="Commits ahead" className="text-[11px]">
+                ↑{status.ahead}
+              </span>
+            )}
+            {!!status?.behind && (
+              <span title="Commits behind" className="text-[11px]">
+                ↓{status.behind}
+              </span>
+            )}
           </button>
         )}
-
-        {/* Active running / waiting agents */}
-        {family.activeAgents.map((agent) => {
-          const isOpen = secondaryThreadId === agent.id;
-          return (
-            <button
-              key={agent.id}
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                openRelatedThread(agent.id);
-              }}
-              className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-[12px] transition-colors cursor-pointer text-left ${
-                isOpen
-                  ? "bg-[var(--bg-active)] text-[var(--text-primary)] ring-1 ring-[var(--border-focus)]"
-                  : "text-[var(--text-primary)] bg-[var(--bg-panel)]/60 hover:bg-[var(--bg-hover)]"
-              }`}
-            >
-              <Bot className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
-              <span className="truncate flex-1">{agent.title}</span>
-              {renderStatusPill(agent)}
-            </button>
-          );
-        })}
-
-        {/* Previous agents collapsible row */}
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            if (family.previousAgents.length > 0) setPrevAgentsOpen((o) => !o);
-          }}
-          className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-[12px] transition-colors text-left ${
-            family.previousAgents.length > 0
-              ? "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-              : "text-[var(--text-muted)]/70 cursor-default"
-          }`}
-        >
-          <Bot className="w-3.5 h-3.5 shrink-0" />
-          <span className="truncate flex-1">Previous agents</span>
-          <span className="font-mono text-[11px] text-[var(--text-muted)]">
-            {family.previousAgents.length}
-          </span>
-          {family.previousAgents.length > 0 &&
-            (prevAgentsOpen ? (
-              <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-            ) : (
-              <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+        {/* Linked PR & Issues (shown when present) */}
+        {(pr || issues.length > 0) && (
+          <div className="vi-detail-section space-y-1">
+            {pr && (
+              <a
+                href={pr.url || "#"}
+                target="_blank"
+                rel="noreferrer"
+                onClick={(e) => e.stopPropagation()}
+                className="flex items-center gap-2 px-2 py-1.5 rounded-lg bg-[var(--bg-panel)]/70 border border-[var(--border)]/80 hover:border-[var(--accent)]/60 text-[12px] text-[var(--text-primary)] transition-colors"
+              >
+                <GitPullRequest className="w-3.5 h-3.5 text-[var(--green)] shrink-0" />
+                <span className="truncate flex-1">
+                  {pr.number ? `#${pr.number} ` : ""}
+                  {pr.title || "Pull Request"}
+                </span>
+                <ExternalLink className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+              </a>
+            )}
+            {issues.map((issue, i) => (
+              <a
+                key={`${issue.displayKey ?? i}`}
+                href={issue.url || "#"}
+                target="_blank"
+                rel="noreferrer"
+                onClick={(e) => e.stopPropagation()}
+                className="flex items-center gap-2 px-2 py-1 rounded-md hover:bg-[var(--bg-hover)] text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              >
+                <Tag className="w-3 h-3 text-[var(--purple)] shrink-0" />
+                <span className="truncate">
+                  {issue.displayKey ? `${issue.displayKey} · ` : ""}
+                  {issue.title || "Issue"}
+                </span>
+              </a>
             ))}
-        </button>
+          </div>
+        )}
+      </>
+    ),
+    git: (
+      <>
+        {show.changes && status?.isRepo && <Changes status={status} />}
+        {show.gitActions && status?.isRepo && <GitActions key={cwd} cwd={cwd} threadId={thread.id} />}
+      </>
+    ),
+    repositories: show.repositories && <Repositories show={show} thread={thread} cwd={cwd} status={status} />,
+    servers: show.servers && <Servers key={thread.id} threadId={thread.id} />,
+    automations: show.automations && <Automations key={thread.id} threadId={thread.id} />,
+    relationships: (
+      <>
+        {show.lineage && (
+          <>
+            {/* Lineage & Agents Section */}
+            <div className="vi-detail-section space-y-1">
+              <div className="flex items-center justify-between px-1">
+                <span className="text-[11px] font-medium text-[var(--text-muted)]">Lineage</span>
+                <div className="flex items-center gap-1 text-[var(--text-muted)]">
+                  <button
+                    type="button"
+                    title="Fork thread"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void workspaceStore.forkThread(thread.id, { openInSplit: true });
+                    }}
+                    className="p-0.5 rounded hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+                  >
+                    <GitFork className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    title="Open terminal"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      workspaceStore.toggleInspector("terminal");
+                    }}
+                    className="p-0.5 rounded hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+                  >
+                    <Terminal className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
 
-        {prevAgentsOpen && family.previousAgents.length > 0 && (
-          <div className="pl-2 space-y-0.5">
-            {family.previousAgents.map((agent) => {
-              const isOpen = secondaryThreadId === agent.id;
-              return (
+              {/* Parent thread link */}
+              {family.parent && (
                 <button
-                  key={agent.id}
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
-                    openRelatedThread(agent.id);
+                    workspaceStore.openThread(family.parent!.id, { focus: true });
                   }}
-                  className={`w-full flex items-center gap-1.5 px-2 py-1.5 rounded-md text-[11.5px] transition-colors cursor-pointer text-left ${
-                    isOpen
-                      ? "bg-[var(--bg-active)] text-[var(--text-primary)] ring-1 ring-[var(--border-focus)]"
-                      : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                  }`}
+                  className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer text-left"
                 >
-                  <span className="truncate flex-1">{agent.title}</span>
-                  {renderStatusPill(agent)}
+                  <GitFork className="w-3.5 h-3.5 text-[var(--accent)] shrink-0 rotate-180" />
+                  <span className="truncate">{family.parent.title}</span>
                 </button>
-              );
-            })}
-          </div>
-        )}
-
-        {/* Forks collapsible row (when forks exist) */}
-        {family.forks.length > 0 && (
-          <>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setForksOpen((o) => !o);
-              }}
-              className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer text-left"
-            >
-              <GitFork className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate flex-1">Forks</span>
-              <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                {family.forks.length}
-              </span>
-              {forksOpen ? (
-                <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-              ) : (
-                <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
               )}
-            </button>
-            {forksOpen && (
-              <div className="pl-2 space-y-0.5">
-                {family.forks.map((fork) => (
+
+              {/* Active running / waiting agents */}
+              {family.activeAgents.map((agent) => {
+                const isOpen = secondaryThreadId === agent.id;
+                return (
                   <button
-                    key={fork.id}
+                    key={agent.id}
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      openRelatedThread(fork.id);
+                      openRelatedThread(agent.id);
                     }}
-                    className={`w-full flex items-center gap-1.5 px-2 py-1.5 rounded-md text-[11.5px] transition-colors cursor-pointer text-left ${
-                      secondaryThreadId === fork.id
+                    className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-[12px] transition-colors cursor-pointer text-left ${
+                      isOpen
                         ? "bg-[var(--bg-active)] text-[var(--text-primary)] ring-1 ring-[var(--border-focus)]"
-                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                        : "text-[var(--text-primary)] bg-[var(--bg-panel)]/60 hover:bg-[var(--bg-hover)]"
                     }`}
                   >
-                    <span className="truncate flex-1">{fork.title}</span>
-                    {renderStatusPill(fork)}
+                    <Bot className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+                    <span className="truncate flex-1">{agent.title}</span>
+                    {renderStatusPill(agent)}
                   </button>
-                ))}
-              </div>
-            )}
-          </>
-        )}
-      </div>
+                );
+              })}
 
-      {/* Side Chats Section */}
-      <div className="border-t border-[var(--border)]/70 pt-3 space-y-1.5">
-        <div className="flex items-center justify-between px-1">
-          <span className="text-xs font-semibold text-[var(--text-secondary)]">Side chats</span>
-          <button
-            type="button"
-            title="New side chat (opens beside thread)"
-            onClick={(e) => {
-              e.stopPropagation();
-              void workspaceStore.forkThread(thread.id, { sideChat: true, openInSplit: true });
-            }}
-            className="p-0.5 rounded text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
-          >
-            <MessageSquarePlus className="w-3.5 h-3.5" />
-          </button>
-        </div>
-
-        {family.sideChats.length === 0 ? (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              void workspaceStore.forkThread(thread.id, { sideChat: true, openInSplit: true });
-            }}
-            className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer text-left"
-          >
-            <Plus className="w-3.5 h-3.5 shrink-0" />
-            <span>Start a side chat</span>
-          </button>
-        ) : (
-          family.sideChats.map((sc) => {
-            const isOpen = secondaryThreadId === sc.id;
-            return (
+              {/* Previous agents collapsible row */}
               <button
-                key={sc.id}
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  openRelatedThread(sc.id);
+                  if (family.previousAgents.length > 0) setPrevAgentsOpen((o) => !o);
                 }}
-                className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-[12px] transition-colors cursor-pointer text-left ${
-                  isOpen
-                    ? "bg-[var(--bg-active)] text-[var(--text-primary)] ring-1 ring-[var(--border-focus)]"
-                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-[12px] transition-colors text-left ${
+                  family.previousAgents.length > 0
+                    ? "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                    : "text-[var(--text-muted)]/70 cursor-default"
                 }`}
               >
-                <MessagesSquare className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-                <span className="truncate flex-1">{sc.title}</span>
-                {renderStatusPill(sc)}
+                <Bot className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate flex-1">Previous agents</span>
+                <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                  {family.previousAgents.length}
+                </span>
+                {family.previousAgents.length > 0 &&
+                  (prevAgentsOpen ? (
+                    <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                  ) : (
+                    <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                  ))}
               </button>
-            );
-          })
+
+              {prevAgentsOpen && family.previousAgents.length > 0 && (
+                <div className="pl-2 space-y-0.5">
+                  {family.previousAgents.map((agent) => {
+                    const isOpen = secondaryThreadId === agent.id;
+                    return (
+                      <button
+                        key={agent.id}
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openRelatedThread(agent.id);
+                        }}
+                        className={`w-full flex items-center gap-1.5 px-2 py-1.5 rounded-md text-[11.5px] transition-colors cursor-pointer text-left ${
+                          isOpen
+                            ? "bg-[var(--bg-active)] text-[var(--text-primary)] ring-1 ring-[var(--border-focus)]"
+                            : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                        }`}
+                      >
+                        <span className="truncate flex-1">{agent.title}</span>
+                        {renderStatusPill(agent)}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Forks collapsible row (when forks exist) */}
+              {family.forks.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setForksOpen((o) => !o);
+                    }}
+                    className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer text-left"
+                  >
+                    <GitFork className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate flex-1">Forks</span>
+                    <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                      {family.forks.length}
+                    </span>
+                    {forksOpen ? (
+                      <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                    ) : (
+                      <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                    )}
+                  </button>
+                  {forksOpen && (
+                    <div className="pl-2 space-y-0.5">
+                      {family.forks.map((fork) => (
+                        <button
+                          key={fork.id}
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openRelatedThread(fork.id);
+                          }}
+                          className={`w-full flex items-center gap-1.5 px-2 py-1.5 rounded-md text-[11.5px] transition-colors cursor-pointer text-left ${
+                            secondaryThreadId === fork.id
+                              ? "bg-[var(--bg-active)] text-[var(--text-primary)] ring-1 ring-[var(--border-focus)]"
+                              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                          }`}
+                        >
+                          <span className="truncate flex-1">{fork.title}</span>
+                          {renderStatusPill(fork)}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          </>
+        )}
+        {show.sideChats && (
+          <>
+            {/* Side Chats Section */}
+            <div className="vi-detail-section space-y-1">
+              <div className="flex items-center justify-between px-1">
+                <span className="text-[11px] font-medium text-[var(--text-muted)]">Side chats</span>
+                <button
+                  type="button"
+                  title="New side chat (opens beside thread)"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void workspaceStore.forkThread(thread.id, { sideChat: true, openInSplit: true });
+                  }}
+                  className="p-0.5 rounded text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  <MessageSquarePlus className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              {family.sideChats.length === 0 ? (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void workspaceStore.forkThread(thread.id, { sideChat: true, openInSplit: true });
+                  }}
+                  className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer text-left"
+                >
+                  <Plus className="w-3.5 h-3.5 shrink-0" />
+                  <span>Start a side chat</span>
+                </button>
+              ) : (
+                family.sideChats.map((sc) => {
+                  const isOpen = secondaryThreadId === sc.id;
+                  return (
+                    <button
+                      key={sc.id}
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openRelatedThread(sc.id);
+                      }}
+                      className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-[12px] transition-colors cursor-pointer text-left ${
+                        isOpen
+                          ? "bg-[var(--bg-active)] text-[var(--text-primary)] ring-1 ring-[var(--border-focus)]"
+                          : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                      }`}
+                    >
+                      <MessagesSquare className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                      <span className="truncate flex-1">{sc.title}</span>
+                      {renderStatusPill(sc)}
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </>
+        )}
+      </>
+    ),
+    tasks: show.tasks && (
+      <>
+        {/* Active Plan Checklist (shown when the agent has a live plan) */}
+        {planSteps.length > 0 && (
+          <div className="vi-detail-section space-y-1">
+            <button
+              className="flex items-center justify-between px-1 w-full"
+              aria-expanded={tasksOpen}
+              onClick={() => setTasksOpen(!tasksOpen)}
+            >
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-muted)]">
+                <ListTodo className="w-3.5 h-3.5" />
+                Tasks
+              </span>
+              <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                {planSteps.filter((s) => s.status === "completed").length}/{planSteps.length}
+              </span>
+              {tasksOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+            </button>
+            <div className="space-y-1 px-1">
+              {(tasksOpen
+                ? planSteps
+                : [
+                    planSteps.find((s) => s.status === "running" || s.status === "in_progress") ??
+                      planSteps.find((s) => s.status !== "completed") ?? { step: "All done", status: "done" },
+                  ]
+              ).map((step, idx) => (
+                <div key={idx} className="flex items-start gap-1.5 text-[11.5px] leading-snug">
+                  {step.status === "completed" || step.status === "done" ? (
+                    <CheckCircle2 className="w-3.5 h-3.5 text-[var(--green)] shrink-0 mt-0.5" />
+                  ) : step.status === "in_progress" || step.status === "running" ? (
+                    <LoaderCircle className="w-3.5 h-3.5 text-[var(--accent)] animate-spin shrink-0 mt-0.5" />
+                  ) : (
+                    <Circle className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0 mt-0.5" />
+                  )}
+                  <span
+                    className={
+                      step.status === "completed"
+                        ? "text-[var(--text-muted)] line-through"
+                        : "text-[var(--text-secondary)]"
+                    }
+                  >
+                    {step.step}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </>
+    ),
+    usage: show.usage && <UsageMeters thread={thread} />,
+    context: show.context && <ContextMeter usage={currentContext(thread, projection)} />,
+    machineLoad: show.machineLoad && <MachineLoad />,
+  };
+  return (
+    <aside
+      aria-label="Thread details"
+      data-drawer={!!onDismiss || undefined}
+      className="vi-details"
+      onContextMenu={(e) => {
+        if ((e.target as HTMLElement).closest("input,textarea")) return;
+        e.preventDefault();
+        openOptions();
+      }}
+      onKeyDown={(e) => {
+        if (
+          e.target instanceof HTMLElement &&
+          e.target.closest("button,a,summary") &&
+          ["Enter", " ", "Tab"].includes(e.key)
+        )
+          e.stopPropagation();
+        if (e.key === "Escape" && editorMenuOpen) {
+          e.stopPropagation();
+          setEditorMenuOpen(false);
+        } else if (e.key === "Escape" && onDismiss) {
+          e.stopPropagation();
+          onDismiss();
+        }
+      }}
+    >
+      <div className="vi-details-head">
+        <button
+          autoFocus={!!onDismiss}
+          data-details-trigger
+          title="Show in thread details (Space i)"
+          onClick={openOptions}
+          aria-haspopup="menu"
+        >
+          Thread details <SlidersHorizontal size={14} />
+        </button>
+        {onDismiss && (
+          <button title="Close thread details" onClick={onDismiss}>
+            <X size={15} />
+          </button>
         )}
       </div>
-
-      {/* Linked PR & Issues (shown when present) */}
-      {(pr || issues.length > 0) && (
-        <div className="border-t border-[var(--border)]/70 pt-3 space-y-1.5">
-          <div className="px-1 text-xs font-semibold text-[var(--text-secondary)]">Links</div>
-          {pr && (
-            <a
-              href={pr.url || "#"}
-              target="_blank"
-              rel="noreferrer"
-              onClick={(e) => e.stopPropagation()}
-              className="flex items-center gap-2 px-2 py-1.5 rounded-lg bg-[var(--bg-panel)]/70 border border-[var(--border)]/80 hover:border-[var(--accent)]/60 text-[12px] text-[var(--text-primary)] transition-colors"
-            >
-              <GitPullRequest className="w-3.5 h-3.5 text-[var(--green)] shrink-0" />
-              <span className="truncate flex-1">
-                {pr.number ? `#${pr.number} ` : ""}
-                {pr.title || "Pull Request"}
-              </span>
-              <ExternalLink className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
-            </a>
-          )}
-          {issues.map((issue, i) => (
-            <a
-              key={`${issue.displayKey ?? i}`}
-              href={issue.url || "#"}
-              target="_blank"
-              rel="noreferrer"
-              onClick={(e) => e.stopPropagation()}
-              className="flex items-center gap-2 px-2 py-1 rounded-md hover:bg-[var(--bg-hover)] text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-            >
-              <Tag className="w-3 h-3 text-[var(--purple)] shrink-0" />
-              <span className="truncate">
-                {issue.displayKey ? `${issue.displayKey} · ` : ""}
-                {issue.title || "Issue"}
-              </span>
-            </a>
-          ))}
-        </div>
-      )}
-
-      {/* Active Plan Checklist (shown when the agent has a live plan) */}
-      {planSteps.length > 0 && (
-        <div className="border-t border-[var(--border)]/70 pt-3 space-y-1.5">
-          <div className="flex items-center justify-between px-1">
-            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text-secondary)]">
-              <ListTodo className="w-3.5 h-3.5" />
-              Plan
-            </span>
-            <span className="font-mono text-[10px] text-[var(--text-muted)]">
-              {planSteps.filter((s) => s.status === "completed").length}/{planSteps.length}
-            </span>
+      <div className="vi-details-body">
+        {order.map((id) => (
+          <div key={id} data-block={id} data-group={sectionGroup(id)}>
+            {blocks[id]}
           </div>
-          <div className="space-y-1 px-1">
-            {planSteps.map((step, idx) => (
-              <div key={idx} className="flex items-start gap-1.5 text-[11.5px] leading-snug">
-                {step.status === "completed" ? (
-                  <CheckCircle2 className="w-3.5 h-3.5 text-[var(--green)] shrink-0 mt-0.5" />
-                ) : step.status === "in_progress" ? (
-                  <LoaderCircle className="w-3.5 h-3.5 text-[var(--accent)] animate-spin shrink-0 mt-0.5" />
-                ) : (
-                  <Circle className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0 mt-0.5" />
-                )}
-                <span
-                  className={
-                    step.status === "completed"
-                      ? "text-[var(--text-muted)] line-through"
-                      : "text-[var(--text-secondary)]"
-                  }
-                >
-                  {step.step}
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
+        ))}
+        <button className="vi-empty-details vi-detail-row" onClick={openOptions}>
+          <SlidersHorizontal size={14} />
+          Choose what to show
+        </button>
+      </div>
     </aside>
   );
 };

@@ -55,6 +55,8 @@ export type ActiveModal =
   | null
   | "fuzzy"
   | "models"
+  | "details"
+  | "automations"
   | "settings"
   | "usage"
   | "connection"
@@ -85,6 +87,7 @@ export interface WorkspaceState {
   readonly editQueuedRequest: { readonly threadId: string; readonly runId: string; readonly nonce: number } | null;
   readonly focusTerminalNonce: number;
   readonly connection: ConnectionState;
+  readonly liveUsage?: ServerConfigSnapshot["usageProviders"];
   readonly serverConfig: ServerConfigSnapshot | null;
   readonly projects: ReadonlyArray<ProjectShell>;
   readonly threads: ReadonlyArray<ThreadShell>;
@@ -462,7 +465,7 @@ function applyTextDelta(
     };
   } else if (target === "plan") {
     const plan = projection.plans?.find((p) => p.id === id);
-    if (!plan || !matches(plan.markdown)) return null;
+    if (plan?.markdown == null || !matches(plan.markdown)) return null;
     next = {
       ...projection,
       plans: upsert(projection.plans, {
@@ -694,6 +697,7 @@ class WorkspaceStore {
       secondaryThreadId: route.secondary,
       composerInjections: {},
       serverConfig: null,
+      liveUsage: undefined,
       connection: { status: "connecting", label: adapter.label },
       projects: [],
       threads: [],
@@ -971,6 +975,10 @@ class WorkspaceStore {
         };
       }
       if (!existing) return prev;
+      if (event.kind === "provider-context") {
+        const providerContexts = upsert(existing.providerContexts, event.context);
+        return { ...prev, projections: { ...prev.projections, [threadId]: { ...existing, providerContexts } } };
+      }
       if (event.kind === "message.updated" || event.kind === "plan.updated") {
         const patch = event.kind === "message.updated"
           ? { messages: upsert(existing.messages, event.message) }
@@ -1435,6 +1443,10 @@ class WorkspaceStore {
 
   consumeBrowserPendingUrl(): void {
     this.setState({ browserPendingUrl: null });
+  }
+
+  setLiveUsage(liveUsage: ServerConfigSnapshot["usageProviders"]) {
+    this.setState({ liveUsage });
   }
 
   setActiveModal(activeModal: ActiveModal): void {

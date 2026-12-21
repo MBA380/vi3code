@@ -23,7 +23,7 @@ export function Settings({ state }: { state: WorkspaceState }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const frame = useRef<HTMLIFrameElement>(null);
   const prefs = useDevicePreferences();
-  const [native, setNative] = useState(false);
+  const [native, setNative] = useState(state.activeModal==="automations");
   const [audio, setAudio] = useState(rawAudioChoice);
   const [saving, setSaving] = useState(false);
   const desktop =
@@ -83,7 +83,7 @@ export function Settings({ state }: { state: WorkspaceState }) {
             title="T3 Code settings"
             ref={frame}
             className="flex-1 w-full border-none"
-            src="/t3-settings.html#/settings/general"
+            src={state.activeModal==="automations"?"/t3-settings.html#/settings/scheduled-tasks":"/t3-settings.html#/settings/general"}
           />
         </div>
       ) : (
@@ -215,6 +215,7 @@ export function Settings({ state }: { state: WorkspaceState }) {
               }}
             />
           </label>
+          <button className="vi-settings-link" onClick={()=>workspaceStore.setActiveModal("details")}><Settings2 size={16}/>Thread details<kbd>Space i</kbd></button>
           <h3>Tools</h3>
           {desktop && (
             <button

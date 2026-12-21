@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { currentContext } from "../protocol/threadDetails";
 import type { ThreadShell } from "../protocol/types";
 import { formatEditorLabel, partitionThreadFamily } from "./ThreadContextRail";
 
@@ -17,6 +18,20 @@ function makeThread(overrides: Partial<ThreadShell> & { id: string; title: strin
 }
 
 describe("ThreadContextRail helpers", () => {
+  it("uses the active provider thread, including after a switch or reset", () => {
+    const thread = makeThread({ id: "t", title: "Chat", providerInstanceId: "codex" });
+    const projection = {
+      thread, items: [], providerContexts: [
+        { id: "old", providerInstanceId: "codex", lastRunOrdinal: 1, contextUsage: { usedTokens: 100 } },
+        { id: "new", providerInstanceId: "codex", lastRunOrdinal: 2, contextUsage: { usedTokens: 300 } },
+        { id: "other", providerInstanceId: "other", lastRunOrdinal: 3, contextUsage: { usedTokens: 400 } },
+      ],
+    };
+    expect(currentContext(thread, projection)?.usedTokens).toBe(300);
+    expect(currentContext({ ...thread, activeProviderThreadId: "old" }, projection)?.usedTokens).toBe(100);
+    expect(currentContext({ ...thread, activeProviderThreadId: "reset" }, projection)).toBeUndefined();
+  });
+
   it("formats editor IDs cleanly", () => {
     expect(formatEditorLabel("zed")).toBe("Zed");
     expect(formatEditorLabel("vscode")).toBe("VS Code");

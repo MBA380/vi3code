@@ -216,6 +216,101 @@ describe("T3LiveBackend", () => {
     return ws.sent.map((frame) => JSON.parse(frame)).filter((frame) => frame.tag === tag);
   }
 
+  it("retains live provider context and task lists without markdown", async () => {
+    const { backend, ws } = await connect();
+    const receive = vi.fn();
+    const provider = {
+      id: "pt",
+      providerInstanceId: "codex",
+      lastRunOrdinal: 2,
+      contextUsage: { usedTokens: 1024 },
+    };
+    const plan = { id: "todo", kind: "todo_list", steps: [{ text: "Review diff", status: "running" }] };
+    const updated = { ...provider, contextUsage: { usedTokens: 4096 } };
+    backend.subscribeThread("t", receive);
+    ws.receive({
+      _tag: "Chunk",
+      requestId: "1",
+      values: [
+        { kind: "snapshot", projection: { providerThreads: [provider], plans: [plan] } },
+        { kind: "event", event: { type: "provider-thread.updated", payload: updated } },
+        { kind: "event", event: { type: "plan.updated", payload: plan } },
+      ],
+    });
+    expect(receive.mock.calls.flat()).toEqual([
+      {
+        kind: "snapshot",
+        projection: expect.objectContaining({ providerContexts: [provider], plans: [plan] }),
+      },
+      { kind: "provider-context", context: updated },
+      { kind: "plan.updated", plan },
+    ]);
+    backend.disconnect();
+  });
+
+  it("combines local change counts with incremental remote updates", async () => {
+    const { backend, ws } = await connect();
+    const receive = vi.fn();
+    const stop = backend.subscribeVcs("/repo", receive);
+    const [request] = requestsFor(ws, "subscribeVcsStatus");
+    expect(request.payload).toMatchObject({ cwd: "/repo", omitWorkingTreeFiles: true });
+    const local = {
+      isRepo: true,
+      refName: "main",
+      workingTree: { fileCount: 2, insertions: 8, deletions: 4 },
+    };
+    ws.receive({
+      _tag: "Chunk",
+      requestId: request.id,
+      values: [
+        { _tag: "snapshot", local, remote: null },
+        { _tag: "remoteUpdated", remote: { aheadCount: 1, behindCount: 0, pr: { number: 42 } } },
+        { _tag: "localUpdated", local: { ...local, workingTree: { fileCount: 0 } } },
+      ],
+    });
+    expect(receive.mock.calls[1][0]).toMatchObject({
+      branch: "main",
+      changedFilesCount: 2,
+      insertions: 8,
+      deletions: 4,
+      pr: { number: 42 },
+    });
+    expect(receive.mock.calls[2][0]).toMatchObject({
+      changedFilesCount: 0,
+      hasWorkingTreeChanges: false,
+      ahead: 1,
+    });
+    stop();
+    backend.disconnect();
+  });
+
+  it("subscribes to server and schedule lists and stops updates on unmount", async () => {
+    const { backend, ws } = await connect();
+    const servers = vi.fn();
+    const tasks = vi.fn();
+    const stopServers = backend.subscribeServers(servers);
+    const stopTasks = backend.subscribeAutomations(tasks);
+    const send = () => {
+      ws.receive({
+        _tag: "Chunk",
+        requestId: requestsFor(ws, "subscribeDiscoveredLocalServers")[0].id,
+        values: [{ servers: [{ port: 8443 }] }],
+      });
+      ws.receive({
+        _tag: "Chunk",
+        requestId: requestsFor(ws, "scheduledTasks.subscribe")[0].id,
+        values: [{ tasks: [{ id: "a" }] }],
+      });
+    };
+    send();
+    stopServers();
+    stopTasks();
+    send();
+    expect(servers.mock.calls).toEqual([[[{ port: 8443 }]]]);
+    expect(tasks.mock.calls).toEqual([[[{ id: "a" }]]]);
+    backend.disconnect();
+  });
+
   it("uploads a recording through a signed URL before dispatching its file reference", async () => {
     const { backend, ws } = await connect();
     const meta = { name: "recording-1.wav", mimeType: "audio/wav", sizeBytes: 3 };

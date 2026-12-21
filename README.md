@@ -31,7 +31,7 @@ Follow the shortcuts along the bottom to search a conversation, open a second th
   - **Unified 4-Tab Inspector (`gd` / `gf` / `gb` / `gt`)** — **Diff & Git VCS** (working-tree / branch-range / commit log diffs, Pull, Commit, Commit+Push, Commit+Push+PR, Branch switcher/creator), **Files & Ripgrep Search** (`Space g`, file viewer, Open in Editor), **Browser**, and **Multi-Tab PTY Terminal** (`@xterm/xterm` with live theme sync, server metadata rediscovery, and chunked large-paste support).
   - **Redesigned Model & Options Picker (`Space m`)** — Fuzzy-filterable provider/model list with dedicated **Model Options** (`select` + `boolean` reasoning/effort descriptors) and provider-aware **Runtime Mode** pills.
 - **Spatial Pane Switching & Split Worktrees** — Move across **Sidebar**, **Primary Thread (`P1`)**, **Split Thread (`P2`)**, and **Inspector Drawer** using `Ctrl+h/j/k/l` or `Ctrl+w h/j/k/l`, with responsive **niri** narrow-tile overlay drawers and native Desktop `titleBarOverlay` close-button clearance.
-- **Zero-Fork Maintenance** — Speaks T3 Code's `/ws?orchestrationProtocol=2` Effect-RPC JSON wire protocol directly, renders unknown future turn-item types gracefully, and includes `pnpm check:upstream` to verify all **46 RPC methods** against `pingdotgg/t3code`.
+- **Zero-Fork Maintenance** — Speaks T3 Code's `/ws?orchestrationProtocol=2` Effect-RPC JSON wire protocol directly, renders unknown future turn-item types gracefully, and includes `pnpm check:upstream` to verify all **55 RPC methods** against `pingdotgg/t3code`.
 - **4 Theme-Harmonized Palettes** — `tokyo-night`, `catppuccin`, `gruvbox`, and `obsidian` (`:theme <name>`), applied consistently across prose, inline code, modals, and the integrated PTY terminal.
 
 ---
@@ -47,6 +47,18 @@ Open the sidebar gear, press `Space ,`, or run `:settings`.
 On desktop, **T3 Code settings** opens the installed app’s own settings pages. Server settings apply through T3 Code. vi3code also reads project and thread defaults, sidebar grouping and sorting, chat width, send shortcuts, follow-up behavior, usage display, and voice preferences. Some options are specific to the bundled interface, including its keybindings and appearance. Use vi3code’s own theme and Vim controls for those.
 
 The production build finds the installed T3 desktop archive on common Linux, macOS and Windows paths. Set `T3CODE_ASAR` to your trusted installation’s absolute `resources/app.asar` path if needed. Run `pnpm build` again after updating T3. The matching client assets stay in your local, ignored `dist/` directory. Sandbox, remote-only and development sessions use vi3code’s own controls.
+
+## Thread details
+
+Right-click the right sidebar, click the sliders beside **Thread details**, or press `Space i` in Normal mode. You can also use `:details` or **Settings → Thread details**. The panel button in the thread toolbar opens a drawer on narrow screens.
+
+- Use `j` / `k` or the arrow keys to move. Press `Enter` or `Space` to toggle a row and `Esc` to close.
+- Drag a row or use `Shift+J` / `Shift+K` to move its section. Git actions move with Changes, and Lineage moves with Side chats. Each row has its own visibility switch.
+- **Reset to default** restores T3's order and visibility. Desktop saves to T3's client settings. The sandbox saves in the browser.
+
+T3 hides Git actions, Agent tasks, Usage limits, Context window, and Machine load by default. Turn them on individually. Sections such as Servers, Automations, and Repositories appear when the thread has matching data. Hover over a meter for details. The white line marks even usage pace on limits and the auto-compaction threshold on context when reported.
+
+![Thread details menu in the Catppuccin sandbox](docs/screenshots/thread-details.png)
 
 ## Voice notes
 
@@ -203,6 +215,7 @@ Press `Space` to see the shortcuts. Type the next key or click an action in the 
 | `Space d` / `Space t` | `:diff` / `:files` / `:term` | Toggle Diff / Files / PTY Terminal inspector |
 | `Space e` | — | Toggle sidebar explorer |
 | `Space ,` or `Ctrl+,` | `:settings` | Settings and project grouping |
+| `Space i` | `:details` | Choose and reorder thread details |
 | `Space u` | `:usage` | Configure the bottom usage indicator |
 | `Space m` | `:model` | Open Model, Provider & Reasoning/Option picker |
 | `Space p` | `:mode plan` / `:mode default` | Toggle Plan vs Default interaction mode |
@@ -221,7 +234,7 @@ Maintaining a fork of a fast-moving monorepo like `pingdotgg/t3code` leads to co
 1. **Protocol-Boundary Isolation (`src/protocol/`)** — Clean protocol modules (`rpcClient.ts`, `t3Connection.ts`, `voice.ts`, `types.ts`) speak T3 Code's public Effect-RPC v4 WebSocket JSON protocol (`/ws?orchestrationProtocol=2`), OAuth token exchange / WebSocket ticket endpoints, and `/api/voice/transcribe` directly.
 2. **Uncompacted, Forward-Compatible Wire Mode** — `vi3code` subscribes with uncompacted shell & thread streams (`compactShell` omitted) and renders any unknown future `OrchestrationV2TurnItem` cleanly as a collapsible structured card instead of failing schema decoding.
 3. **Defensive Desktop Bridge** — Every `window.desktopBridge` call is feature-checked before invocation, preserving compatibility across nightly and stable desktop releases.
-4. **Automated Upstream Drift Check** — Run `pnpm check:upstream` anytime to verify that `ORCHESTRATION_PROTOCOL_VERSION` and every RPC method used by `vi3code` still match `pingdotgg/t3code` `main`.
+4. **Automated Upstream Drift Check** — Run `pnpm check:upstream` anytime to verify that `ORCHESTRATION_PROTOCOL_VERSION`, RPC method names, and thread details options, defaults, and order still match `pingdotgg/t3code` `main`.
 
 ---
 
@@ -258,7 +271,7 @@ vi3code/
 pnpm dev             # Start dev server (with T3 Code Desktop plugin) on 127.0.0.1:5173
 pnpm build           # Type-check and build production bundle to dist/
 pnpm test            # Run Vitest suite (tests covering Vim engine, :ex parser, voice, sidebar, protocol v2)
-pnpm check:upstream  # Verify protocol v2 & all 46 RPC methods against pingdotgg/t3code main
+pnpm check:upstream  # Verify protocol v2 & all 55 RPC methods against pingdotgg/t3code main
 ```
 
 ## License

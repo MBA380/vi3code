@@ -6,7 +6,6 @@ import {
   pickWindow,
   resetLabel,
   usageMetrics,
-  type UsageProvider,
   type UsageWindow,
 } from "../protocol/usage";
 import { workspaceStore } from "../state/store";
@@ -56,7 +55,7 @@ export function UsageIndicator({
   useEffect(()=>{
     if(usageLimitsShowUsed!==undefined)setPrefs(value=>({...value,used:usageLimitsShowUsed}));
   },[usageLimitsShowUsed]);
-  const [live, setLive] = useState<readonly UsageProvider[]>();
+  const live = React.useSyncExternalStore(workspaceStore.subscribe, () => workspaceStore.getState().liveUsage);
   const [now, setNow] = useState(Date.now);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -99,7 +98,7 @@ export function UsageIndicator({
     let unsubscribe: (() => void) | undefined;
     const subscribe = () => {
       unsubscribe = backend?.subscribeUsage?.((providers) => {
-        setLive(providers);
+        workspaceStore.setLiveUsage(providers);
         setFailed(false);
         setNow(Date.now());
       });

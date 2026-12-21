@@ -78,6 +78,7 @@ describe("normal mode", () => {
     "Ctrl+j": { type: "focus.pane", direction: "down" },
     "Ctrl+k": { type: "focus.pane", direction: "up" },
     "Ctrl+l": { type: "focus.pane", direction: "right" },
+    "Space i": { type: "modal.open", modal: "details" },
     "Space u": { type: "modal.open", modal: "usage" },
     "Space Space": { type: "modal.open", modal: "fuzzy" },
     "Space v": { type: "workspace.splitVertical" },
@@ -184,6 +185,7 @@ describe("Ex commands", () => {
     plan: { kind: "mode", mode: "plan" },
     default: { kind: "mode", mode: "default" },
     theme: { kind: "theme" }, settings: { kind: "settings" }, voice: { kind: "voice" }, connect: { kind: "connect" },
+    details: { kind: "details" },
     usage: { kind: "usage" },
     demo: { kind: "demo" }, "help h": { kind: "help" },
   };

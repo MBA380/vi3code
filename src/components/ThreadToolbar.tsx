@@ -123,6 +123,7 @@ export function ThreadToolbar({
   primary,
   split,
   contextOpen,
+  onToggleContext,
   showSidebarButton,
   active,
   inset,
@@ -133,6 +134,7 @@ export function ThreadToolbar({
   primary: boolean;
   split: boolean;
   contextOpen: boolean;
+  onToggleContext?:()=>void;
   showSidebarButton: boolean;
   active: boolean;
   inset: string;
@@ -166,17 +168,18 @@ export function ThreadToolbar({
     },
     { label: "Fork thread", icon: GitFork, run: () => void workspaceStore.forkThread(thread.id) },
   ];
+  if(primary) more.push({label:"Customize thread details",icon: PanelRight,shortcut:"Space i",run:()=>workspaceStore.setActiveModal("details")});
   const branch = () => workspaceStore.setActiveModal("git-branch");
   if (compact) more.push({ label: "Switch branch", icon: GitBranch, run: branch });
   const hiddenCount = width < 420 ? tools.length : compact ? tools.length - 1 : 0;
   const visible = tools.slice(hiddenCount);
   more.push(...tools.slice(0, hiddenCount));
-  if (primary && width >= 760)
+  if (primary)
     visible.push({
-      label: contextOpen ? "Hide thread context" : "Show thread context",
+      label: contextOpen ? "Hide thread details" : "Show thread details",
       icon: PanelRight,
       pressed: contextOpen,
-      run: () => workspaceStore.toggleContextRail(),
+      run: onToggleContext ?? (() => workspaceStore.toggleContextRail()),
     });
   const layout: Action = split
     ? { label: "Close split", icon: X, shortcut: "Ctrl+w c", run: () => workspaceStore.closeSplit() }

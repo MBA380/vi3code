@@ -1,3 +1,7 @@
+import {
+  parseContext, statusFromEvent, type VcsEvent, type HostResources, type Automation,
+  type ThreadServer, type Repository,
+} from "./threadDetails";
 import { devicePreferences } from "../state/preferences";
 import { parseUsageProviders, type UsageProvider } from "./usage";
 import { EffectRpcSocket } from "./rpcClient";
@@ -132,7 +136,8 @@ function isMessage(value: unknown): value is ThreadMessageRecord {
 
 function isPlan(value: unknown): value is ThreadPlanRecord {
   const record = value as Partial<ThreadPlanRecord> | null;
-  return typeof record?.id === "string" && typeof record.markdown === "string";
+  return typeof record?.id === "string" && (typeof record.markdown === "string" ||
+    (record.kind === "todo_list" && Array.isArray(record.steps)));
 }
 
 function isRunRecord(value: unknown): value is ThreadRunRecord {
@@ -713,6 +718,7 @@ export class T3LiveBackend implements BackendAdapter {
             projection: {
               thread,
               items,
+              providerContexts: Array.isArray(proj.providerThreads) ? proj.providerThreads.flatMap(parseContext) : [],
               rawTurnItems: rawTurnItems.length > 0 ? rawTurnItems : items,
               runs: Array.isArray(proj.runs) ? proj.runs.filter(isRunRecord) : [],
               runtimeRequests: Array.isArray(proj.runtimeRequests)
@@ -755,6 +761,10 @@ export class T3LiveBackend implements BackendAdapter {
             ? ev.payload
             : {}) as Record<string, unknown>;
 
+          if (evType === "provider-thread.updated") {
+            for (const context of parseContext(payload)) onEvent({ kind: "provider-context", context });
+            return;
+          }
           if (evType === "message.updated" && isMessage(payload)) {
             onEvent({ kind: "message.updated", message: payload });
             return;
@@ -1500,6 +1510,59 @@ export class T3LiveBackend implements BackendAdapter {
     } catch {
       return [];
     }
+  }
+
+  getHostResources() {
+    return this.requireSocket().call<HostResources>("server.getHostResources", {});
+  }
+
+  subscribeServers(fn: (servers: ThreadServer[]) => void) {
+    return this.subscribeWithRetry("subscribeDiscoveredLocalServers", {}, (data) => {
+      if (Array.isArray(data.servers)) fn(data.servers);
+    });
+  }
+
+  async stopServer(pid: number, port: number) {
+    await this.requireSocket().call("preview.stopLocalServer", { pid, port });
+  }
+
+  subscribeAutomations(fn: (tasks: Automation[]) => void) {
+    return this.subscribeWithRetry("scheduledTasks.subscribe", {}, (data) => {
+      if (Array.isArray(data.tasks)) fn(data.tasks);
+    });
+  }
+
+  async changeAutomation(id: string, action: "run" | "pause" | "resume") {
+    if (action === "run") await this.requireSocket().call("scheduledTasks.runNow", { id });
+    else await this.requireSocket().call("scheduledTasks.setEnabled", { id, enabled: action === "resume" });
+  }
+
+  async getRepositories(projectId: string, worktreePath?: string | null): Promise<Repository[]> {
+    const socket = this.requireSocket();
+    if (worktreePath) {
+      const { taskFolder } = await socket.call<{
+        taskFolder: { repositories: Array<{ name: string; worktreePath: string }> } | null;
+      }>("workspace.taskFolder", { worktreePath });
+      return taskFolder?.repositories.map((r) => ({ name: r.name, path: r.worktreePath })) ?? [];
+    }
+    const { folders } = await socket.call<{ folders: Array<Repository & { state: string }> }>(
+      "workspace.listFolders",
+      { projectId },
+    );
+    return folders.filter((f) => f.state === "git");
+  }
+
+  subscribeVcs(cwd: string, fn: (status: VcsStatusInfo) => void, includeRemote = false) {
+    let state: VcsEvent = {};
+    return this.subscribeWithRetry(
+      "subscribeVcsStatus",
+      { cwd, includeRemote, omitWorkingTreeFiles: true },
+      (event) => {
+        state = { ...state, ...event };
+        const status = statusFromEvent(state);
+        if (status) fn(status);
+      },
+    );
   }
 
   async getVcsStatus(cwd: string): Promise<VcsStatusInfo> {

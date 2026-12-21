@@ -41,10 +41,11 @@ function flattenPlanned(plannedMap) {
 
 async function main() {
   console.log("Checking upstream pingdotgg/t3code protocol & feature parity...\n");
-  const [envTs, rpcTs, orchTs] = await Promise.all([
+  const [envTs, rpcTs, orchTs, detailsTs] = await Promise.all([
     fetchRaw("packages/contracts/src/environment.ts"),
     fetchRaw("packages/contracts/src/rpc.ts"),
     fetchRaw("packages/contracts/src/orchestrationV2.ts"),
+    fetchRaw("apps/web/src/components/chat/threadDetailsItems.ts"),
   ]);
 
   const combined = `${rpcTs}\n${orchTs}`;
@@ -92,6 +93,27 @@ async function main() {
         `${manifest.orchestrationCommands.implemented.length} commands, and ` +
         `${manifest.turnItemTypes.implemented.length} turn-item types match upstream main.`,
     );
+  }
+
+  // New display preferences can ship without a new RPC. Compare the two persisted
+  // ID lists and their order without importing or executing upstream code.
+  const local = readFileSync(new URL("../src/state/threadDetails.ts", import.meta.url), "utf8");
+  const rows = [...local.matchAll(/\[\s*"([\w-]+)",\s*"[^"]+",\s*(true|false),\s*"([\w-]+)"/g)];
+  const settings = detailsTs.split("const THREAD_DETAILS_ITEMS =")[1]?.split("] as const")[0] ?? "";
+  const layout = detailsTs.split("const THREAD_DETAILS_BLOCKS =")[1]?.split("] as const")[0] ?? "";
+  const defaults = [...settings.matchAll(/\bid:\s*"([^"]+)"[\s\S]*?defaultVisible:\s*(true|false)/g)]
+    .map(([, id, visible]) => id + "=" + visible);
+  const blocks = [...layout.matchAll(/\bid:\s*"([^"]+)"/g)].map(([, id]) => id);
+  for (const [name, expected, actual] of [
+    ["options", defaults, rows.map(([, id, visible]) => id + "=" + visible)],
+    ["layout", blocks, [...new Set(rows.map((row) => row[3]))]],
+  ]) {
+    if (!expected.length || expected.join() !== actual.join()) {
+      console.error(`[DRIFT] Thread details ${name} differ.\nT3: ${expected.join(", ")}\nvi3code: ${actual.join(", ")}`);
+      failures += 1;
+    } else {
+      console.log(`[OK] Thread details ${name} match upstream (${expected.length}).`);
+    }
   }
 
   // 3. Bidirectional scan: discover ALL upstream RPC methods & commands/events

@@ -896,6 +896,8 @@ export class DemoBackend implements BackendAdapter {
         projection: {
           thread,
           items,
+          providerContexts:[{id:"demo-context",providerInstanceId:thread.providerInstanceId??"demo",lastRunOrdinal:1,
+            contextUsage:{usedTokens:41800,maxTokens:128000,autoCompactThreshold:110000}}],
           rawTurnItems: items,
           runs: this.runsByThread.get(threadId)?.slice() ?? [],
           messages: this.messagesByThread.get(threadId)?.slice() ?? [],
@@ -1483,6 +1485,12 @@ export class DemoBackend implements BackendAdapter {
     ];
   }
 
+  async getHostResources(){
+    const gib=1024**3;
+    return {cpuCount:8,cpuUtilization:0.24,totalMemoryBytes:16*gib,availableMemoryBytes:6*gib,
+      diskTotalBytes:512*gib,diskFreeBytes:290*gib};
+  }
+
   async getVcsStatus(cwd: string): Promise<VcsStatusInfo> {
     return {
       isRepo: true,
@@ -1491,6 +1499,7 @@ export class DemoBackend implements BackendAdapter {
       behind: 0,
       hasWorkingTreeChanges: true,
       changedFilesCount: 4,
+      insertions: 86, deletions: 21,
     };
   }
 

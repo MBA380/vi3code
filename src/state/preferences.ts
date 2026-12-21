@@ -4,6 +4,9 @@ import type { SpeechTranscriptionOptions } from "../protocol/voice";
 
 export type GroupMode = "repository" | "repository_path" | "separate";
 export interface DevicePreferences extends Partial<SpeechTranscriptionOptions> {
+  threadDetailsItems?: Record<string,boolean>;
+  threadDetailsOrder?: string[];
+  threadDetailsUsageEnabled?: boolean;
   boringSidebarEnabled?: boolean;
   sidebarThreadGroupTint?: boolean;
   sidebarWorkingShelfEnabled?: boolean;

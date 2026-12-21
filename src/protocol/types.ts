@@ -1,3 +1,4 @@
+import type { ProviderContext, DetailsBackend } from "./threadDetails";
 import type { UsageProvider } from "./usage";
 
 export const ORCHESTRATION_PROTOCOL_VERSION = 2;
@@ -261,7 +262,7 @@ export interface ProjectScript {
 }
 
 export interface ProjectShell {
-  readonly repositoryIdentity?: {canonicalKey:string; rootPath?:string; displayName?:string; origin?:{canonicalKey:string;displayName?:string}} | null;
+  readonly repositoryIdentity?: {canonicalKey:string; rootPath?: string; displayName?:string; origin?:{canonicalKey:string;displayName?:string}} | null;
   readonly id: string;
   readonly title: string;
   readonly workspaceRoot: string;
@@ -354,6 +355,7 @@ export interface ThreadGroup {
 }
 
 export interface ThreadShell {
+  readonly activeProviderThreadId?: string | null;
   readonly id: string;
   readonly projectId: string;
   readonly title: string;
@@ -743,10 +745,11 @@ export interface ThreadMessageRecord {
 }
 
 export interface ThreadPlanRecord {
+  readonly steps?: TodoListTurnItem["steps"];
   readonly id: string;
   readonly kind?: string;
   readonly status?: string;
-  readonly markdown: string;
+  readonly markdown?: string;
   readonly updatedAt?: string;
 }
 
@@ -807,6 +810,7 @@ export interface QueuedMessageView {
 }
 
 export interface ThreadProjection {
+  readonly providerContexts?: readonly ProviderContext[];
   readonly thread: ThreadShell;
   readonly items: ReadonlyArray<TurnItem>;
   readonly rawTurnItems?: ReadonlyArray<TurnItem>;
@@ -848,6 +852,7 @@ export type ShellEvent =
     };
 
 export type ThreadStreamEvent =
+  | { readonly kind: "provider-context"; readonly context: ProviderContext }
   | { readonly kind: "snapshot"; readonly projection: ThreadProjection }
   | { readonly kind: "item.upserted"; readonly item: TurnItem }
   | { readonly kind: "message.updated"; readonly message: ThreadMessageRecord }
@@ -900,6 +905,10 @@ export interface BranchCommitInfo {
 }
 
 export interface VcsStatusInfo {
+  readonly rootPath?: string;
+  readonly insertions?: number;
+  readonly deletions?: number;
+  readonly pr?: ThreadLinkedPullRequest | null;
   readonly isRepo: boolean;
   readonly branch: string | null;
   readonly ahead: number;
@@ -1027,7 +1036,7 @@ export type AssetResourceRequest =
       readonly index: number;
     };
 
-export interface BackendAdapter {
+export interface BackendAdapter extends DetailsBackend {
   readonly mode: "desktop" | "remote" | "demo";
   readonly label: string;
   readonly httpBaseUrl?: string;

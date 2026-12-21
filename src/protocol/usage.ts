@@ -3,6 +3,7 @@ export interface UsageWindow {
   label: string;
   kind: "session" | "weekly";
   usedPercent: number;
+  modelIds?: string[];
   resetsAt?: string;
   windowDurationMins?: number;
 }
@@ -38,6 +39,7 @@ function parseWindow(raw: unknown): UsageWindow[] {
     {
       id,
       kind,
+      ...(Array.isArray((raw as UsageWindow).modelIds)?{modelIds:(raw as UsageWindow).modelIds}:{}),
       label: typeof label === "string" && label.trim() ? label : kind,
       usedPercent: Math.max(0, Math.min(100, usedPercent)),
       resetsAt: typeof resetsAt === "string" && Number.isFinite(Date.parse(resetsAt)) ? resetsAt : undefined,
