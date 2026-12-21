@@ -348,6 +348,18 @@ function parseServerConfig(raw: unknown): ServerConfigSnapshot {
     }
   }
 
+  const settings = (data.settings && typeof data.settings === "object"
+    ? data.settings
+    : {}) as Record<string, unknown>;
+  const rawFavorites = Array.isArray(settings.favorites) ? settings.favorites : [];
+  const favoriteModels = rawFavorites
+    .filter((f): f is Record<string, unknown> => Boolean(f && typeof f === "object"))
+    .map((f) => ({
+      provider: String(f.provider ?? f.instanceId ?? ""),
+      model: String(f.model ?? ""),
+    }))
+    .filter((f) => f.provider && f.model);
+
   return {
     environmentId: typeof env.environmentId === "string" ? env.environmentId : undefined,
     label: typeof env.label === "string" ? env.label : undefined,
@@ -356,6 +368,7 @@ function parseServerConfig(raw: unknown): ServerConfigSnapshot {
     availableEditors: Array.isArray(data.availableEditors)
       ? data.availableEditors.filter((e): e is string => typeof e === "string")
       : undefined,
+    ...(favoriteModels.length > 0 ? { favoriteModels } : {}),
     providers,
   };
 }

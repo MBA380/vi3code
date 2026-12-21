@@ -740,6 +740,10 @@ export class DemoBackend implements BackendAdapter {
       cwd: "/home/dev/projects/vi3code",
       hostname: "vi3code-demo",
       availableEditors: ["zed", "vscode", "cursor"],
+      favoriteModels: [
+        { provider: "codex", model: "gpt-6.3-astra" },
+        { provider: "antigravity", model: "gemini-4-neon" },
+      ],
       providers: [
         {
           instanceId: "antigravity",

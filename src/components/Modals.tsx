@@ -1,13 +1,29 @@
 import React, { useEffect, useRef, useState } from "react";
-import { ArrowLeft, FolderPlus, Search, GitBranch, Keyboard, Plug, RotateCcw, Sparkles, X } from "lucide-react";
+import {
+  ArrowLeft,
+  Check,
+  ChevronUp,
+  FolderPlus,
+  GitBranch,
+  Keyboard,
+  Plug,
+  Plus,
+  RotateCcw,
+  Search,
+  Shield,
+  Star,
+  X,
+} from "lucide-react";
 import type {
   BranchRefInfo,
-  ThreadSearchHit,
-  ProviderModelOption,
   ConnectionState,
   ModelSelection,
   ProjectShell,
+  ProviderModelOption,
+  RuntimeMode,
   ServerConfigSnapshot,
+  ServerProviderInfo,
+  ThreadSearchHit,
   ThreadShell,
 } from "../protocol/types";
 import { detectDesktopBootstrap } from "../protocol/t3Connection";
@@ -302,8 +318,98 @@ function optionChoices(option: ProviderModelOption, selected: unknown) {
   }));
 }
 
-const modelPill =
-  "rounded-full border px-2.5 py-1 text-[11px] cursor-pointer bg-[var(--bg-elevated)] border-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] aria-pressed:bg-[var(--accent-soft)] aria-pressed:border-[var(--accent)] aria-pressed:text-[var(--accent)] aria-pressed:font-medium disabled:opacity-40";
+const FAVORITE_MODELS_STORAGE_KEY = "vi3code.favoriteModels.v1";
+
+type FavoriteOverrideMap = Record<string, boolean>;
+
+function loadFavoriteOverrides(): FavoriteOverrideMap {
+  try {
+    if (typeof localStorage === "undefined") return {};
+    const raw = localStorage.getItem(FAVORITE_MODELS_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return parsed && typeof parsed === "object" ? (parsed as FavoriteOverrideMap) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveFavoriteOverrides(map: FavoriteOverrideMap): void {
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(FAVORITE_MODELS_STORAGE_KEY, JSON.stringify(map));
+    }
+  } catch {}
+}
+
+function shortModelName(label: string): string {
+  const cleaned = label.replace(/^(Gemini|Claude|GPT|OpenAI|Anthropic)\s+/i, "").trim();
+  return cleaned || label;
+}
+
+const RUNTIME_MODE_LABELS: Record<RuntimeMode, string> = {
+  "full-access": "Full access",
+  auto: "Auto",
+  "auto-accept-edits": "Auto-accept edits",
+  "approval-required": "Approval required",
+};
+
+const ProviderGlyph: React.FC<{
+  readonly providerId: string;
+  readonly driverKind?: string;
+  readonly label?: string;
+  readonly size?: number;
+}> = ({ providerId, driverKind, label, size = 16 }) => {
+  const key = `${driverKind ?? ""} ${providerId} ${label ?? ""}`.toLowerCase();
+  if (key.includes("antigravity") || key.includes("gemini") || key.includes("google")) {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className="shrink-0" aria-hidden="true">
+        <defs>
+          <linearGradient id="vi-agy-grad" x1="4" y1="20" x2="20" y2="4" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#3b82f6" />
+            <stop offset="50%" stopColor="#8b5cf6" />
+            <stop offset="100%" stopColor="#38bdf8" />
+          </linearGradient>
+        </defs>
+        <path
+          d="M5 19.5C7.6 12.2 9.9 4.5 12 4.5C14.1 4.5 16.4 12.2 19 19.5C16.2 16.6 14 14.8 12 14.8C10 14.8 7.8 16.6 5 19.5Z"
+          fill="url(#vi-agy-grad)"
+        />
+      </svg>
+    );
+  }
+  if (key.includes("claude") || key.includes("anthropic")) {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className="shrink-0" aria-hidden="true">
+        <path
+          d="M12 2.5V21.5M2.5 12H21.5M5.3 5.3L18.7 18.7M18.7 5.3L5.3 18.7M8.4 3.4L15.6 20.6M20.6 8.4L3.4 15.6"
+          stroke="#e57d55"
+          strokeWidth="1.9"
+          strokeLinecap="round"
+        />
+      </svg>
+    );
+  }
+  if (key.includes("codex") || key.includes("openai") || key.includes("astra") || key.includes("gpt")) {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className="shrink-0" aria-hidden="true">
+        <circle cx="12" cy="12" r="8.2" stroke="currentColor" strokeWidth="1.6" strokeOpacity="0.85" />
+        <path
+          d="M12 3.8C14.8 5.4 16.4 8.5 16 12C15.6 15.5 13 18.4 9.5 19.4M12 20.2C9.2 18.6 7.6 15.5 8 12C8.4 8.5 11 5.6 14.5 4.6M4.8 8.2C7.8 7.6 11.4 8.4 14.3 10.6C17.2 12.8 18.6 15.8 18.2 18.2M19.2 15.8C16.2 16.4 12.6 15.6 9.7 13.4C6.8 11.2 5.4 8.2 5.8 5.8"
+          stroke="currentColor"
+          strokeWidth="1.3"
+          strokeLinecap="round"
+          strokeOpacity="0.75"
+        />
+      </svg>
+    );
+  }
+  const letters = (label || providerId).slice(0, 2).toUpperCase();
+  return (
+    <span className="w-4 h-4 rounded bg-[var(--bg-elevated)] border border-[var(--border)] text-[9px] font-mono font-bold inline-flex items-center justify-center shrink-0 text-[var(--text-secondary)]">
+      {letters}
+    </span>
+  );
+};
 
 export const ModelPickerModal: React.FC<{
   readonly open: boolean;
@@ -313,28 +419,42 @@ export const ModelPickerModal: React.FC<{
 }> = ({ open, serverConfig, thread, onClose }) => {
   const [query, setQuery] = useState("");
   const [cursor, setCursor] = useState(0);
+  const [activeTab, setActiveTab] = useState<string>("favorites");
+  const [favoriteOverrides, setFavoriteOverrides] = useState<FavoriteOverrideMap>(() => loadFavoriteOverrides());
+  const [runtimeMenuOpen, setRuntimeMenuOpen] = useState(false);
+  const [draft, setDraft] = useState<Record<string, Record<string, unknown>>>({});
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    if (open) {
-      setQuery("");
-      setCursor(0);
-      setTimeout(() => inputRef.current?.focus(), 0);
-    }
-  }, [open]);
+  const enabledProviders: ServerProviderInfo[] = (serverConfig?.providers ?? []).filter(
+    (p) => p.enabled !== false && p.models.length > 0,
+  );
 
-  const [draft, setDraft] = useState<Record<string, Record<string, unknown>>>({});
-  useEffect(() => setDraft({}), [open, thread?.id]);
-  const entries: Array<{
+  const serverFavoriteSet = new Set(
+    (serverConfig?.favoriteModels ?? []).map((f) => JSON.stringify([f.provider, f.model])),
+  );
+
+  const isFavorite = (instanceId: string, modelId: string, modelFlag?: boolean) => {
+    const key = JSON.stringify([instanceId, modelId]);
+    if (Object.prototype.hasOwnProperty.call(favoriteOverrides, key)) {
+      return Boolean(favoriteOverrides[key]);
+    }
+    return Boolean(modelFlag || serverFavoriteSet.has(key));
+  };
+
+  type ModelEntry = {
     key: string;
-    options?: readonly ProviderModelOption[];
+    providerId: string;
+    driverKind?: string;
     providerName: string;
+    options?: readonly ProviderModelOption[];
     selection: ModelSelection;
     label: string;
-  }> = [];
-  for (const p of serverConfig?.providers ?? []) {
-    if (p.enabled === false) continue;
+    favorite: boolean;
+  };
+
+  const allEntries: ModelEntry[] = [];
+  for (const p of enabledProviders) {
     for (const m of p.models) {
       const key = JSON.stringify([p.instanceId, m.id]);
       const current = thread?.modelSelection;
@@ -345,164 +465,476 @@ export const ModelPickerModal: React.FC<{
         if (value !== undefined) options[opt.id] = value;
       }
       Object.assign(options, draft[key]);
-      entries.push({
+      allEntries.push({
         key,
-        options: m.options,
+        providerId: p.instanceId,
+        driverKind: p.driverKind,
         providerName: p.displayName ?? p.instanceId,
+        options: m.options,
         selection: { instanceId: p.instanceId, model: m.id, options },
         label: m.label ?? m.id,
+        favorite: isFavorite(p.instanceId, m.id, m.favorite),
       });
     }
   }
-  const filtered = query.trim()
-    ? entries.filter((e) =>
-        `${e.providerName} ${e.label} ${e.selection.model}`.toLowerCase().includes(query.trim().toLowerCase()),
-      )
-    : entries;
 
-  const clampedCursor = Math.min(cursor, Math.max(0, filtered.length - 1));
+  const favoriteEntries = allEntries.filter((e) => e.favorite);
+  const railTabs = ["favorites", ...enabledProviders.map((p) => p.instanceId)];
+
+  useEffect(() => {
+    if (!open) return;
+    setQuery("");
+    setDraft({});
+    setRuntimeMenuOpen(false);
+    // Open on Favorites when the user has favorites, otherwise the current thread's provider
+    const initialTab =
+      favoriteEntries.length > 0
+        ? "favorites"
+        : enabledProviders.find(
+            (p) => p.instanceId === (thread?.modelSelection?.instanceId ?? thread?.providerInstanceId),
+          )?.instanceId ?? enabledProviders[0]?.instanceId ?? "favorites";
+    setActiveTab(initialTab);
+    const listForInitial =
+      initialTab === "favorites"
+        ? favoriteEntries
+        : allEntries.filter((e) => e.providerId === initialTab);
+    const currentIdx = listForInitial.findIndex(
+      (e) =>
+        thread?.modelSelection?.model === e.selection.model &&
+        (thread.modelSelection.instanceId ?? thread.providerInstanceId) === e.providerId,
+    );
+    setCursor(currentIdx >= 0 ? currentIdx : 0);
+    setTimeout(() => inputRef.current?.focus(), 0);
+  }, [open, thread?.id]);
+
+  const trimmed = query.trim().toLowerCase();
+  const visibleEntries = trimmed
+    ? allEntries.filter((e) =>
+        `${e.providerName} ${e.label} ${e.selection.model}`.toLowerCase().includes(trimmed),
+      )
+    : activeTab === "favorites"
+      ? favoriteEntries
+      : allEntries.filter((e) => e.providerId === activeTab);
+
+  const clampedCursor = Math.min(cursor, Math.max(0, visibleEntries.length - 1));
 
   useEffect(() => {
     if (!open || !listRef.current) return;
     const el = listRef.current.querySelector<HTMLElement>(`[data-model-idx="${clampedCursor}"]`);
     el?.scrollIntoView({ block: "nearest" });
-  }, [open, clampedCursor, filtered.length]);
+  }, [open, clampedCursor, visibleEntries.length, activeTab]);
 
   if (!open) return null;
 
-  const selected = filtered[clampedCursor];
-  const provider = serverConfig?.providers.find((p) => p.instanceId === selected?.selection.instanceId);
-  const modes = provider?.supportedRuntimeModes ?? (["full-access", "auto", "auto-accept-edits", "approval-required"] as const);
+  const selected = visibleEntries[clampedCursor] ?? allEntries.find(
+    (e) =>
+      thread?.modelSelection?.model === e.selection.model &&
+      (thread.modelSelection.instanceId ?? thread.providerInstanceId) === e.providerId,
+  );
+  const selectedProvider = enabledProviders.find((p) => p.instanceId === selected?.providerId);
+  const modes: readonly RuntimeMode[] =
+    selectedProvider?.supportedRuntimeModes && selectedProvider.supportedRuntimeModes.length > 0
+      ? selectedProvider.supportedRuntimeModes
+      : (["full-access", "auto", "auto-accept-edits", "approval-required"] as const);
 
-  const apply = () => {
-    if (!selected || !thread) return;
-    onClose();
-    void workspaceStore.updateThread(thread.id, { type: "model", modelSelection: selected.selection });
+  const applyEntry = (entry: ModelEntry | undefined, overrideOptions?: Record<string, unknown>, closeAfter = true) => {
+    if (!entry || !thread) return;
+    const selection: ModelSelection = overrideOptions
+      ? { ...entry.selection, options: { ...entry.selection.options, ...overrideOptions } }
+      : entry.selection;
+    if (closeAfter) onClose();
+    void workspaceStore.updateThread(thread.id, { type: "model", modelSelection: selection });
   };
 
+  const toggleFavorite = (entry: ModelEntry) => {
+    const nextVal = !entry.favorite;
+    const updated = { ...favoriteOverrides, [entry.key]: nextVal };
+    setFavoriteOverrides(updated);
+    saveFavoriteOverrides(updated);
+  };
+
+  const cycleRailTab = (direction: 1 | -1) => {
+    const idx = railTabs.indexOf(activeTab);
+    const next = railTabs[(((idx + direction) % railTabs.length) + railTabs.length) % railTabs.length]!;
+    setActiveTab(next);
+    setCursor(0);
+  };
+
+  // Partition options: primary thinking/reasoning option at top, extras below
+  const selectedOptions = selected?.options ?? [];
+  const primaryOpt =
+    selectedOptions.find((o) => o.role === "reasoning" || /reason|think|effort/i.test(o.id)) ??
+    selectedOptions[0];
+  const extraOpts = selectedOptions.filter((o) => o !== primaryOpt);
+
+  const currentRuntimeMode = (thread?.runtimeMode as RuntimeMode | undefined) ?? modes[0] ?? "full-access";
+
   return (
-    <ModalShell
+    <ModalDialog
       title="Select Model"
-      icon={<Sparkles className="w-4 h-4 text-[var(--purple)]" />}
       onClose={onClose}
+      className="w-full max-w-[600px] rounded-2xl border border-[var(--border)] bg-[var(--bg-panel)] shadow-2xl overflow-hidden flex flex-col"
     >
-      <input
-        ref={inputRef}
-        type="text"
-        value={query}
-        onChange={(e) => {
-          setQuery(e.target.value);
-          setCursor(0);
-        }}
-        onKeyDown={(e) => {
-          if (e.nativeEvent.isComposing) return;
-          const step = pickerStep(e);
-          if (step) {
-            e.preventDefault();
-            setCursor(Math.max(0, Math.min(filtered.length - 1, clampedCursor + step)));
-          } else if (e.key === "Enter") {
-            e.preventDefault();
-            apply();
-          }
-        }}
-        aria-label="Filter models"
-        placeholder="Filter models..."
-        className="w-full mb-3 px-2.5 py-1.5 rounded bg-[var(--bg-elevated)] border border-[var(--border)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-focus)]"
-      />
-      <div ref={listRef} className="max-h-60 overflow-y-auto space-y-1 pr-0.5">
-        {filtered.map((entry, idx) => {
-          const isCurrent =
-            thread?.modelSelection?.model === entry.selection.model &&
-            (thread.modelSelection.instanceId ?? thread.providerInstanceId) === entry.selection.instanceId;
-          return (
-            <button
-              key={entry.key}
-              data-model-idx={idx}
-              type="button"
-              aria-pressed={idx === clampedCursor}
-              onClick={() => {
-                setCursor(idx);
-                inputRef.current?.focus({ preventScroll: true });
-              }}
-              className={`w-full min-w-0 text-left px-3 py-2 rounded-lg flex items-center justify-between gap-3 transition-colors cursor-pointer border text-sm focus-visible:outline-none focus-visible:border-[var(--border-focus)] ${
-                idx === clampedCursor
-                  ? "bg-[var(--bg-active)] border-[var(--border-focus)]"
-                  : "border-transparent hover:bg-[var(--bg-hover)]"
-              }`}
-            >
-              <span className="min-w-0 flex-1">
-                <span className="block truncate font-medium text-[var(--text-primary)]">{entry.label}</span>
-                <span className="block truncate text-[11px] text-[var(--text-muted)]">
-                  {entry.providerName} · {entry.selection.model}
-                </span>
-              </span>
-              {isCurrent && (
-                <span className="shrink-0 flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] text-[10px] font-mono">
-                  Active
-                </span>
-              )}
-            </button>
-          );
-        })}
-        {!selected && <p className="p-3 text-xs text-[var(--text-muted)]">No matching models</p>}
-      </div>
-      {!!selected?.options?.length && (
-        <div className="mt-3 pt-3 border-t border-[var(--border)] space-y-2">
-          {selected.options.map((option) => (
-            <div key={option.id} className="flex items-baseline flex-wrap gap-2">
-              <span className="w-28 text-xs text-[var(--text-secondary)]">{option.label ?? option.id}</span>
-              <div className="flex flex-1 flex-wrap gap-1.5">
-                {optionChoices(option, selected.selection.options?.[option.id]).map(({ value, label, description, pressed }) => (
-                  <button
-                    key={String(value)}
-                    type="button"
-                    className={modelPill}
-                    title={description}
-                    aria-pressed={pressed}
-                    onClick={() => {
-                      setDraft((prev) => ({
-                        ...prev,
-                        [selected.key]: { ...prev[selected.key], [option.id]: value },
-                      }));
-                      inputRef.current?.focus({ preventScroll: true });
-                    }}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-      <div className="mt-3 border-t border-[var(--border)] pt-3 text-xs">
-        <div className="flex items-center justify-between mb-2">
-          {selected && modes.length > 0 && <span className="text-[var(--text-secondary)]">Runtime Mode</span>}
+      {/* Main 3-Column Body */}
+      <div className="flex min-h-[300px] max-h-[420px]">
+        {/* Column 1: Left Provider & Favorites Rail */}
+        <div className="w-12 shrink-0 border-r border-[var(--border)] bg-[var(--bg-sidebar)]/60 flex flex-col items-center py-2.5 gap-1">
           <button
             type="button"
-            disabled={!thread || !selected}
-            className="ml-auto px-3 py-2 rounded-lg bg-[var(--accent)] text-[var(--bg-status)] font-semibold cursor-pointer disabled:opacity-40"
-            onClick={apply}
+            title="Favorites"
+            onClick={() => {
+              setActiveTab("favorites");
+              setQuery("");
+              setCursor(0);
+              inputRef.current?.focus();
+            }}
+            className={`relative w-9 h-9 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+              activeTab === "favorites" && !trimmed
+                ? "text-[var(--text-primary)] bg-[var(--bg-elevated)]"
+                : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            }`}
           >
-            Apply model ↵
+            <Star
+              className="w-4 h-4"
+              fill={activeTab === "favorites" && !trimmed ? "currentColor" : "none"}
+            />
+            {activeTab === "favorites" && !trimmed && (
+              <span className="absolute right-[-6px] top-1.5 bottom-1.5 w-[2.5px] rounded-full bg-[var(--accent)]" />
+            )}
+          </button>
+
+          <div className="w-6 h-px bg-[var(--border)] my-1" />
+
+          {enabledProviders.map((p) => {
+            const isTabActive = activeTab === p.instanceId && !trimmed;
+            return (
+              <button
+                key={p.instanceId}
+                type="button"
+                title={p.displayName ?? p.instanceId}
+                onClick={() => {
+                  setActiveTab(p.instanceId);
+                  setQuery("");
+                  setCursor(0);
+                  inputRef.current?.focus();
+                }}
+                className={`relative w-9 h-9 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+                  isTabActive
+                    ? "text-[var(--text-primary)] bg-[var(--bg-elevated)]"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                }`}
+              >
+                <ProviderGlyph providerId={p.instanceId} driverKind={p.driverKind} label={p.displayName} size={17} />
+                {isTabActive && (
+                  <span className="absolute right-[-6px] top-1.5 bottom-1.5 w-[2.5px] rounded-full bg-[var(--accent)]" />
+                )}
+              </button>
+            );
+          })}
+
+          <button
+            type="button"
+            title="Server & provider connections"
+            onClick={() => workspaceStore.setActiveModal("connection")}
+            className="mt-auto w-9 h-9 rounded-lg flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
           </button>
         </div>
-        <div className="flex flex-wrap gap-1.5">
-          {selected && modes.map((mode) => (
-            <button
-              key={mode}
-              type="button"
-              className={modelPill}
-              disabled={!thread}
-              aria-pressed={thread?.runtimeMode === mode}
-              onClick={() => thread && void workspaceStore.updateThread(thread.id, { type: "runtimeMode", mode })}
-            >
-              {mode}
-            </button>
-          ))}
+
+        {/* Column 2: Search + Model List */}
+        <div className="flex-1 min-w-0 flex flex-col">
+          <div className="px-3.5 pt-2.5 pb-1.5 shrink-0">
+            <div className="flex items-center gap-2 pb-1.5 border-b border-[var(--border-focus)]/80">
+              <Search className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+              <input
+                ref={inputRef}
+                type="text"
+                value={query}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setCursor(0);
+                }}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing) return;
+                  if (e.key === "Tab") {
+                    e.preventDefault();
+                    cycleRailTab(e.shiftKey ? -1 : 1);
+                    return;
+                  }
+                  if (e.ctrlKey && !e.altKey && !e.metaKey && /^[1-9]$/.test(e.key)) {
+                    const target = favoriteEntries[Number(e.key) - 1];
+                    if (target) {
+                      e.preventDefault();
+                      applyEntry(target);
+                    }
+                    return;
+                  }
+                  if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === "s") {
+                    e.preventDefault();
+                    if (visibleEntries[clampedCursor]) toggleFavorite(visibleEntries[clampedCursor]!);
+                    return;
+                  }
+                  const step = pickerStep(e);
+                  if (step) {
+                    e.preventDefault();
+                    setCursor(Math.max(0, Math.min(visibleEntries.length - 1, clampedCursor + step)));
+                  } else if (e.key === "Enter") {
+                    e.preventDefault();
+                    applyEntry(visibleEntries[clampedCursor]);
+                  }
+                }}
+                aria-label="Search models"
+                placeholder="Search models..."
+                className="flex-1 min-w-0 bg-transparent text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div ref={listRef} className="flex-1 overflow-y-auto px-2 py-1.5 space-y-0.5">
+            {visibleEntries.map((entry, idx) => {
+              const isCurrent =
+                thread?.modelSelection?.model === entry.selection.model &&
+                (thread.modelSelection.instanceId ?? thread.providerInstanceId) === entry.providerId;
+              const isFocused = idx === clampedCursor;
+              const favShortcut =
+                activeTab === "favorites" && !trimmed && idx < 9 ? `Ctrl+${idx + 1}` : null;
+
+              return (
+                <div
+                  key={entry.key}
+                  data-model-idx={idx}
+                  onMouseEnter={() => setCursor(idx)}
+                  onClick={() => applyEntry(entry)}
+                  role="button"
+                  tabIndex={-1}
+                  className={`group w-full min-w-0 px-2.5 py-2 rounded-lg flex items-center gap-2.5 transition-colors cursor-pointer ${
+                    isFocused ? "bg-[var(--bg-active)]" : "hover:bg-[var(--bg-hover)]/70"
+                  }`}
+                >
+                  <ProviderGlyph
+                    providerId={entry.providerId}
+                    driverKind={entry.driverKind}
+                    label={entry.providerName}
+                    size={16}
+                  />
+                  <span className="min-w-0 flex-1 flex items-center gap-1.5">
+                    <span className="truncate text-[13.5px] font-medium text-[var(--text-primary)]">
+                      {entry.label}
+                    </span>
+                    {isCurrent && (
+                      <Check className="w-3.5 h-3.5 text-[var(--text-secondary)] shrink-0" />
+                    )}
+                  </span>
+
+                  <div className="ml-auto flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      title={entry.favorite ? "Remove from Favorites (Ctrl+s)" : "Add to Favorites (Ctrl+s)"}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleFavorite(entry);
+                        inputRef.current?.focus({ preventScroll: true });
+                      }}
+                      className={`p-0.5 rounded transition-opacity cursor-pointer ${
+                        entry.favorite
+                          ? activeTab === "favorites"
+                            ? "opacity-0 group-hover:opacity-100 text-[var(--amber)]"
+                            : "opacity-100 text-[var(--amber)]"
+                          : "opacity-0 group-hover:opacity-80 text-[var(--text-muted)] hover:text-[var(--amber)]"
+                      }`}
+                    >
+                      <Star className="w-3.5 h-3.5" fill={entry.favorite ? "currentColor" : "none"} />
+                    </button>
+                    {favShortcut && (
+                      <kbd className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border)] font-mono text-[10.5px] text-[var(--text-muted)]">
+                        {favShortcut}
+                      </kbd>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+
+            {visibleEntries.length === 0 && (
+              <div className="px-3 py-8 text-center text-xs text-[var(--text-muted)] space-y-1.5">
+                {activeTab === "favorites" && !trimmed ? (
+                  <>
+                    <p>No favorite models yet.</p>
+                    <p className="text-[11px]">
+                      Pick a provider on the left and click ★ (or press <kbd className="px-1 rounded bg-[var(--bg-elevated)]">Ctrl+s</kbd>) to pin models here.
+                    </p>
+                  </>
+                ) : (
+                  <p>No matching models.</p>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Column 3: Right Options Panel (Thinking Level / Reasoning / Extras) */}
+        <div className="w-[204px] shrink-0 border-l border-[var(--border)] flex flex-col">
+          <div className="px-3.5 py-2.5 border-b border-[var(--border)] flex items-baseline justify-between gap-2 shrink-0">
+            <span className="text-[12px] font-medium text-[var(--text-secondary)] truncate">
+              {primaryOpt?.label ?? (primaryOpt?.id ? primaryOpt.id : "Options")}
+            </span>
+            {selected && (
+              <span className="text-[11px] text-[var(--text-muted)] truncate shrink-0">
+                {shortModelName(selected.label)}
+              </span>
+            )}
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-1.5 space-y-2">
+            {primaryOpt && selected ? (
+              <div className="space-y-0.5">
+                {optionChoices(primaryOpt, selected.selection.options?.[primaryOpt.id]).map(
+                  ({ value, label, description, pressed }) => (
+                    <button
+                      key={String(value)}
+                      type="button"
+                      title={description}
+                      onClick={() => {
+                        const patch = { [primaryOpt.id]: value };
+                        setDraft((prev) => ({
+                          ...prev,
+                          [selected.key]: { ...prev[selected.key], ...patch },
+                        }));
+                        // Apply immediately if editing the currently active model
+                        const isActiveModel =
+                          thread?.modelSelection?.model === selected.selection.model &&
+                          (thread.modelSelection.instanceId ?? thread.providerInstanceId) === selected.providerId;
+                        if (isActiveModel) {
+                          applyEntry(selected, patch, false);
+                        }
+                        inputRef.current?.focus({ preventScroll: true });
+                      }}
+                      className={`w-full px-2.5 py-1.5 rounded-lg text-left text-[13px] flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                        pressed
+                          ? "bg-[var(--bg-elevated)] text-[var(--text-primary)] font-medium"
+                          : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]/70"
+                      }`}
+                    >
+                      <span className="truncate">{label}</span>
+                      {pressed && <Check className="w-3.5 h-3.5 text-[var(--text-secondary)] shrink-0" />}
+                    </button>
+                  ),
+                )}
+              </div>
+            ) : (
+              <div className="px-2.5 py-4 text-[11.5px] text-[var(--text-muted)]">
+                No extra options for this model.
+              </div>
+            )}
+
+            {selected && extraOpts.map((opt) => (
+              <div key={opt.id} className="pt-2 border-t border-[var(--border)]/70 space-y-1">
+                <div className="px-2 text-[10.5px] font-medium text-[var(--text-muted)]">
+                  {opt.label ?? opt.id}
+                </div>
+                <div className="space-y-0.5">
+                  {optionChoices(opt, selected.selection.options?.[opt.id]).map(
+                    ({ value, label, description, pressed }) => (
+                      <button
+                        key={String(value)}
+                        type="button"
+                        title={description}
+                        onClick={() => {
+                          const patch = { [opt.id]: value };
+                          setDraft((prev) => ({
+                            ...prev,
+                            [selected.key]: { ...prev[selected.key], ...patch },
+                          }));
+                          const isActiveModel =
+                            thread?.modelSelection?.model === selected.selection.model &&
+                            (thread.modelSelection.instanceId ?? thread.providerInstanceId) === selected.providerId;
+                          if (isActiveModel) {
+                            applyEntry(selected, patch, false);
+                          }
+                          inputRef.current?.focus({ preventScroll: true });
+                        }}
+                        className={`w-full px-2.5 py-1 rounded-md text-left text-[12px] flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                          pressed
+                            ? "bg-[var(--bg-elevated)] text-[var(--text-primary)] font-medium"
+                            : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]/70"
+                        }`}
+                      >
+                        <span className="truncate">{label}</span>
+                        {pressed && <Check className="w-3 h-3 text-[var(--text-secondary)] shrink-0" />}
+                      </button>
+                    ),
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
         </div>
       </div>
-    </ModalShell>
+
+      {/* Bottom Footer Bar: Key Hints + Runtime Mode Selector */}
+      <div className="relative h-10 px-3 border-t border-[var(--border)] bg-[var(--bg-sidebar)]/50 flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)] shrink-0">
+        <div className="flex items-center gap-2.5 truncate">
+          <span>
+            <kbd className="px-1 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border)] font-mono text-[10px]">
+              Tab
+            </kbd>{" "}
+            Provider
+          </span>
+          <span>
+            <kbd className="px-1 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border)] font-mono text-[10px]">
+              Ctrl+s
+            </kbd>{" "}
+            Star
+          </span>
+          <span>
+            <kbd className="px-1 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border)] font-mono text-[10px]">
+              Enter
+            </kbd>{" "}
+            Apply
+          </span>
+        </div>
+
+        <div className="relative shrink-0">
+          <button
+            type="button"
+            disabled={!thread || modes.length <= 1}
+            onClick={() => setRuntimeMenuOpen((o) => !o)}
+            className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-60 transition-colors cursor-pointer"
+          >
+            <Shield className="w-3.5 h-3.5 opacity-80" />
+            <span>{RUNTIME_MODE_LABELS[currentRuntimeMode] ?? currentRuntimeMode}</span>
+            {modes.length > 1 && <ChevronUp className="w-3 h-3 opacity-75" />}
+          </button>
+
+          {runtimeMenuOpen && modes.length > 1 && (
+            <div className="absolute right-0 bottom-full mb-1.5 w-48 rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] shadow-2xl py-1 z-30">
+              {modes.map((mode) => {
+                const active = currentRuntimeMode === mode;
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => {
+                      setRuntimeMenuOpen(false);
+                      if (thread) {
+                        void workspaceStore.updateThread(thread.id, { type: "runtimeMode", mode });
+                      }
+                    }}
+                    className={`w-full px-3 py-1.5 text-left text-[12px] flex items-center justify-between hover:bg-[var(--bg-hover)] cursor-pointer ${
+                      active ? "text-[var(--text-primary)] font-medium" : "text-[var(--text-secondary)]"
+                    }`}
+                  >
+                    <span>{RUNTIME_MODE_LABELS[mode] ?? mode}</span>
+                    {active && <Check className="w-3.5 h-3.5 text-[var(--accent)]" />}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+    </ModalDialog>
   );
 };
 

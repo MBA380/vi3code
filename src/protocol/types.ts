@@ -201,12 +201,18 @@ export interface ServerProviderInfo {
   readonly models: ReadonlyArray<ProviderModelInfo>;
 }
 
+export interface FavoriteModelRef {
+  readonly provider: string;
+  readonly model: string;
+}
+
 export interface ServerConfigSnapshot {
   readonly environmentId?: string;
   readonly label?: string;
   readonly cwd?: string;
   readonly hostname?: string;
   readonly availableEditors?: ReadonlyArray<string>;
+  readonly favoriteModels?: ReadonlyArray<FavoriteModelRef>;
   readonly providers: ReadonlyArray<ServerProviderInfo>;
 }
 
