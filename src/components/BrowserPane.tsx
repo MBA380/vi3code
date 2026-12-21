@@ -7,6 +7,29 @@ import type {
   DesktopPreviewBridge, DesktopPreviewForwardedShortcut, DesktopPreviewWebviewConfig, PreviewSessionInfo, PreviewStreamEvent, ChatAttachmentInput,
 } from "../protocol/types";
 import { workspaceStore } from "../state/store";
+import {
+  DESTROY_BROWSER_VIMIUM_SCRIPT,
+  buildBrowserVimiumScript,
+  parseBrowserVimiumMessage,
+  type BrowserVimiumHostMessage,
+} from "../vim/browserVimium";
+
+const BROWSER_VIMIUM_STORAGE_KEY = "vi3code.browserVimium";
+const BROWSER_VIMIUM_SCRIPT = buildBrowserVimiumScript();
+
+function loadBrowserVimiumEnabled(): boolean {
+  try {
+    return localStorage.getItem(BROWSER_VIMIUM_STORAGE_KEY) !== "false";
+  } catch {
+    return true;
+  }
+}
+
+function saveBrowserVimiumEnabled(enabled: boolean): void {
+  try {
+    localStorage.setItem(BROWSER_VIMIUM_STORAGE_KEY, String(enabled));
+  } catch {}
+}
 
 const BROWSER_FORWARDED_SHORTCUTS: ReadonlyArray<DesktopPreviewForwardedShortcut> = [
   // Shift+Esc / Alt+Esc / F6: release browser focus back to Inspector NORMAL mode
@@ -163,17 +186,45 @@ interface GuestProps {
   configReady: boolean;
   tab: Tab;
   shown: boolean;
+  vimiumEnabled: boolean;
+  onVimiumAction: (msg: BrowserVimiumHostMessage) => void;
   update: (id: string, patch: Partial<Tab>) => void;
   open: (url: string, background?: boolean) => void;
 }
 
-function DesktopGuest({ threadId, bridge, config, configReady, tab, shown, update, open }: GuestProps) {
+type ElectronWebviewElement = HTMLElement & {
+  getWebContentsId(): number;
+  executeJavaScript?(code: string, userGesture?: boolean): Promise<unknown>;
+};
+
+function DesktopGuest({
+  threadId,
+  bridge,
+  config,
+  configReady,
+  tab,
+  shown,
+  vimiumEnabled,
+  onVimiumAction,
+  update,
+  open,
+}: GuestProps) {
   const id = tab.runtimeTabId;
   const [created, setCreated] = useState(false);
   const [registered, setRegistered] = useState(false);
   const [initialUrl, setInitialUrl] = useState(tab.url);
   const revision = useRef(tab.revision);
   const attachedIdRef = useRef<number | undefined>(undefined);
+  const guestRef = useRef<ElectronWebviewElement | null>(null);
+  const vimiumEnabledRef = useRef(vimiumEnabled);
+  const onVimiumActionRef = useRef(onVimiumAction);
+  vimiumEnabledRef.current = vimiumEnabled;
+  onVimiumActionRef.current = onVimiumAction;
+
+  const syncVimium = useCallback((guest: ElectronWebviewElement | null, enabled: boolean) => {
+    if (!guest?.isConnected || typeof guest.executeJavaScript !== "function") return;
+    void guest.executeJavaScript(enabled ? BROWSER_VIMIUM_SCRIPT : DESTROY_BROWSER_VIMIUM_SCRIPT).catch(() => {});
+  }, []);
   useEffect(() => {
     if (!initialUrl && tab.url) {
       revision.current = tab.revision;
@@ -241,8 +292,12 @@ function DesktopGuest({ threadId, bridge, config, configReady, tab, shown, updat
   }, [bridge, id, update, open, initialUrl, threadId, tab.session]);
 
   const attach = useCallback((node: HTMLElement | null) => {
-    if (!node) return;
-    const guest = node as HTMLElement & { getWebContentsId(): number };
+    if (!node) {
+      guestRef.current = null;
+      return;
+    }
+    const guest = node as ElectronWebviewElement;
+    guestRef.current = guest;
     const register = async (isDomReady: boolean) => {
       if (!guest.isConnected) return;
       let contentsId: number;
@@ -265,7 +320,19 @@ function DesktopGuest({ threadId, bridge, config, configReady, tab, shown, updat
       }
     };
     const onDidAttach = () => { void register(false); };
-    const onDomReady = () => { void register(true); };
+    const onDomReady = () => {
+      void register(true);
+      syncVimium(guest, vimiumEnabledRef.current);
+    };
+    const onDidNavigate = () => {
+      if (vimiumEnabledRef.current) syncVimium(guest, true);
+    };
+    const onConsoleMessage = (event: Event) => {
+      const msg = (event as Event & { message?: unknown }).message;
+      if (typeof msg !== "string") return;
+      const parsed = parseBrowserVimiumMessage(msg);
+      if (parsed) onVimiumActionRef.current(parsed);
+    };
     const onFocus = () => {
       workspaceStore.setActivePane("inspector");
       workspaceStore.setVimMode("INSERT");
@@ -277,16 +344,26 @@ function DesktopGuest({ threadId, bridge, config, configReady, tab, shown, updat
     };
     guest.addEventListener("did-attach", onDidAttach);
     guest.addEventListener("dom-ready", onDomReady);
+    guest.addEventListener("did-navigate", onDidNavigate);
+    guest.addEventListener("did-finish-load", onDidNavigate);
+    guest.addEventListener("console-message", onConsoleMessage);
     guest.addEventListener("focus", onFocus);
     guest.addEventListener("blur", onBlur);
     return () => {
       guest.removeEventListener("did-attach", onDidAttach);
       guest.removeEventListener("dom-ready", onDomReady);
+      guest.removeEventListener("did-navigate", onDidNavigate);
+      guest.removeEventListener("did-finish-load", onDidNavigate);
+      guest.removeEventListener("console-message", onConsoleMessage);
       guest.removeEventListener("focus", onFocus);
       guest.removeEventListener("blur", onBlur);
       if (document.activeElement === guest) onBlur();
     };
-  }, [bridge, id]);
+  }, [bridge, id, syncVimium]);
+
+  useEffect(() => {
+    if (registered) syncVimium(guestRef.current, vimiumEnabled);
+  }, [registered, vimiumEnabled, syncVimium]);
 
   useEffect(() => {
     if (registered) void bridge.setShown?.(id, shown).catch(report);
@@ -328,6 +405,7 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
   const [tabs, setTabs] = useState<Tab[]>(() => [makeTab()]);
   const [activeTabId, select] = useState<string>(() => tabs[0]?.tabId ?? "");
   const [draft, setDraft] = useState<string | null>(null);
+  const [vimiumEnabled, setVimiumEnabled] = useState<boolean>(loadBrowserVimiumEnabled);
   const input = useRef<HTMLInputElement>(null);
   const tab = tabs.find(item => item.tabId === activeTabId || item.serverTabId === activeTabId) ?? tabs[0];
 
@@ -632,18 +710,44 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
         {control("Capture screenshot", <Camera size={14}/>, desktop.captureScreenshot && captureScreenshot)}
         {control("DevTools", <CodeXml size={14}/>, desktop.openDevTools && (() => desktop.openDevTools?.(id)))}
       </>}
-      <button
-        type="button"
-        title="Release browser focus: Shift+Esc (Inspector NORMAL), Ctrl+h (Chat), Ctrl+l (URL bar)"
-        onClick={() => {
-          (document.activeElement as HTMLElement | null)?.blur?.();
-          workspaceStore.setVimMode("NORMAL");
-          workspaceStore.setActivePane(workspaceStore.getState().lastThreadPane);
-        }}
-        className="ml-auto rounded border border-[var(--border)] bg-[var(--bg-app)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)] hover:text-[var(--accent)] hover:border-[var(--accent)]/60 cursor-pointer"
-      >
-        Shift+Esc · Ctrl+h
-      </button>
+      <div className="ml-auto flex items-center gap-1">
+        {desktop && (
+          <button
+            type="button"
+            aria-pressed={vimiumEnabled}
+            title={
+              vimiumEnabled
+                ? "Browser Vimium ON (f/F hints · j/k/d/u/gg/G scroll · H/L history · gi input · i pass-through · ? help). Click to disable."
+                : "Browser Vimium OFF. Click to enable in-page Vimium navigation."
+            }
+            onClick={() => {
+              const next = !vimiumEnabled;
+              setVimiumEnabled(next);
+              saveBrowserVimiumEnabled(next);
+              workspaceStore.pushToast(next ? "Browser Vimium enabled" : "Browser Vimium disabled", "info");
+            }}
+            className={`rounded border px-1.5 py-0.5 font-mono text-[10px] transition-colors cursor-pointer ${
+              vimiumEnabled
+                ? "border-[var(--accent)]/60 bg-[var(--accent-soft)]/50 text-[var(--accent)]"
+                : "border-[var(--border)] bg-[var(--bg-app)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            Vim {vimiumEnabled ? "ON" : "OFF"}
+          </button>
+        )}
+        <button
+          type="button"
+          title="Release browser focus: Shift+Esc (Inspector NORMAL), Ctrl+h (Chat), Ctrl+l (URL bar)"
+          onClick={() => {
+            (document.activeElement as HTMLElement | null)?.blur?.();
+            workspaceStore.setVimMode("NORMAL");
+            workspaceStore.setActivePane(workspaceStore.getState().lastThreadPane);
+          }}
+          className="rounded border border-[var(--border)] bg-[var(--bg-app)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)] hover:text-[var(--accent)] hover:border-[var(--accent)]/60 cursor-pointer"
+        >
+          Shift+Esc · Ctrl+h
+        </button>
+      </div>
     </div>
     {tab.error && <div role="alert" className="break-words px-3 py-2 text-[var(--red)]">{tab.error}</div>}
     <div className="min-h-0 flex-1 overflow-auto">
@@ -657,6 +761,30 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
       </div>}
       {tabs.map(item => (desktop || item.url) && <div key={item.runtimeTabId} className="h-full" hidden={item !== tab || !item.url}>
         {desktop ? <DesktopGuest threadId={threadId} bridge={desktop} tab={item} config={config} configReady={configReady} shown={active && item === tab}
+          vimiumEnabled={vimiumEnabled}
+          onVimiumAction={msg => {
+            if (msg.type === "openTab") open(msg.url, msg.background);
+            else if (msg.type === "focusUrl") {
+              workspaceStore.setActivePane("inspector");
+              input.current?.focus();
+            } else if (msg.type === "newTab") {
+              open();
+              workspaceStore.setActivePane("inspector");
+              setTimeout(() => input.current?.focus(), 0);
+            } else if (msg.type === "closeTab") {
+              close(item);
+            } else if (msg.type === "prevTab" || msg.type === "nextTab") {
+              if (tabs.length > 1) {
+                const idx = tabs.indexOf(item);
+                const nextIdx = (idx + (msg.type === "nextTab" ? 1 : -1) + tabs.length) % tabs.length;
+                select(tabs[nextIdx]!.tabId);
+              }
+            } else if (msg.type === "hardReload") {
+              void desktop.hardReload?.(item.runtimeTabId);
+            } else if (msg.type === "toast") {
+              workspaceStore.pushToast(msg.text, "info");
+            }
+          }}
           update={update} open={open}/> :
           <iframe key={item.revision} title={item.title || "Preview"} className="h-full w-full border-0 bg-white"
             sandbox="allow-scripts allow-same-origin allow-forms allow-popups" src={item.url}
