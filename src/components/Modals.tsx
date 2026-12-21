@@ -437,12 +437,15 @@ export const ModelPickerModal: React.FC<{
 }> = ({ open, serverConfig, thread, onClose }) => {
   const [query, setQuery] = useState("");
   const [cursor, setCursor] = useState(0);
+  const [focusPane, setFocusPane] = useState<"models" | "options">("models");
+  const [optionCursor, setOptionCursor] = useState(0);
   const [activeTab, setActiveTab] = useState<string>("favorites");
   const [favoriteOverrides, setFavoriteOverrides] = useState<FavoriteOverrideMap>(() => loadFavoriteOverrides());
   const [runtimeMenuOpen, setRuntimeMenuOpen] = useState(false);
   const [draft, setDraft] = useState<Record<string, Record<string, unknown>>>({});
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const optionsRef = useRef<HTMLDivElement | null>(null);
 
   const enabledProviders: ServerProviderInfo[] = (serverConfig?.providers ?? []).filter(
     (p) => p.enabled !== false && p.models.length > 0,
@@ -503,6 +506,8 @@ export const ModelPickerModal: React.FC<{
     if (!open) return;
     setQuery("");
     setDraft({});
+    setFocusPane("models");
+    setOptionCursor(0);
     setRuntimeMenuOpen(false);
     // Open on Favorites when the user has favorites, otherwise the current thread's provider
     const initialTab =
@@ -542,6 +547,12 @@ export const ModelPickerModal: React.FC<{
     el?.scrollIntoView({ block: "nearest" });
   }, [open, clampedCursor, visibleEntries.length, activeTab]);
 
+  useEffect(() => {
+    if (!open || focusPane !== "options" || !optionsRef.current) return;
+    const el = optionsRef.current.querySelector<HTMLElement>(`[data-option-idx="${optionCursor}"]`);
+    el?.scrollIntoView({ block: "nearest" });
+  }, [open, focusPane, optionCursor]);
+
   if (!open) return null;
 
   const selected = visibleEntries[clampedCursor] ?? allEntries.find(
@@ -576,6 +587,7 @@ export const ModelPickerModal: React.FC<{
     const next = railTabs[(((idx + direction) % railTabs.length) + railTabs.length) % railTabs.length]!;
     setActiveTab(next);
     setCursor(0);
+    setFocusPane("models");
   };
 
   // Partition options: primary thinking/reasoning option at top, extras below
@@ -584,6 +596,74 @@ export const ModelPickerModal: React.FC<{
     selectedOptions.find((o) => o.role === "reasoning" || /reason|think|effort/i.test(o.id)) ??
     selectedOptions[0];
   const extraOpts = selectedOptions.filter((o) => o !== primaryOpt);
+
+  type FlatOptionRow = {
+    index: number;
+    optId: string;
+    value: unknown;
+    label: string;
+    description?: string;
+    pressed: boolean;
+  };
+  const primaryChoices: FlatOptionRow[] =
+    primaryOpt && selected
+      ? optionChoices(primaryOpt, selected.selection.options?.[primaryOpt.id]).map((c, i) => ({
+          index: i,
+          optId: primaryOpt.id,
+          ...c,
+        }))
+      : [];
+  let runningOptIdx = primaryChoices.length;
+  const extraOptionGroups =
+    selected
+      ? extraOpts.map((opt) => ({
+          opt,
+          choices: optionChoices(opt, selected.selection.options?.[opt.id]).map((c) => ({
+            index: runningOptIdx++,
+            optId: opt.id,
+            ...c,
+          })),
+        }))
+      : [];
+  const flatOptionRows: FlatOptionRow[] = [
+    ...primaryChoices,
+    ...extraOptionGroups.flatMap((g) => g.choices),
+  ];
+  const clampedOptionCursor = Math.min(optionCursor, Math.max(0, flatOptionRows.length - 1));
+
+  const chooseOption = (optId: string, value: unknown, closeAfter: boolean) => {
+    if (!selected) return;
+    const patch = { [optId]: value };
+    setDraft((prev) => ({
+      ...prev,
+      [selected.key]: { ...prev[selected.key], ...patch },
+    }));
+    if (closeAfter) {
+      applyEntry(selected, patch, true);
+      return;
+    }
+    // Apply immediately if editing the currently active model
+    const isActiveModel =
+      thread?.modelSelection?.model === selected.selection.model &&
+      (thread.modelSelection.instanceId ?? thread.providerInstanceId) === selected.providerId;
+    if (isActiveModel) {
+      applyEntry(selected, patch, false);
+    }
+  };
+
+  const focusModelsPane = () => {
+    setFocusPane("models");
+    inputRef.current?.focus({ preventScroll: true });
+  };
+
+  const focusOptionsPane = () => {
+    if (!selected || flatOptionRows.length === 0) return;
+    const activePrimaryIdx = primaryChoices.findIndex((c) => c.pressed);
+    const activeAnyIdx = flatOptionRows.findIndex((c) => c.pressed);
+    setOptionCursor(activePrimaryIdx >= 0 ? activePrimaryIdx : activeAnyIdx >= 0 ? activeAnyIdx : 0);
+    setFocusPane("options");
+    requestAnimationFrame(() => optionsRef.current?.focus({ preventScroll: true }));
+  };
 
   const currentRuntimeMode = (thread?.runtimeMode as RuntimeMode | undefined) ?? modes[0] ?? "full-access";
 
@@ -669,15 +749,30 @@ export const ModelPickerModal: React.FC<{
                 ref={inputRef}
                 type="text"
                 value={query}
+                onFocus={() => setFocusPane("models")}
                 onChange={(e) => {
                   setQuery(e.target.value);
                   setCursor(0);
+                  setFocusPane("models");
                 }}
                 onKeyDown={(e) => {
                   if (e.nativeEvent.isComposing) return;
                   if (e.key === "Tab") {
                     e.preventDefault();
                     cycleRailTab(e.shiftKey ? -1 : 1);
+                    return;
+                  }
+                  const atQueryEnd =
+                    !query ||
+                    (e.currentTarget.selectionStart === query.length &&
+                      e.currentTarget.selectionEnd === query.length);
+                  if (
+                    ((e.key === "ArrowRight" && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey && atQueryEnd) ||
+                      (e.ctrlKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === "l")) &&
+                    flatOptionRows.length > 0
+                  ) {
+                    e.preventDefault();
+                    focusOptionsPane();
                     return;
                   }
                   if (e.ctrlKey && !e.altKey && !e.metaKey && /^[1-9]$/.test(e.key)) {
@@ -722,12 +817,18 @@ export const ModelPickerModal: React.FC<{
                 <div
                   key={entry.key}
                   data-model-idx={idx}
-                  onMouseEnter={() => setCursor(idx)}
+                  onMouseEnter={() => {
+                    if (focusPane === "models") setCursor(idx);
+                  }}
                   onClick={() => applyEntry(entry)}
                   role="button"
                   tabIndex={-1}
                   className={`group w-full min-w-0 px-2.5 py-2 rounded-lg flex items-center gap-2.5 transition-colors cursor-pointer ${
-                    isFocused ? "bg-[var(--bg-active)]" : "hover:bg-[var(--bg-hover)]/70"
+                    isFocused
+                      ? focusPane === "models"
+                        ? "bg-[var(--bg-active)]"
+                        : "bg-[var(--bg-elevated)]/80"
+                      : "hover:bg-[var(--bg-hover)]/70"
                   }`}
                 >
                   <ProviderGlyph
@@ -792,9 +893,79 @@ export const ModelPickerModal: React.FC<{
         </div>
 
         {/* Column 3: Right Options Panel (Thinking Level / Reasoning / Extras) */}
-        <div className="w-[204px] shrink-0 min-h-0 border-l border-[var(--border)] flex flex-col">
+        <div
+          ref={optionsRef}
+          tabIndex={-1}
+          role="listbox"
+          aria-label={primaryOpt?.label ?? "Model options"}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
+            if (e.key === "Tab") {
+              e.preventDefault();
+              cycleRailTab(e.shiftKey ? -1 : 1);
+              inputRef.current?.focus({ preventScroll: true });
+              return;
+            }
+            if (
+              e.key === "ArrowLeft" ||
+              (!e.ctrlKey && !e.altKey && !e.metaKey && (e.key === "h" || e.key === "/")) ||
+              (e.ctrlKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === "h")
+            ) {
+              e.preventDefault();
+              focusModelsPane();
+              return;
+            }
+            if (e.ctrlKey && !e.altKey && !e.metaKey && /^[1-9]$/.test(e.key)) {
+              const target = favoriteEntries[Number(e.key) - 1];
+              if (target) {
+                e.preventDefault();
+                applyEntry(target);
+              }
+              return;
+            }
+            if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === "s") {
+              e.preventDefault();
+              if (selected) toggleFavorite(selected);
+              return;
+            }
+            const plain = !e.ctrlKey && !e.altKey && !e.metaKey;
+            const step =
+              pickerStep(e) || (plain && e.key === "j" ? 1 : plain && e.key === "k" ? -1 : 0);
+            if (step) {
+              e.preventDefault();
+              setOptionCursor(Math.max(0, Math.min(flatOptionRows.length - 1, clampedOptionCursor + step)));
+              return;
+            }
+            if (e.key === "Home" || (plain && e.key === "g")) {
+              e.preventDefault();
+              setOptionCursor(0);
+              return;
+            }
+            if (e.key === "End" || (plain && e.key === "G")) {
+              e.preventDefault();
+              setOptionCursor(Math.max(0, flatOptionRows.length - 1));
+              return;
+            }
+            if (e.key === "Enter" || e.key === " ") {
+              const target = flatOptionRows[clampedOptionCursor];
+              if (target) {
+                e.preventDefault();
+                chooseOption(target.optId, target.value, e.key === "Enter");
+              }
+            }
+          }}
+          className={`w-[204px] shrink-0 min-h-0 border-l flex flex-col outline-none transition-colors ${
+            focusPane === "options"
+              ? "border-[var(--border-focus)]/80 bg-[var(--bg-sidebar)]/25"
+              : "border-[var(--border)]"
+          }`}
+        >
           <div className="px-3.5 py-2.5 border-b border-[var(--border)] flex items-baseline justify-between gap-2 shrink-0">
-            <span className="text-[12px] font-medium text-[var(--text-secondary)] truncate">
+            <span
+              className={`text-[12px] font-medium truncate ${
+                focusPane === "options" ? "text-[var(--accent)]" : "text-[var(--text-secondary)]"
+              }`}
+            >
               {primaryOpt?.label ?? (primaryOpt?.id ? primaryOpt.id : "Options")}
             </span>
             {selected && (
@@ -807,38 +978,37 @@ export const ModelPickerModal: React.FC<{
           <div className="flex-1 overflow-y-auto p-1.5 space-y-2">
             {primaryOpt && selected ? (
               <div className="space-y-0.5">
-                {optionChoices(primaryOpt, selected.selection.options?.[primaryOpt.id]).map(
-                  ({ value, label, description, pressed }) => (
+                {primaryChoices.map(({ index, optId, value, label, description, pressed }) => {
+                  const isFocused = focusPane === "options" && index === clampedOptionCursor;
+                  return (
                     <button
                       key={String(value)}
+                      data-option-idx={index}
                       type="button"
+                      role="option"
+                      aria-selected={pressed}
                       title={description}
+                      onMouseEnter={() => {
+                        if (focusPane === "options") setOptionCursor(index);
+                      }}
                       onClick={() => {
-                        const patch = { [primaryOpt.id]: value };
-                        setDraft((prev) => ({
-                          ...prev,
-                          [selected.key]: { ...prev[selected.key], ...patch },
-                        }));
-                        // Apply immediately if editing the currently active model
-                        const isActiveModel =
-                          thread?.modelSelection?.model === selected.selection.model &&
-                          (thread.modelSelection.instanceId ?? thread.providerInstanceId) === selected.providerId;
-                        if (isActiveModel) {
-                          applyEntry(selected, patch, false);
-                        }
+                        setOptionCursor(index);
+                        chooseOption(optId, value, false);
                         inputRef.current?.focus({ preventScroll: true });
                       }}
                       className={`w-full px-2.5 py-1.5 rounded-lg text-left text-[13px] flex items-center justify-between gap-2 transition-colors cursor-pointer ${
-                        pressed
-                          ? "bg-[var(--bg-elevated)] text-[var(--text-primary)] font-medium"
-                          : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]/70"
+                        isFocused
+                          ? "bg-[var(--bg-active)] text-[var(--text-primary)] font-medium ring-1 ring-[var(--border-focus)]/80"
+                          : pressed
+                            ? "bg-[var(--bg-elevated)] text-[var(--text-primary)] font-medium"
+                            : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]/70"
                       }`}
                     >
                       <span className="truncate">{label}</span>
                       {pressed && <Check className="w-3.5 h-3.5 text-[var(--text-secondary)] shrink-0" />}
                     </button>
-                  ),
-                )}
+                  );
+                })}
               </div>
             ) : (
               <div className="px-2.5 py-4 text-[11.5px] text-[var(--text-muted)]">
@@ -846,43 +1016,43 @@ export const ModelPickerModal: React.FC<{
               </div>
             )}
 
-            {selected && extraOpts.map((opt) => (
+            {selected && extraOptionGroups.map(({ opt, choices }) => (
               <div key={opt.id} className="pt-2 border-t border-[var(--border)]/70 space-y-1">
                 <div className="px-2 text-[10.5px] font-medium text-[var(--text-muted)]">
                   {opt.label ?? opt.id}
                 </div>
                 <div className="space-y-0.5">
-                  {optionChoices(opt, selected.selection.options?.[opt.id]).map(
-                    ({ value, label, description, pressed }) => (
+                  {choices.map(({ index, optId, value, label, description, pressed }) => {
+                    const isFocused = focusPane === "options" && index === clampedOptionCursor;
+                    return (
                       <button
                         key={String(value)}
+                        data-option-idx={index}
                         type="button"
+                        role="option"
+                        aria-selected={pressed}
                         title={description}
+                        onMouseEnter={() => {
+                          if (focusPane === "options") setOptionCursor(index);
+                        }}
                         onClick={() => {
-                          const patch = { [opt.id]: value };
-                          setDraft((prev) => ({
-                            ...prev,
-                            [selected.key]: { ...prev[selected.key], ...patch },
-                          }));
-                          const isActiveModel =
-                            thread?.modelSelection?.model === selected.selection.model &&
-                            (thread.modelSelection.instanceId ?? thread.providerInstanceId) === selected.providerId;
-                          if (isActiveModel) {
-                            applyEntry(selected, patch, false);
-                          }
+                          setOptionCursor(index);
+                          chooseOption(optId, value, false);
                           inputRef.current?.focus({ preventScroll: true });
                         }}
                         className={`w-full px-2.5 py-1 rounded-md text-left text-[12px] flex items-center justify-between gap-2 transition-colors cursor-pointer ${
-                          pressed
-                            ? "bg-[var(--bg-elevated)] text-[var(--text-primary)] font-medium"
-                            : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]/70"
+                          isFocused
+                            ? "bg-[var(--bg-active)] text-[var(--text-primary)] font-medium ring-1 ring-[var(--border-focus)]/80"
+                            : pressed
+                              ? "bg-[var(--bg-elevated)] text-[var(--text-primary)] font-medium"
+                              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]/70"
                         }`}
                       >
                         <span className="truncate">{label}</span>
                         {pressed && <Check className="w-3 h-3 text-[var(--text-secondary)] shrink-0" />}
                       </button>
-                    ),
-                  )}
+                    );
+                  })}
                 </div>
               </div>
             ))}
@@ -898,6 +1068,12 @@ export const ModelPickerModal: React.FC<{
               Tab
             </kbd>{" "}
             Provider
+          </span>
+          <span>
+            <kbd className="px-1 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border)] font-mono text-[10px]">
+              ←/→
+            </kbd>{" "}
+            Options
           </span>
           <span>
             <kbd className="px-1 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border)] font-mono text-[10px]">
