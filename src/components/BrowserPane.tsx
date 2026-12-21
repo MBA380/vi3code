@@ -15,7 +15,13 @@ import {
 } from "../vim/browserVimium";
 
 const BROWSER_VIMIUM_STORAGE_KEY = "vi3code.browserVimium";
-const BROWSER_VIMIUM_SCRIPT = buildBrowserVimiumScript();
+const BROWSER_VIMIUM_TOKEN =
+  typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `vi3-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+const BROWSER_VIMIUM_SCRIPT = buildBrowserVimiumScript(BROWSER_VIMIUM_TOKEN);
+const ENSURE_BROWSER_VIMIUM_SCRIPT =
+  `if (!window.__vi3Vimium) { ${BROWSER_VIMIUM_SCRIPT} }`;
 
 function loadBrowserVimiumEnabled(): boolean {
   try {
@@ -220,6 +226,7 @@ function DesktopGuest({
   const revision = useRef(tab.revision);
   const attachedIdRef = useRef<number | undefined>(undefined);
   const guestRef = useRef<ElectronWebviewElement | null>(null);
+  const lastConsumedFocusNonceRef = useRef(focusNonce);
   const sessionRef = useRef(tab.session);
   const serverTabIdRef = useRef(tab.serverTabId);
   const vimiumEnabledRef = useRef(vimiumEnabled);
@@ -231,9 +238,10 @@ function DesktopGuest({
   onFocusChangeRef.current = onFocusChange;
   onVimiumActionRef.current = onVimiumAction;
 
-  const syncVimium = useCallback((guest: ElectronWebviewElement | null, enabled: boolean) => {
+  const syncVimium = useCallback((guest: ElectronWebviewElement | null, enabled: boolean, onlyIfMissing = false) => {
     if (!guest?.isConnected || typeof guest.executeJavaScript !== "function") return;
-    void guest.executeJavaScript(enabled ? BROWSER_VIMIUM_SCRIPT : DESTROY_BROWSER_VIMIUM_SCRIPT).catch(() => {});
+    const code = enabled ? (onlyIfMissing ? ENSURE_BROWSER_VIMIUM_SCRIPT : BROWSER_VIMIUM_SCRIPT) : DESTROY_BROWSER_VIMIUM_SCRIPT;
+    void guest.executeJavaScript(code).catch(() => {});
   }, []);
   useEffect(() => {
     if (!initialUrl && tab.url) {
@@ -333,15 +341,15 @@ function DesktopGuest({
     const onDidAttach = () => { void register(false); };
     const onDomReady = () => {
       void register(true);
-      syncVimium(guest, vimiumEnabledRef.current);
+      syncVimium(guest, vimiumEnabledRef.current, false);
     };
     const onDidNavigate = () => {
-      if (vimiumEnabledRef.current) syncVimium(guest, true);
+      if (vimiumEnabledRef.current) syncVimium(guest, true, true);
     };
     const onConsoleMessage = (event: Event) => {
       const msg = (event as Event & { message?: unknown }).message;
       if (typeof msg !== "string") return;
-      const parsed = parseBrowserVimiumMessage(msg);
+      const parsed = parseBrowserVimiumMessage(msg, BROWSER_VIMIUM_TOKEN);
       if (parsed) onVimiumActionRef.current(parsed);
     };
     const onFocus = () => {
@@ -379,8 +387,15 @@ function DesktopGuest({
   }, [registered, vimiumEnabled, syncVimium]);
 
   useEffect(() => {
-    if (focusNonce === 0 || !shown) return;
-    guestRef.current?.focus();
+    if (!shown) {
+      // Advance consumed nonce while hidden so switching back to this tab later never steals focus.
+      lastConsumedFocusNonceRef.current = focusNonce;
+      return;
+    }
+    if (focusNonce === 0 || focusNonce === lastConsumedFocusNonceRef.current) return;
+    lastConsumedFocusNonceRef.current = focusNonce;
+    const raf = requestAnimationFrame(() => guestRef.current?.focus());
+    return () => cancelAnimationFrame(raf);
   }, [focusNonce, shown]);
 
   useEffect(() => {
@@ -435,9 +450,18 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
   const tab = tabs.find(item => item.tabId === activeTabId || item.serverTabId === activeTabId) ?? tabs[0];
 
   // Clear guest focus indicator when switching tabs or leaving the browser pane.
+  // Do NOT depend on tab?.url: redirects/SPAs change tab.url while the webview stays focused.
   useEffect(() => {
+    if (!active && guestFocused) {
+      if (document.activeElement?.tagName === "WEBVIEW") {
+        (document.activeElement as HTMLElement).blur();
+      }
+      if (workspaceStore.getState().vimMode === "INSERT") {
+        workspaceStore.setVimMode("NORMAL");
+      }
+    }
     setGuestFocused(false);
-  }, [activeTabId, active, tab?.url]);
+  }, [activeTabId, active]);
 
   // Register Electron webview forwarded shortcuts so Shift+Esc / Alt+Esc / Ctrl+h / Ctrl+l
   // pull keyboard focus reliably out of the guest <webview> process back to vi3code.
@@ -445,6 +469,7 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
     if (!active || !desktopPreview?.setForwardedShortcuts) return;
     void desktopPreview.setForwardedShortcuts(BROWSER_FORWARDED_SHORTCUTS).catch(() => {});
     const unsubMenu = window.desktopBridge?.onMenuAction?.((action) => {
+      if (workspaceStore.getState().activeModal !== null) return;
       if (action === "workspace.focusNext") {
         (document.activeElement as HTMLElement | null)?.blur?.();
         setGuestFocused(false);
@@ -476,11 +501,19 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
       if (disposed || ("snapshot" in event ? event.snapshot.threadId : event.threadId) !== threadId) return;
       if (!loaded) { queued.push(event); return; }
       if (event.type === "closed") {
+        const curr = tabsRef.current;
+        const closedIdx = curr.findIndex(item => item.serverTabId === event.tabId);
+        const wasActive = closedIdx >= 0 && (curr[closedIdx]!.tabId === activeTabId || curr[closedIdx]!.serverTabId === activeTabId);
         const blank = makeTab();
+        const nextList = curr.filter(item => item.serverTabId !== event.tabId);
+        if (!nextList.length) nextList.push(blank);
         setTabs(items => {
           const remaining = items.filter(item => item.serverTabId !== event.tabId);
           return remaining.length ? remaining : [blank];
         });
+        if (wasActive) {
+          select(nextList[Math.min(closedIdx, nextList.length - 1)]!.tabId);
+        }
       } else if (event.type === "failed") {
         setTabs(items => items.map(item => item.serverTabId === event.tabId ? {
           ...item, loading: false, error: event.description || "Navigation failed",
@@ -640,11 +673,15 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
     if (!background) select(next.tabId);
   }, [threadId]);
 
-  const navigate = useCallback((raw: string) => {
+  const navigate = useCallback((raw: string): boolean => {
     const url = address(raw);
-    if (!url) return report("Enter an HTTP or HTTPS address.");
+    if (!url) {
+      report("Enter an HTTP or HTTPS address.");
+      return false;
+    }
     if (tab) update(tab.runtimeTabId, visit(tab, url, threadId));
     else open(url);
+    return true;
   }, [tab, threadId, update, open]);
 
   const consumed = useRef<string | null>(null);
@@ -665,16 +702,41 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
     return () => { if (field && document.activeElement === field) field.blur(); };
   }, [!!tab]);
 
-  function close(item: Tab) {
-    const remaining = tabs.filter(other => other !== item);
-    if (!remaining.length) remaining.push(makeTab());
-    setTabs(remaining);
-    if (item === tab) select(remaining[Math.min(tabs.indexOf(item), remaining.length - 1)].tabId);
+  const close = useCallback((item: Tab) => {
+    const curr = tabsRef.current;
+    const idx = curr.findIndex(other => other.runtimeTabId === item.runtimeTabId);
+    const blank = makeTab();
+    setTabs(items => {
+      const remaining = items.filter(other => other.runtimeTabId !== item.runtimeTabId);
+      return remaining.length ? remaining : [blank];
+    });
+    if (item.tabId === activeTabId || (item.serverTabId && item.serverTabId === activeTabId)) {
+      const remaining = curr.filter(other => other.runtimeTabId !== item.runtimeTabId);
+      const next = remaining.length ? remaining[Math.min(Math.max(0, idx), remaining.length - 1)]! : blank;
+      select(next.tabId);
+    }
     const backend = workspaceStore.getBackend();
-    if (threadId) void item.session?.then(session => {
-      if (session) return backend?.closePreviewSession(threadId, session.tabId);
-    }).catch(report);
-  }
+    if (!threadId || !backend) return;
+    if (item.serverTabId) {
+      void backend.closePreviewSession(threadId, item.serverTabId).catch(report);
+    } else if (item.session) {
+      void item.session.then(session => {
+        if (session) return backend.closePreviewSession(threadId, session.tabId);
+      }).catch(report);
+    }
+  }, [activeTabId, threadId]);
+
+  const switchTab = useCallback((delta: -1 | 1, focusPageIfLoaded = false) => {
+    const curr = tabsRef.current;
+    if (curr.length <= 1) return;
+    const idx = curr.findIndex(t => t.tabId === activeTabId || t.serverTabId === activeTabId);
+    const base = idx >= 0 ? idx : 0;
+    const target = curr[(base + delta + curr.length) % curr.length]!;
+    select(target.tabId);
+    if (focusPageIfLoaded && target.url && desktopPreview) {
+      setGuestFocusNonce(n => n + 1);
+    }
+  }, [activeTabId, desktopPreview]);
 
   // Vim keyboard navigation for the Browser pane in NORMAL mode (including the New Tab landing page).
   useEffect(() => {
@@ -730,20 +792,18 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
           consume();
           close(tab);
           return;
+        case "h":
         case "J":
-        case "[":
-          if (tabs.length > 1) {
+          if (tabsRef.current.length > 1) {
             consume();
-            const idx = tabs.indexOf(tab);
-            select(tabs[(idx - 1 + tabs.length) % tabs.length]!.tabId);
+            switchTab(-1, false);
           }
           return;
+        case "l":
         case "K":
-        case "]":
-          if (tabs.length > 1) {
+          if (tabsRef.current.length > 1) {
             consume();
-            const idx = tabs.indexOf(tab);
-            select(tabs[(idx + 1) % tabs.length]!.tabId);
+            switchTab(1, false);
           }
           return;
         case "v":
@@ -802,13 +862,6 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
             setLandingIdx(0);
           }
           return;
-        case "l":
-          if (isLanding) {
-            consume();
-            const url = quickLinks[Math.min(landingIdx, quickLinks.length - 1)];
-            if (url) navigate(url);
-          }
-          return;
         case "H":
           if (!isLanding && tab.canGoBack) {
             consume();
@@ -861,7 +914,7 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [active, tab, tabs, guestFocused, urlFocused, landingIdx, vimiumEnabled, desktopPreview, open, navigate, update]);
+  }, [active, tab, guestFocused, urlFocused, landingIdx, vimiumEnabled, desktopPreview, open, close, switchTab, navigate, update]);
 
   if (!tab) return <div className="p-4">Loading browser…</div>;
   const id = tab.runtimeTabId;
@@ -944,8 +997,7 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
     </div>
     <form className="flex shrink-0 items-center gap-0.5 p-1" onSubmit={event => {
       event.preventDefault();
-      navigate(draft ?? tab.url);
-      input.current?.blur();
+      if (navigate(draft ?? tab.url)) input.current?.blur();
     }}>
       {control("Back", <ArrowLeft size={15}/>, tab.canGoBack ? () => move(-1) : undefined)}
       {control("Forward", <ArrowRight size={15}/>, tab.canGoForward ? () => move(1) : undefined)}
@@ -1036,8 +1088,8 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
         ) : active ? (
           <span className="truncate">
             {!tab.url
-              ? "NEW TAB · j/k move · Enter open · o URL · 1-4"
-              : "BROWSER · i/Enter page · o URL · J/K tabs"}
+              ? "NEW TAB · h/l tabs · j/k move · Enter open · o URL"
+              : "BROWSER · h/l tabs · i/Enter page · o URL"}
           </span>
         ) : (
           <span className="truncate">Browser unfocused · gb to focus</span>
@@ -1111,10 +1163,10 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
           );
         })}
         <div className="mt-4 flex flex-wrap gap-x-3 gap-y-1 font-mono text-[10px] text-[var(--text-muted)]">
+          <span><kbd className="rounded border border-[var(--border)] bg-[var(--bg-elevated)] px-1">h/l</kbd> Switch tabs</span>
           <span><kbd className="rounded border border-[var(--border)] bg-[var(--bg-elevated)] px-1">o</kbd> URL bar</span>
           <span><kbd className="rounded border border-[var(--border)] bg-[var(--bg-elevated)] px-1">t</kbd> New tab</span>
           <span><kbd className="rounded border border-[var(--border)] bg-[var(--bg-elevated)] px-1">x</kbd> Close tab</span>
-          <span><kbd className="rounded border border-[var(--border)] bg-[var(--bg-elevated)] px-1">J/K</kbd> Switch tabs</span>
         </div>
       </div>}
       {tabs.map(item => (desktop || item.url) && <div key={item.runtimeTabId} className="h-full" hidden={item !== tab || !item.url}>
@@ -1134,11 +1186,7 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
             } else if (msg.type === "closeTab") {
               close(item);
             } else if (msg.type === "prevTab" || msg.type === "nextTab") {
-              if (tabs.length > 1) {
-                const idx = tabs.indexOf(item);
-                const nextIdx = (idx + (msg.type === "nextTab" ? 1 : -1) + tabs.length) % tabs.length;
-                select(tabs[nextIdx]!.tabId);
-              }
+              switchTab(msg.type === "nextTab" ? 1 : -1, true);
             } else if (msg.type === "hardReload") {
               void desktop.hardReload?.(item.runtimeTabId);
             } else if (msg.type === "toast") {

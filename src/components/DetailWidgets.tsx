@@ -155,6 +155,7 @@ export function MachineLoad() {
   const backend = useConnectedBackend();
   const [sample, setSample] = useState<HostResources>();
   useEffect(() => {
+    setSample(undefined);
     if (!backend?.getHostResources) return;
     let disposed = false,
       pending = false;
@@ -183,10 +184,15 @@ export function MachineLoad() {
   const { totalMemoryBytes, availableMemoryBytes, cpuUtilization } = sample;
   const disks = sample.disks ?? [];
   const primary = disks.find((d) => d.isT3Storage);
-  const diskTotal =
-    sample.diskTotalBytes ?? primary?.totalBytes ?? disks.reduce((sum, d) => sum + d.totalBytes, 0);
-  const diskFree =
-    sample.diskFreeBytes ?? primary?.freeBytes ?? disks.reduce((sum, d) => sum + d.freeBytes, 0);
+  const [diskTotal, diskFree] =
+    sample.diskTotalBytes != null && sample.diskFreeBytes != null
+      ? [sample.diskTotalBytes, sample.diskFreeBytes]
+      : primary
+        ? [primary.totalBytes, primary.freeBytes]
+        : [
+            disks.reduce((sum, d) => sum + d.totalBytes, 0),
+            disks.reduce((sum, d) => sum + d.freeBytes, 0),
+          ];
   const capacity = (name: string, total: number, free: number) => {
     const amount = total > 0 ? percent((100 * (total - free)) / total) : null;
     const gb = (n: number) => (n / 1024 ** 3).toFixed(1) + " GiB";
@@ -386,19 +392,18 @@ export function Repositories({
 export function Servers({ threadId }: { threadId: string }) {
   const backend = useConnectedBackend();
   const [servers, setServers] = useState<ThreadServer[]>([]);
-  useEffect(
-    () =>
-      backend?.subscribeServers?.((all) =>
-        setServers(all.filter((s) => s?.agent?.threadId === threadId || s?.terminal?.threadId === threadId)),
-      ),
-    [backend, threadId],
-  );
+  useEffect(() => {
+    setServers([]);
+    return backend?.subscribeServers?.((all) =>
+      setServers(all.filter((s) => s?.agent?.threadId === threadId || s?.terminal?.threadId === threadId)),
+    );
+  }, [backend, threadId]);
   if (!servers.length) return null;
   return (
     <div>
       <div className="vi-detail-title">Servers</div>
       {servers.map((s) => (
-        <div key={s.url} className="flex items-center">
+        <div key={`${s.pid ?? ""}:${s.port}:${s.url}`} className="flex items-center">
           <button
             className="vi-detail-row min-w-0"
             title={s.url}
@@ -407,7 +412,7 @@ export function Servers({ threadId }: { threadId: string }) {
             <Globe size={14} />
             <span className="truncate grow">{s.processName || "Server"}</span>:{s.port}
           </button>
-          {s.pid && backend?.stopServer && (
+          {s.pid != null && s.pid > 0 && backend?.stopServer && (
             <button
               className="vi-tool"
               title={"Stop server on port " + s.port}
@@ -429,10 +434,10 @@ export function Automations({ threadId }: { threadId: string }) {
   const backend = useConnectedBackend();
   const [tasks, setTasks] = useState<Automation[]>([]);
   const [busy, setBusy] = useState(false);
-  useEffect(
-    () => backend?.subscribeAutomations?.((list) => setTasks(list.filter((t) => t?.threadId === threadId))),
-    [backend, threadId],
-  );
+  useEffect(() => {
+    setTasks([]);
+    return backend?.subscribeAutomations?.((list) => setTasks(list.filter((t) => t?.threadId === threadId)));
+  }, [backend, threadId]);
   if (!tasks.length) return null;
   const run = async (id: string, action: "run" | "pause" | "resume") => {
     if (!backend?.changeAutomation || busy) return;

@@ -31,12 +31,21 @@ describe("browserVimium", () => {
     expect(labels).toEqual(["a", "s", "d", "f", "j", "k"]);
   });
 
-  it("parses valid host messages and ignores unrelated console output", () => {
+  it("parses valid host messages, enforces optional token, and ignores unrelated console output", () => {
     expect(parseBrowserVimiumMessage("normal page log")).toBeNull();
     expect(parseBrowserVimiumMessage(VIMIUM_MSG_PREFIX + "{invalid")).toBeNull();
     expect(parseBrowserVimiumMessage(VIMIUM_MSG_PREFIX + JSON.stringify({ type: "focusUrl" }))).toEqual({
       type: "focusUrl",
     });
+    expect(
+      parseBrowserVimiumMessage(VIMIUM_MSG_PREFIX + JSON.stringify({ type: "closeTab" }), "secret-1"),
+    ).toBeNull();
+    expect(
+      parseBrowserVimiumMessage(
+        VIMIUM_MSG_PREFIX + JSON.stringify({ type: "closeTab", token: "secret-1" }),
+        "secret-1",
+      ),
+    ).toEqual({ type: "closeTab" });
     expect(
       parseBrowserVimiumMessage(
         VIMIUM_MSG_PREFIX + JSON.stringify({ type: "openTab", url: "https://example.com", background: true }),
@@ -51,9 +60,10 @@ describe("browserVimium", () => {
   });
 
   it("builds a syntactically valid self-contained injection script", () => {
-    const script = buildBrowserVimiumScript();
+    const script = buildBrowserVimiumScript("tok-123");
     expect(() => new Function(script)).not.toThrow();
     expect(script).toContain("__vi3Vimium");
+    expect(script).toContain("tok-123");
     expect(script).toContain(VIMIUM_MSG_PREFIX);
   });
 });

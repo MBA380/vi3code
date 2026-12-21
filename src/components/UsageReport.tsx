@@ -188,7 +188,22 @@ function UsageOverview({ backend, providers, openInstalled }: Props & { openInst
   const [revision, setRevision] = useState(0);
   const [now, setNow] = useState(Date.now);
   const scroller = useRef<HTMLDivElement>(null);
+  const limitsRefreshGen = useRef(0);
+  const mountedRef = useRef(true);
   const limits = metric === "Limits";
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      limitsRefreshGen.current += 1;
+    };
+  }, []);
+  useEffect(() => {
+    limitsRefreshGen.current += 1;
+  }, [limits, backend]);
+  useEffect(() => {
+    setSummary(undefined);
+  }, [backend]);
   useEffect(() => {
     try {
       localStorage.setItem(storageKey, JSON.stringify({ metric, days }));
@@ -246,15 +261,16 @@ function UsageOverview({ backend, providers, openInstalled }: Props & { openInst
       setRevision((v) => v + 1);
       return;
     }
+    const gen = ++limitsRefreshGen.current;
     setBusy(true);
     setError("");
     try {
       await backend?.refreshUsage?.(true);
-      setNow(Date.now());
+      if (mountedRef.current && limitsRefreshGen.current === gen) setNow(Date.now());
     } catch {
-      setError("Could not refresh limits.");
+      if (mountedRef.current && limitsRefreshGen.current === gen) setError("Could not refresh limits.");
     } finally {
-      setBusy(false);
+      if (mountedRef.current && limitsRefreshGen.current === gen) setBusy(false);
     }
   }
   const names = limits

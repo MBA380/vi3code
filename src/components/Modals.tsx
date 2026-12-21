@@ -1144,6 +1144,14 @@ export const ConnectionModal: React.FC<{
   const [error, setError] = useState<string | null>(null);
   const desktopBootstrap = detectDesktopBootstrap();
 
+  useEffect(() => {
+    if (!open) return;
+    const fresh = loadSavedRemoteConfig();
+    setUrl(fresh.httpBaseUrl);
+    setToken(fresh.token);
+    setError(null);
+  }, [open]);
+
   if (!open) return null;
 
   const connectRemote = async (e: React.FormEvent) => {
@@ -1534,9 +1542,10 @@ function SearchList<T>({
           if (delta) {
             e.preventDefault();
             setCursor((c) => Math.max(0, Math.min(rows.length - 1, c + delta)));
-          } else if (e.key === "Enter" || (split && e.ctrlKey && e.key === "v")) {
+          } else if (e.key === "Enter") {
             e.preventDefault();
-            if (rows[cursor] && !disabled) choose(rows[cursor], e.key === "v");
+            const openSplit = split && (e.ctrlKey || e.metaKey || e.shiftKey);
+            if (rows[cursor] && !disabled) choose(rows[cursor], openSplit);
           }
         }}
       />
@@ -1555,7 +1564,7 @@ function SearchList<T>({
           </button>
         ))}
       </div>
-      <p className="text-[var(--text-muted)]">↑ ↓ navigate · Enter {split ? "open · Ctrl+v split" : "switch"}</p>
+      <p className="text-[var(--text-muted)]">↑ ↓ navigate · Enter {split ? "open · Ctrl+Enter split" : "switch"}</p>
     </div>
   );
 }

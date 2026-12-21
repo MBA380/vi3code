@@ -49,6 +49,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
     workspaceStore.subscribe,
     () => workspaceStore.getState().focusTerminalNonce,
   );
+  const lastConsumedTerminalNonceRef = useRef(focusTerminalNonce);
   const [sessions, setSessions] = useState<Record<string, Session>>({});
   const [metadataSource, setMetadataSource] = useState<{ backend: typeof backend; environmentId?: string }>();
   useEffect(() => {
@@ -264,12 +265,17 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
     };
   }, [ready, open, tab, threadId, cwd, activeTermId, backend]);
 
-  // Focus xterm whenever the user requests terminal focus (gt, Space t, or i/a/Enter in Inspector)
+  // Focus xterm only when a new terminal-focus request arrives while the terminal tab is active.
   useEffect(() => {
-    if (!open || tab !== "terminal" || focusTerminalNonce === 0) return;
+    if (!open || !active || tab !== "terminal") {
+      lastConsumedTerminalNonceRef.current = focusTerminalNonce;
+      return;
+    }
+    if (focusTerminalNonce === 0 || focusTerminalNonce === lastConsumedTerminalNonceRef.current) return;
+    lastConsumedTerminalNonceRef.current = focusTerminalNonce;
     const id = requestAnimationFrame(() => termRef.current?.focus());
     return () => cancelAnimationFrame(id);
-  }, [open, tab, focusTerminalNonce, ready, activeTermId]);
+  }, [open, active, tab, focusTerminalNonce, ready, activeTermId]);
 
   if (!open) return null;
   return (
@@ -396,7 +402,21 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
               Clear
             </button>
           </div>
-          <div ref={termHostRef} className="flex-1 min-h-0 w-full overflow-hidden" />
+          {session.ids.length === 0 && ready ? (
+            <div className="flex-1 flex flex-col items-center justify-center gap-2 p-4 text-xs font-mono text-[var(--text-muted)]">
+              <span>No active terminals</span>
+              <button
+                type="button"
+                className={pill}
+                disabled={!threadId}
+                onClick={() => changeSession(newTerminal)}
+              >
+                + New terminal
+              </button>
+            </div>
+          ) : (
+            <div ref={termHostRef} className="flex-1 min-h-0 w-full overflow-hidden" />
+          )}
         </div>
       )}
 
@@ -568,9 +588,16 @@ function DiffPanel({
     stats.current?.children[i]?.scrollIntoView({ block: "nearest" });
     viewer.current?.querySelector<HTMLElement>(`[data-stat="${i}"]`)?.scrollIntoView({ block: "start" });
   }
+  const maxDiffIdx = Math.max(0, (diff?.files.length ?? 1) - 1);
+  const clampedDiffCursor = Math.min(cursor, maxDiffIdx);
   useEffect(() => {
-    if (diff) jump(cursor);
-  }, [diff, cursor]);
+    if (diff && diff.files.length > 0 && cursor > maxDiffIdx) {
+      workspaceStore.setInspectorCursor(maxDiffIdx);
+    }
+  }, [diff, cursor, maxDiffIdx]);
+  useEffect(() => {
+    if (diff) jump(clampedDiffCursor);
+  }, [diff, clampedDiffCursor]);
   let header = -1;
   return (
     <div className="flex-1 min-h-0 flex flex-col font-mono text-[11px]">
@@ -596,7 +623,12 @@ function DiffPanel({
           Commit / Push {expanded ? "▴" : "▾"}
         </button>
         {expanded && (
-          <div>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void run("commit");
+            }}
+          >
             <input
               {...inputProps}
               autoFocus
@@ -605,11 +637,17 @@ function DiffPanel({
               onChange={(e) => setMessage(e.target.value)}
             />
             {(["commit", "commit_push", "commit_push_pr"] as const).map((action, i) => (
-              <button key={action} disabled={busy} className={pill} onClick={() => void run(action)}>
+              <button
+                key={action}
+                type="button"
+                disabled={busy}
+                className={pill}
+                onClick={() => void run(action)}
+              >
                 {["Commit", "Commit + Push", "Commit + Push + PR"][i]}
               </button>
             ))}
-          </div>
+          </form>
         )}
         <div>
           {(["working-tree", "branch-range", "commits"] as const).map((kind, i) => (
@@ -738,10 +776,17 @@ function FilesPanel({
   const match = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const code = useRef<HTMLDivElement>(null);
-  const selected = linked ? { path: linked, line: undefined } : rows[cursor];
+  const maxFileIdx = Math.max(0, rows.length - 1);
+  const clampedCursor = Math.min(cursor, maxFileIdx);
+  const selected = linked ? { path: linked, line: undefined } : rows[clampedCursor];
   const path = selected && !selected.directory ? selected.path : null;
   const line = selected?.line;
-  const lastCursor = useRef(cursor);
+  const lastCursor = useRef(clampedCursor);
+  useEffect(() => {
+    if (rows.length > 0 && cursor > maxFileIdx) {
+      workspaceStore.setInspectorCursor(maxFileIdx);
+    }
+  }, [rows.length, cursor, maxFileIdx]);
   useEffect(() => {
     lastCursor.current = 0;
     setLinked(null);
@@ -751,12 +796,12 @@ function FilesPanel({
     if (!grep && fileToOpen) setLinked(fileToOpen);
   }, [fileToOpen, grep]);
   useEffect(() => {
-    list.current?.children[cursor]?.scrollIntoView({ block: "nearest" });
-  }, [cursor, rows]);
+    list.current?.children[clampedCursor]?.scrollIntoView({ block: "nearest" });
+  }, [clampedCursor, rows]);
   useEffect(() => {
-    if (lastCursor.current !== cursor && workspaceStore.getState().inspectorCursor === cursor) setLinked(null);
-    lastCursor.current = cursor;
-  }, [cursor]);
+    if (lastCursor.current !== clampedCursor && rows.length > 0 && workspaceStore.getState().inspectorCursor === clampedCursor) setLinked(null);
+    lastCursor.current = clampedCursor;
+  }, [clampedCursor, rows.length]);
   useEffect(() => {
     if (!backend) return;
     let alive = true;
@@ -837,7 +882,7 @@ function FilesPanel({
           <button
             key={i}
             className={pill + " block text-left w-full truncate"}
-            aria-pressed={!linked && cursor === i}
+            aria-pressed={!linked && clampedCursor === i}
             onClick={() => {
               setLinked(null);
               if (row.directory) {

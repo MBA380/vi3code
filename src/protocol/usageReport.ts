@@ -18,18 +18,19 @@ function amounts() {
 export type Amounts = ReturnType<typeof amounts>;
 
 function accumulate(row: Amounts, b: UsageBucket) {
-  const t = b.totals;
-  row.usd += b.costUsd;
-  row.input += t.uncachedInputTokens;
-  row.cached += t.cachedInputTokens;
-  row.written += t.cacheCreationTokens;
-  row.output += t.outputTokens;
+  const t = b?.totals;
+  if (!t) return;
+  row.usd += b.costUsd || 0;
+  row.input += t.uncachedInputTokens || 0;
+  row.cached += t.cachedInputTokens || 0;
+  row.written += t.cacheCreationTokens || 0;
+  row.output += t.outputTokens || 0;
   // Reasoning is included in output, including on providers reporting cache writes.
-  row.thinking += Math.min(t.reasoningTokens, t.outputTokens);
+  row.thinking += Math.min(t.reasoningTokens || 0, t.outputTokens || 0);
   row.tokens = row.input + row.cached + row.written + row.output;
-  row.unpriced ||= b.unpricedRecords > 0 || b.costSource === "unpriced";
+  row.unpriced ||= (b.unpricedRecords ?? 0) > 0 || b.costSource === "unpriced";
   row.priced ||=
-    b.costUsd > 0 ||
+    (b.costUsd || 0) > 0 ||
     (b.costSource !== "unpriced" && (!b.unpricedRecords || b.unpricedRecords < (b.records ?? 1)));
 }
 
@@ -50,13 +51,20 @@ export function usageReport(summary: UsageSummary, hidden: ReadonlySet<string> =
     series: new Map<string, Amounts>(),
   }));
   const lookup = new Map(periods.map((period) => [period.key, period]));
+  const hourlyLookup = new Map<number, (typeof periods)[number]>();
+  for (const period of periods) {
+    if (period.key.includes("T")) {
+      const ms = Date.parse(period.key);
+      if (Number.isFinite(ms)) hourlyLookup.set(Math.floor(ms / 3600000), period);
+    }
+  }
   const cost = { input: 0, read: 0, write: 0, output: 0, fast: 0, ultrafast: 0, premium: 0, savings: 0 };
   let savingsMissing = false,
     savingsKnown = false,
     reported = false,
     estimated = false;
   for (const b of summary.buckets) {
-    if (hidden.has(b.provider)) continue;
+    if (!b || !b.totals || hidden.has(b.provider)) continue;
     const key = JSON.stringify([b.provider, b.model]);
     const model = models.get(key) ?? { provider: b.provider, model: b.model, ...amounts() };
     const provider = providers.get(b.provider) ?? amounts();
@@ -65,7 +73,9 @@ export function usageReport(summary: UsageSummary, hidden: ReadonlySet<string> =
     accumulate(total, b);
     models.set(key, model);
     providers.set(b.provider, provider);
-    const period = lookup.get(b.hourStart ?? b.day);
+    const period =
+      lookup.get(b.hourStart ?? b.day) ??
+      (b.hourStart ? hourlyLookup.get(Math.floor(Date.parse(b.hourStart) / 3600000)) : undefined);
     if (period) {
       const point = period.series.get(b.provider) ?? amounts();
       accumulate(point, b);
@@ -99,7 +109,7 @@ export function usageReport(summary: UsageSummary, hidden: ReadonlySet<string> =
     cost,
     sessions,
     sessionCount: [...providers.keys()].every((id) => sessions.has(id))
-      ? [...sessions.values()].reduce((a, b) => a + b, 0)
+      ? [...providers.keys()].reduce((sum, id) => sum + (sessions.get(id) ?? 0), 0)
       : null,
     savingsStatus: !savingsMissing ? "complete" : savingsKnown ? "partial" : "unavailable",
     source: reported

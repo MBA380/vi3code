@@ -591,30 +591,40 @@ export const Sidebar: React.FC<SidebarProps> = ({
     if (next.length !== selectedIds.length) setSelectedIds(next);
   }, [visibleThreadRows, selectedIds]);
 
-  // Esc clears multi-selection
+  // Esc clears multi-selection only when no modal/context menu/insert mode handled it
   useEffect(() => {
     if (selectedIds.length === 0) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (
+        e.key === "Escape" &&
+        !e.defaultPrevented &&
+        !contextMenu &&
+        workspaceStore.getState().activeModal === null &&
+        workspaceStore.getState().vimMode === "NORMAL"
+      ) {
         setSelectedIds([]);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [selectedIds.length]);
+  }, [selectedIds.length, contextMenu]);
 
   useEffect(() => {
     if (!contextMenu) return;
     const close = () => setContextMenu(null);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") close();
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        close();
+      }
     };
     window.addEventListener("pointerdown", close);
-    window.addEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
     window.addEventListener("resize", close);
     return () => {
       window.removeEventListener("pointerdown", close);
-      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("resize", close);
     };
   }, [contextMenu]);
@@ -623,6 +633,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
     updateDragState(null);
     updateDropTarget(null);
     const dragIdSet = new Set(drag.threadIds);
+    // Dropping a dragged group or multi-selection onto one of its own members is a no-op.
+    if (target.kind === "row" && dragIdSet.has(target.targetThreadId)) return;
 
     if (target.kind === "settled") {
       void workspaceStore.moveThreads({
@@ -1162,7 +1174,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {threadGroupsEnabled && (
             <button
               type="button"
-              title={thread.group ? `Move to group… (Space g)` : `Add to group… (Space g)`}
+              title={thread.group ? `Move to group… (Space T / m)` : `Add to group… (Space T / m)`}
               onClick={(e) => {
                 e.stopPropagation();
                 workspaceStore.openThreadGroupModal({ mode: "assign", threadId: thread.id });

@@ -43,11 +43,17 @@ export function generateHintLabels(count: number, chars = VIMIUM_HINT_CHARS): st
  * Parses a guest <webview> console-message string into a typed host action,
  * or returns null if the message is not from the injected Vimium layer.
  */
-export function parseBrowserVimiumMessage(message: string): BrowserVimiumHostMessage | null {
+export function parseBrowserVimiumMessage(
+  message: string,
+  expectedToken?: string,
+): BrowserVimiumHostMessage | null {
   if (!message.startsWith(VIMIUM_MSG_PREFIX)) return null;
   try {
-    const parsed = JSON.parse(message.slice(VIMIUM_MSG_PREFIX.length)) as Partial<BrowserVimiumHostMessage> | null;
+    const parsed = JSON.parse(message.slice(VIMIUM_MSG_PREFIX.length)) as
+      | (Partial<BrowserVimiumHostMessage> & { readonly token?: unknown })
+      | null;
     if (!parsed || typeof parsed !== "object" || typeof parsed.type !== "string") return null;
+    if (expectedToken && parsed.token !== expectedToken) return null;
     switch (parsed.type) {
       case "openTab":
         return typeof parsed.url === "string" && parsed.url
@@ -75,13 +81,15 @@ export function parseBrowserVimiumMessage(message: string): BrowserVimiumHostMes
  * `webview.executeJavaScript(...)`. Calling it again cleanly replaces any
  * prior instance without duplicating event listeners.
  */
-export function buildBrowserVimiumScript(): string {
+export function buildBrowserVimiumScript(token = ""): string {
   const prefixJson = JSON.stringify(VIMIUM_MSG_PREFIX);
   const charsJson = JSON.stringify(VIMIUM_HINT_CHARS);
+  const tokenJson = JSON.stringify(token);
 
   return `(() => {
   const PREFIX = ${prefixJson};
   const HINT_CHARS = ${charsJson};
+  const TOKEN = ${tokenJson};
   const HOST_KEY = "__vi3Vimium";
   const prev = window[HOST_KEY];
   if (prev && typeof prev.destroy === "function") {
@@ -89,7 +97,7 @@ export function buildBrowserVimiumScript(): string {
   }
 
   const sendHost = (payload) => {
-    try { console.debug(PREFIX + JSON.stringify(payload)); } catch {}
+    try { console.debug(PREFIX + JSON.stringify(TOKEN ? { ...payload, token: TOKEN } : payload)); } catch {}
   };
 
   const deepActiveElement = () => {
@@ -226,14 +234,14 @@ export function buildBrowserVimiumScript(): string {
       <h4>vi3code Browser Vimium</h4>
       <div class="help-grid">
         <kbd>f / F</kbd><span>Link hints (click / new tab)</span>
-        <kbd>j k h l</kbd><span>Scroll (supports count, e.g. 5j)</span>
+        <kbd>h / l</kbd><span>Previous / next browser tab</span>
+        <kbd>j / k</kbd><span>Scroll down / up (e.g. 5j)</span>
         <kbd>d / u</kbd><span>Half-page down / up</span>
         <kbd>gg / G</kbd><span>Top / bottom of page</span>
         <kbd>H / L</kbd><span>History back / forward</span>
         <kbd>r / R</kbd><span>Reload / hard reload</span>
         <kbd>gi</kbd><span>Focus first text input</span>
         <kbd>o / t / x</kbd><span>URL bar / new tab / close tab</span>
-        <kbd>J / K</kbd><span>Previous / next tab</span>
         <kbd>yy</kbd><span>Copy current URL</span>
         <kbd>i / Esc</kbd><span>Pass-through mode / exit</span>
         <kbd>Shift+Esc</kbd><span>Exit browser to vi3code</span>
@@ -392,6 +400,16 @@ export function buildBrowserVimiumScript(): string {
     showHud(newTab ? "HINT (new tab) · Esc to cancel" : "HINT · Esc to cancel", true);
   };
 
+  const deepElementFromPoint = (x, y) => {
+    let el = document.elementFromPoint(x, y);
+    while (el && el.shadowRoot) {
+      const inner = el.shadowRoot.elementFromPoint(x, y);
+      if (!inner || inner === el) break;
+      el = inner;
+    }
+    return el;
+  };
+
   const findScrollTarget = (dx, dy) => {
     const canScroll = (el) => {
       if (!el || el.nodeType !== 1) return false;
@@ -413,15 +431,21 @@ export function buildBrowserVimiumScript(): string {
       return false;
     };
     const root = document.scrollingElement || document.documentElement || document.body;
-    if (root && ((dy > 0 && root.scrollTop + window.innerHeight < root.scrollHeight - 1) ||
-                 (dy < 0 && root.scrollTop > 0) ||
-                 (dx > 0 && root.scrollLeft + window.innerWidth < root.scrollWidth - 1) ||
-                 (dx < 0 && root.scrollLeft > 0))) {
-      return window;
-    }
-    const center = document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2);
-    for (let node = center; node && node !== document.body && node !== document.documentElement; node = node.parentElement) {
+    // Check inner scrollable containers under the viewport center first (handles SPAs / modals).
+    let node = deepElementFromPoint(window.innerWidth / 2, window.innerHeight / 2);
+    while (node && node !== document.body && node !== document.documentElement) {
       if (canScroll(node)) return node;
+      if (node.parentElement) {
+        node = node.parentElement;
+      } else {
+        const rn = node.getRootNode && node.getRootNode();
+        node = rn && rn.host ? rn.host : null;
+      }
+    }
+    if (root) {
+      const rootStyle = window.getComputedStyle(root);
+      const axisStyle = dy !== 0 ? rootStyle.overflowY : rootStyle.overflowX;
+      if (!/(hidden|clip)/.test(axisStyle)) return window;
     }
     return window;
   };
@@ -479,6 +503,7 @@ export function buildBrowserVimiumScript(): string {
       }
     } catch {}
     if (!copied) {
+      const prevFocused = deepActiveElement();
       try {
         const ta = document.createElement("textarea");
         ta.value = href;
@@ -488,6 +513,7 @@ export function buildBrowserVimiumScript(): string {
         copied = document.execCommand("copy");
         ta.remove();
       } catch {}
+      try { if (prevFocused && prevFocused.isConnected && typeof prevFocused.focus === "function") prevFocused.focus({ preventScroll: true }); } catch {}
     }
     showHud(copied ? "Yanked " + href : "URL: " + href);
     if (copied) sendHost({ type: "toast", text: "Copied URL: " + href });
@@ -578,11 +604,13 @@ export function buildBrowserVimiumScript(): string {
       return;
     }
 
-    // 5. Numeric count prefix (1-9, or 0 after digits)
-    if (!pendingKey && /^[1-9]$/.test(e.key) || (countBuf && /^[0-9]$/.test(e.key))) {
+    // 5. Numeric count prefix (1-9, or 0 after digits) with auto-expiry so digits never stick
+    if ((!pendingKey && /^[1-9]$/.test(e.key)) || (countBuf && /^[0-9]$/.test(e.key))) {
       e.preventDefault();
       e.stopImmediatePropagation();
       countBuf = (countBuf + e.key).slice(0, 2);
+      if (pendingTimer) clearTimeout(pendingTimer);
+      pendingTimer = setTimeout(clearPending, 1500);
       return;
     }
 
@@ -639,11 +667,13 @@ export function buildBrowserVimiumScript(): string {
         return;
       case "h":
         e.preventDefault(); e.stopImmediatePropagation();
-        scrollByDelta(-step * takeCount(), 0);
+        takeCount();
+        sendHost({ type: "prevTab" });
         return;
       case "l":
         e.preventDefault(); e.stopImmediatePropagation();
-        scrollByDelta(step * takeCount(), 0);
+        takeCount();
+        sendHost({ type: "nextTab" });
         return;
       case "d":
         e.preventDefault(); e.stopImmediatePropagation();
@@ -736,6 +766,8 @@ export function buildBrowserVimiumScript(): string {
   window.addEventListener("keydown", onKeyDown, true);
   window.addEventListener("scroll", onViewportChange, { capture: true, passive: true });
   window.addEventListener("resize", onViewportChange, { passive: true });
+  window.addEventListener("popstate", onViewportChange);
+  window.addEventListener("hashchange", onViewportChange);
 
   window[HOST_KEY] = {
     version: 1,
@@ -746,6 +778,8 @@ export function buildBrowserVimiumScript(): string {
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("scroll", onViewportChange, { capture: true });
       window.removeEventListener("resize", onViewportChange);
+      window.removeEventListener("popstate", onViewportChange);
+      window.removeEventListener("hashchange", onViewportChange);
       if (hostEl) { hostEl.remove(); hostEl = null; shadow = null; hintLayer = null; hudEl = null; helpEl = null; }
       delete window[HOST_KEY];
     },

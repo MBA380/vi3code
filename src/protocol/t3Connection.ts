@@ -595,10 +595,15 @@ export class T3LiveBackend implements BackendAdapter {
 
   async getUsageSummary(days: number): Promise<UsageSummary> {
     const range = usageRange(days);
-    const { buckets, sources, accessRequests } = await this.requireSocket().call<Omit<UsageSummary, "range">>(
+    const raw = await this.requireSocket().call<Partial<Omit<UsageSummary, "range">> | null>(
       "server.getUsageSummary", { ...range, awaitRefresh: true },
     );
-    return { buckets: buckets ?? [], sources, accessRequests, range };
+    return {
+      buckets: Array.isArray(raw?.buckets) ? raw.buckets : [],
+      sources: Array.isArray(raw?.sources) ? raw.sources : undefined,
+      accessRequests: Array.isArray(raw?.accessRequests) ? raw.accessRequests : undefined,
+      range,
+    };
   }
 
   async refreshUsage(fresh: boolean): Promise<void> {
@@ -616,10 +621,18 @@ export class T3LiveBackend implements BackendAdapter {
     let unsubscribe: (() => void) | undefined;
     const start = () => {
       if (stopped || this.socket !== socket) return;
-      unsubscribe = socket.subscribe(tag, payload, onItem, () => {
-        const delay = delays[attempts++];
-        if (!stopped && this.socket === socket && delay !== undefined) timer = setTimeout(start, delay);
-      });
+      unsubscribe = socket.subscribe<Record<string, unknown>>(
+        tag,
+        payload,
+        (item) => {
+          attempts = 0;
+          onItem(item);
+        },
+        () => {
+          const delay = delays[attempts++];
+          if (!stopped && this.socket === socket && delay !== undefined) timer = setTimeout(start, delay);
+        },
+      );
     };
     start();
     return () => {
@@ -632,18 +645,22 @@ export class T3LiveBackend implements BackendAdapter {
   subscribeShell(onEvent: (event: ShellEvent) => void): () => void {
     const socket = this.requireSocket();
     let stopped = false;
-    // Replay moves that arrive while the archive RPC is in flight.
+    // Replay moves and archive patches that arrive while the archive RPC is in flight.
     let pendingMoves: Map<string, ThreadShell | null> | undefined;
+    let pendingArchivePatches: Map<string, Partial<ThreadShell>> | undefined;
     let archiveRetryTimer: ReturnType<typeof setTimeout> | undefined;
     let archiveRetries = 0;
     const loadArchive = async () => {
       const moves = new Map<string, ThreadShell | null>();
+      const patches = new Map<string, Partial<ThreadShell>>();
       pendingMoves = moves;
+      pendingArchivePatches = patches;
       const result = await socket.call<{ threads?: ThreadShell[] }>("orchestration.getArchivedShellSnapshot", {})
         .catch(() => null);
       if (stopped || moves !== pendingMoves || this.socket !== socket) return;
       pendingMoves = undefined;
-      if (result === null) {
+      pendingArchivePatches = undefined;
+      if (!result || !Array.isArray(result.threads)) {
         for (const [id, thread] of moves) {
           if (thread) onEvent({ kind: "thread.updated", location: "archive", thread });
           else onEvent({ kind: "thread.removed", location: "archive", threadId: id });
@@ -658,10 +675,16 @@ export class T3LiveBackend implements BackendAdapter {
       }
       archiveRetries = 0;
       const threads = new Map<string, ThreadShell>();
-      for (const thread of result.threads ?? []) threads.set(thread.id, normalizeThread(thread));
+      for (const thread of result.threads) {
+        if (thread && typeof thread.id === "string") threads.set(thread.id, normalizeThread(thread));
+      }
       for (const [id, thread] of moves) {
         if (thread) threads.set(id, thread);
         else threads.delete(id);
+      }
+      for (const [id, patch] of patches) {
+        const existing = threads.get(id);
+        if (existing) threads.set(id, { ...existing, ...patch });
       }
       onEvent({ kind: "archive.snapshot", threads: [...threads.values()] });
     };
@@ -708,11 +731,16 @@ export class T3LiveBackend implements BackendAdapter {
           pendingMoves?.set(thread.id, location === "archive" ? thread : null);
           onEvent({ kind: "thread.updated", location, thread });
         } else if (kind === "thread.patched" && typeof item.threadId === "string") {
+          const location = item.location === "archive" ? "archive" : "active";
+          const patch = normalizeThread((item.patch ?? {}) as Partial<ThreadShell>);
+          if (location === "archive" && pendingArchivePatches) {
+            pendingArchivePatches.set(item.threadId, { ...pendingArchivePatches.get(item.threadId), ...patch });
+          }
           onEvent({
             kind: "thread.patched",
-            location: item.location === "archive" ? "archive" : "active",
+            location,
             threadId: item.threadId,
-            patch: normalizeThread((item.patch ?? {}) as Partial<ThreadShell>),
+            patch,
           });
         } else if (kind === "thread.removed" && typeof item.threadId === "string") {
           if (item.location === "archive") pendingMoves?.set(item.threadId, null);
@@ -1577,16 +1605,17 @@ export class T3LiveBackend implements BackendAdapter {
   async getRepositories(projectId: string, worktreePath?: string | null): Promise<Repository[]> {
     const socket = this.requireSocket();
     if (worktreePath) {
-      const { taskFolder } = await socket.call<{
-        taskFolder: { repositories: Array<{ name: string; worktreePath: string }> } | null;
-      }>("workspace.taskFolder", { worktreePath });
-      return taskFolder?.repositories.map((r) => ({ name: r.name, path: r.worktreePath })) ?? [];
+      const res = await socket.call<{
+        taskFolder?: { repositories?: Array<{ name: string; worktreePath: string }> } | null;
+      } | null>("workspace.taskFolder", { worktreePath });
+      const repos = res?.taskFolder?.repositories;
+      return Array.isArray(repos) ? repos.map((r) => ({ name: r.name, path: r.worktreePath })) : [];
     }
-    const { folders } = await socket.call<{ folders: Array<Repository & { state: string }> }>(
+    const res = await socket.call<{ folders?: Array<Repository & { state: string }> } | null>(
       "workspace.listFolders",
       { projectId },
     );
-    return folders.filter((f) => f.state === "git");
+    return Array.isArray(res?.folders) ? res.folders.filter((f) => f?.state === "git") : [];
   }
 
   subscribeVcs(cwd: string, fn: (status: VcsStatusInfo) => void, includeRemote = false) {
@@ -1678,6 +1707,7 @@ export class T3LiveBackend implements BackendAdapter {
         "git.runStackedAction",
         payload,
         (event) => {
+          if (!event || typeof event !== "object") return;
           if (event.kind === "action_finished") {
             const result = event.result as {
               toast?: { title?: string };
@@ -1801,16 +1831,22 @@ export class T3LiveBackend implements BackendAdapter {
   }
 
   subscribePreviewEvents(onEvent: (event: PreviewStreamEvent) => void) {
-    return this.requireSocket().subscribe<PreviewStreamEvent>("subscribePreviewEvents", {}, (event) => {
-      if ("snapshot" in event) {
+    return this.subscribeWithRetry("subscribePreviewEvents", {}, (raw) => {
+      if (!raw || typeof raw !== "object") return;
+      const event = raw as unknown as PreviewStreamEvent;
+      if ("snapshot" in event && event.snapshot && typeof event.snapshot === "object") {
         onEvent({ ...event, snapshot: normalizePreviewSession({ ...event.snapshot }) });
-      } else onEvent(event);
-    }, (error) => { if (error) console.warn("Preview stream ended", error.message); });
+      } else {
+        onEvent(event);
+      }
+    });
   }
 
   subscribeTerminalMetadata(onEvent: (event: TerminalMetadataEvent) => void) {
-    return this.requireSocket().subscribe<TerminalMetadataEvent>("subscribeTerminalMetadata", {}, onEvent,
-      (error) => { if (error) console.warn("Terminal metadata stream ended", error.message); });
+    return this.subscribeWithRetry("subscribeTerminalMetadata", {}, (raw) => {
+      if (!raw || typeof raw !== "object") return;
+      onEvent(raw as unknown as TerminalMetadataEvent);
+    });
   }
 
   attachTerminal(

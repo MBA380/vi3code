@@ -160,18 +160,26 @@ function saveRemoteConfig(httpBaseUrl: string, token: string): void {
   } catch {}
 }
 
+function safeDecode(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 function parseHashRoute(): { primary: string | null; secondary: string | null } {
   if (typeof window === "undefined") return { primary: null, secondary: null };
   const hash = window.location.hash.replace(/^#\/?/, "");
   if (hash.startsWith("split/")) {
     const parts = hash.slice("split/".length).split("/");
     return {
-      primary: parts[0] ? decodeURIComponent(parts[0]) : null,
-      secondary: parts[1] ? decodeURIComponent(parts[1]) : null,
+      primary: parts[0] ? safeDecode(parts[0]) : null,
+      secondary: parts[1] ? safeDecode(parts[1]) : null,
     };
   }
   if (hash.startsWith("thread/")) {
-    const id = decodeURIComponent(hash.slice("thread/".length));
+    const id = safeDecode(hash.slice("thread/".length));
     return { primary: id || null, secondary: null };
   }
   return { primary: null, secondary: null };
@@ -755,6 +763,7 @@ class WorkspaceStore {
   private teardownBackend(): void {
     this.archiveSnapshotLoaded = false;
     this.pendingRouteThreadId = null;
+    this.pendingRollbacks.clear();
     this.unsubShell?.();
     this.unsubShell = null;
     this.unsubServerConfig?.();
@@ -850,7 +859,19 @@ class WorkspaceStore {
           ? list.map((t) => (t.id === event.thread.id ? event.thread : t))
           : [event.thread, ...list];
         const other = key === "threads" ? "archivedThreads" : "threads";
-        return { ...prev, [key]: updatedList, [other]: prev[other].filter((t) => t.id !== event.thread.id) };
+        const existingProj = prev.projections[event.thread.id];
+        const projections = existingProj
+          ? {
+              ...prev.projections,
+              [event.thread.id]: { ...existingProj, thread: { ...existingProj.thread, ...event.thread } },
+            }
+          : prev.projections;
+        return {
+          ...prev,
+          [key]: updatedList,
+          [other]: prev[other].filter((t) => t.id !== event.thread.id),
+          projections,
+        };
       });
       return;
     }
@@ -859,10 +880,18 @@ class WorkspaceStore {
       this.setState((prev) => {
         const patchList = (list: ReadonlyArray<ThreadShell>) =>
           list.map((t) => (t.id === event.threadId ? { ...t, ...event.patch } : t));
+        const existingProj = prev.projections[event.threadId];
+        const projections = existingProj
+          ? {
+              ...prev.projections,
+              [event.threadId]: { ...existingProj, thread: { ...existingProj.thread, ...event.patch } },
+            }
+          : prev.projections;
         return {
           ...prev,
           threads: patchList(prev.threads),
           archivedThreads: patchList(prev.archivedThreads),
+          projections,
         };
       });
       return;
@@ -961,14 +990,16 @@ class WorkspaceStore {
       this.setState({ projections: { ...projections, [threadId]: next } });
       return;
     }
+    const checkpointToasts: Array<{ message: string; level: "info" | "success" | "warning" | "error" }> = [];
     this.setState((prev) => {
       const existing = prev.projections[threadId];
       if (event.kind === "snapshot") {
         clearTimeout(this.pendingResync.get(threadId));
         this.pendingResync.delete(threadId);
-        // Reconcile any pending rollback results from snapshot checkpoints
+        // Collect rollback notices outside setState so pushToast isn't overwritten by this updater.
         for (const cp of event.projection.checkpoints ?? []) {
-          this.reconcileCheckpointOutcome(cp);
+          const notice = this.consumeCheckpointOutcome(cp);
+          if (notice) checkpointToasts.push(notice);
         }
         return {
           ...prev,
@@ -987,12 +1018,10 @@ class WorkspaceStore {
         return { ...prev, projections: { ...prev.projections, [threadId]: { ...existing, ...patch } } };
       }
       if (event.kind === "run.upserted") {
-        const prevRun = existing.runs?.find((r) => r.id === event.run.id);
         const nextRuns = upsert(existing.runs, event.run);
         const nextActiveRun = deriveActiveRun(nextRuns);
-        const wasQueued = prevRun?.status === "queued";
         let nextItems = existing.items;
-        if (wasQueued && event.run.status !== "queued" && event.run.status !== "cancelled") {
+        if (event.run.status !== "queued" && event.run.status !== "cancelled") {
           for (const raw of existing.rawTurnItems ?? []) {
             if (
               raw.type === "user_message" &&
@@ -1003,29 +1032,45 @@ class WorkspaceStore {
             }
           }
         }
-        const latestNonQueued = [...nextRuns].reverse().find((r) => r.status !== "queued");
+        const latestNonQueued = [...nextRuns]
+          .filter((r) => r.status !== "queued")
+          .sort((a, b) => a.ordinal - b.ordinal)
+          .at(-1);
         const nextStatus: ThreadShell["status"] = nextActiveRun
           ? (nextActiveRun.status as ThreadShell["status"])
           : latestNonQueued && latestNonQueued.status !== "rolled_back"
             ? (latestNonQueued.status === "completed" ? "idle" : (latestNonQueued.status as ThreadShell["status"]))
             : existing.thread.status;
+        const lastErrorPatch =
+          event.run.status === "failed" && (event.run.failure?.message || event.run.error)
+            ? { lastError: event.run.failure?.message || event.run.error || null }
+            : event.run.status !== "queued" && event.run.status !== "failed"
+              ? { lastError: null }
+              : {};
+        const nextThread: ThreadShell = {
+          ...existing.thread,
+          status: nextStatus,
+          activeRunId: nextActiveRun?.id ?? null,
+          ...(latestNonQueued ? { latestRunId: latestNonQueued.id } : {}),
+          ...lastErrorPatch,
+        };
+        const syncShell = (list: ReadonlyArray<ThreadShell>) =>
+          list.map((t) =>
+            t.id === threadId
+              ? { ...t, status: nextStatus, activeRunId: nextActiveRun?.id ?? null, ...lastErrorPatch }
+              : t,
+          );
         return {
           ...prev,
+          threads: syncShell(prev.threads),
+          archivedThreads: syncShell(prev.archivedThreads),
           projections: {
             ...prev.projections,
             [threadId]: {
               ...existing,
               runs: nextRuns,
               items: nextItems,
-              thread: {
-                ...existing.thread,
-                status: nextStatus,
-                activeRunId: nextActiveRun?.id ?? null,
-                ...(latestNonQueued ? { latestRunId: latestNonQueued.id } : {}),
-                ...(event.run.status === "failed" && (event.run.failure?.message || event.run.error)
-                  ? { lastError: event.run.failure?.message || event.run.error || null }
-                  : {}),
-              },
+              thread: nextThread,
             },
           },
         };
@@ -1051,7 +1096,8 @@ class WorkspaceStore {
         };
       }
       if (event.kind === "checkpoint.upserted") {
-        this.reconcileCheckpointOutcome(event.checkpoint);
+        const notice = this.consumeCheckpointOutcome(event.checkpoint);
+        if (notice) checkpointToasts.push(notice);
         const nextCheckpoints = upsert(existing.checkpoints, event.checkpoint);
         return {
           ...prev,
@@ -1075,8 +1121,12 @@ class WorkspaceStore {
         };
       }
       if (event.kind === "thread.updated") {
+        const syncShell = (list: ReadonlyArray<ThreadShell>) =>
+          list.map((t) => (t.id === threadId ? { ...t, ...event.patch } : t));
         return {
           ...prev,
+          threads: syncShell(prev.threads),
+          archivedThreads: syncShell(prev.archivedThreads),
           projections: {
             ...prev.projections,
             [threadId]: { ...existing, thread: { ...existing.thread, ...event.patch } },
@@ -1085,27 +1135,33 @@ class WorkspaceStore {
       }
       return prev;
     });
+    for (const toast of checkpointToasts) {
+      this.pushToast(toast.message, toast.level);
+    }
   }
 
-  private reconcileCheckpointOutcome(checkpoint: CheckpointRecord): void {
+  private consumeCheckpointOutcome(
+    checkpoint: CheckpointRecord,
+  ): { message: string; level: "info" | "success" | "warning" | "error" } | null {
     const reqId = checkpoint.rollbackRequestId;
-    if (!reqId || !this.pendingRollbacks.has(reqId)) return;
+    if (!reqId || !this.pendingRollbacks.has(reqId)) return null;
     if (checkpoint.rollbackFailure) {
       this.pendingRollbacks.delete(reqId);
       const msg =
         typeof checkpoint.rollbackFailure === "string"
           ? checkpoint.rollbackFailure
           : checkpoint.rollbackFailure.message || "Checkpoint rollback failed";
-      this.pushToast(`Rollback failed: ${msg}`, "error");
+      return { message: `Rollback failed: ${msg}`, level: "error" };
     } else if (checkpoint.status === "rolled_back" || checkpoint.rollbackUnrestored !== undefined) {
       this.pendingRollbacks.delete(reqId);
       const unrestored = checkpoint.rollbackUnrestored?.length ?? 0;
       if (unrestored > 0) {
-        this.pushToast(`Rolled back checkpoint (${unrestored} repo(s) left unrestored)`, "warning");
+        return { message: `Rolled back checkpoint (${unrestored} repo(s) left unrestored)`, level: "warning" };
       } else {
-        this.pushToast("Rolled back checkpoint", "success");
+        return { message: "Rolled back checkpoint", level: "success" };
       }
     }
+    return null;
   }
 
   // ---- Navigation & UI state mutations ----
@@ -1693,6 +1749,7 @@ class WorkspaceStore {
     modelSelection?: ModelSelection;
     runtimeMode?: RuntimeMode;
     interactionMode?: "default" | "plan";
+    group?: ThreadGroup;
   }): Promise<void> {
     const backend = this.backend;
     if (!backend) return;

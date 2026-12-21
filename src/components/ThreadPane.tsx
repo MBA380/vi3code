@@ -669,7 +669,7 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
               const wasProgrammatic =
                 programmaticScrollTopRef.current !== null &&
                 Math.abs(el.scrollTop - programmaticScrollTopRef.current) <= 2;
-              const scrolledUp = el.scrollTop < lastScrollTopRef.current - 2;
+              const scrolledUp = el.scrollTop < lastScrollTopRef.current - 0.1;
 
               programmaticScrollTopRef.current = null;
               lastScrollTopRef.current = el.scrollTop;
@@ -1531,6 +1531,11 @@ function QueuedBubble({
               value={editDraft}
               disabled={saving}
               onFocus={() => workspaceStore.setVimMode("INSERT")}
+              onBlur={() => {
+                if (workspaceStore.getState().vimMode === "INSERT") {
+                  workspaceStore.setVimMode("NORMAL");
+                }
+              }}
               onChange={(e) => setEditDraft(e.target.value)}
               onPaste={(e) => {
                 const files = Array.from(e.clipboardData.files).filter((f) =>
@@ -1542,6 +1547,12 @@ function QueuedBubble({
                 }
               }}
               onKeyDown={(e) => {
+                if (
+                  ((e.metaKey || e.ctrlKey) && e.key === ",") ||
+                  (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "v")
+                ) {
+                  return;
+                }
                 e.stopPropagation();
                 if (e.nativeEvent.isComposing) return;
                 if (e.key === "Escape" || (e.ctrlKey && e.key === "[")) {

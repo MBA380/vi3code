@@ -771,14 +771,14 @@ export const App: React.FC = () => {
           workspaceStore.toggleVoice();
           break;
         case "mode.insert": {
-          if (pane === "inspector" && state.inspectorTab === "terminal") {
-            workspaceStore.requestFocusTerminal();
-            break;
-          }
-          if (pane === "inspector" && state.inspectorTab === "browser") {
-            document
-              .querySelector<HTMLInputElement>('section[aria-label="Browser preview"] input[aria-label="Address"]')
-              ?.focus();
+          if (pane === "inspector") {
+            if (state.inspectorTab === "terminal") {
+              workspaceStore.requestFocusTerminal();
+            } else if (state.inspectorTab === "browser") {
+              document
+                .querySelector<HTMLInputElement>('section[aria-label="Browser preview"] input[aria-label="Address"]')
+                ?.focus();
+            }
             break;
           }
           const ref = paneKey === "secondary" ? secondaryComposerRef : primaryComposerRef;
@@ -882,32 +882,17 @@ export const App: React.FC = () => {
           event.preventDefault();
           event.stopPropagation();
           workspaceStore.setActiveModal(null);
+          setKeyState(INITIAL_KEY_ENGINE_STATE);
         }
         return;
       }
       if ((event.metaKey || event.ctrlKey) && event.key === ",") {
         event.preventDefault();
         workspaceStore.setActiveModal("settings");
+        setKeyState(INITIAL_KEY_ENGINE_STATE);
         return;
       }
       if (state.vimMode === "COMMAND" || state.vimMode === "SEARCH") return;
-
-      // Global Alt+v toggles voice dictation from BOTH Normal and Insert modes
-      if (event.altKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === "v") {
-        event.preventDefault();
-        event.stopPropagation();
-        workspaceStore.toggleVoice();
-        setKeyState(INITIAL_KEY_ENGINE_STATE);
-        return;
-      }
-
-      if (overlay && (sidebarOpen || inspectorOpen) && state.vimMode === "NORMAL" && event.key === "Escape") {
-        event.preventDefault();
-        (document.activeElement as HTMLElement | null)?.blur?.();
-        closeOverlay();
-        setKeyState(INITIAL_KEY_ENGINE_STATE);
-        return;
-      }
 
       const inTerminal = event.target instanceof HTMLElement && Boolean(event.target.closest(".xterm"));
       if (inTerminal) {
@@ -937,6 +922,16 @@ export const App: React.FC = () => {
           setKeyState(INITIAL_KEY_ENGINE_STATE);
           return;
         }
+        return;
+      }
+
+      // Global Alt+v toggles voice dictation from BOTH Normal and Insert modes (outside terminal/webview)
+      if (event.altKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === "v") {
+        event.preventDefault();
+        event.stopPropagation();
+        workspaceStore.toggleVoice();
+        setKeyState(INITIAL_KEY_ENGINE_STATE);
+        return;
       }
 
       if (state.vimMode === "INSERT" || isEditableElement(event.target)) {
@@ -949,8 +944,24 @@ export const App: React.FC = () => {
         return;
       }
 
+      if (overlay && (sidebarOpen || inspectorOpen) && state.vimMode === "NORMAL" && event.key === "Escape") {
+        if (keyState.pendingKeys || keyState.countBuffer) {
+          event.preventDefault();
+          setKeyState(INITIAL_KEY_ENGINE_STATE);
+          return;
+        }
+        event.preventDefault();
+        (document.activeElement as HTMLElement | null)?.blur?.();
+        closeOverlay();
+        setKeyState(INITIAL_KEY_ENGINE_STATE);
+        return;
+      }
+
       // A selection takes precedence over the normal-mode Stop binding.
-      if (event.ctrlKey && event.key === "c" && window.getSelection()?.toString()) return;
+      if (event.ctrlKey && event.key === "c" && window.getSelection()?.toString()) {
+        setKeyState(INITIAL_KEY_ENGINE_STATE);
+        return;
+      }
 
       const result = processNormalKey(
         keyState,

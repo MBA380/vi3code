@@ -66,7 +66,7 @@ export function createHoldScroll() {
       const held = Math.max(0, m.elapsed - Math.max(before, STEP_MS));
       m.position += m.direction * held * speed(m.elapsed - held / 2, m.mode);
     }
-    const end = m.element.scrollHeight - m.element.clientHeight;
+    const end = Math.max(0, m.element.scrollHeight - m.element.clientHeight);
     m.element.scrollTop = Math.max(0, Math.min(end, m.position));
     if (
       (m.release && m.elapsed >= m.release.duration) ||
