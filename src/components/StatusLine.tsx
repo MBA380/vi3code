@@ -57,7 +57,7 @@ export const StatusLine: React.FC<StatusLineProps> = ({
   const suggestions = mode === "COMMAND" ? filterExCommands(commandText).slice(0, 6) : [];
 
   return (
-    <footer className="relative h-7 bg-[var(--bg-status)] border-t border-[var(--border)] flex items-center text-[11px] font-mono select-none shrink-0 z-30">
+    <footer className="relative h-7 whitespace-nowrap bg-[var(--bg-status)] border-t border-[var(--border)] flex items-center text-[11px] font-mono select-none shrink-0 z-30">
       {/* Ex-command autocomplete strip */}
       {mode === "COMMAND" && suggestions.length > 0 && (
         <div className="absolute bottom-7 left-0 right-0 bg-[var(--bg-sidebar)] border-t border-[var(--border)] px-3 py-1.5 flex items-center gap-4 overflow-x-auto shadow-lg">
@@ -134,19 +134,25 @@ export const StatusLine: React.FC<StatusLineProps> = ({
 
           {/* Model */}
           {thread?.modelSelection?.model && (
-            <span className="hidden md:inline-flex px-2.5 items-center gap-1 text-[var(--purple)] border-r border-[var(--border)]">
+            <span className="hidden md:inline-flex min-w-0 max-w-[22vw] px-2.5 items-center gap-1 text-[var(--purple)] border-r border-[var(--border)]">
               <Sparkles className="w-3 h-3 shrink-0" />
-              <span>{thread.modelSelection.model}</span>
+              <span className="truncate">{thread.modelSelection.model}</span>
             </span>
           )}
 
           {/* Center spacer / quick hint */}
-          <span className="hidden lg:inline-flex px-3 text-[var(--text-muted)] text-[10.5px]">
-            Space leader · Ctrl+h/j/k/l panes · Ctrl+w v split · :ex
+          <span className="hidden lg:inline-block truncate px-3 text-[var(--text-muted)] text-[10.5px]">
+            {mode === "INSERT"
+              ? "Shift+Enter newline · Alt+v voice · Esc normal"
+              : activePane === "sidebar"
+                ? "j/k move · Enter open · v split · Tab filter · / find"
+                : activePane === "inspector"
+                  ? "Tab / Shift+Tab switch · q close"
+                  : "i compose · Space commands · g1–9 threads · ? help"}
           </span>
 
           {/* Right side segments */}
-          <div className="ml-auto h-full flex items-center">
+          <div className="ml-auto shrink-0 h-full flex items-center">
             {(keyState.countBuffer || keyState.pendingKeys) && (
               <span className="h-full px-2.5 inline-flex items-center bg-[var(--amber-soft)] text-[var(--amber)] font-bold border-l border-[var(--border)]">
                 {keyState.countBuffer}
@@ -176,7 +182,7 @@ export const StatusLine: React.FC<StatusLineProps> = ({
                       : "bg-[var(--red)]"
                 }`}
               />
-              <span className="text-[var(--text-secondary)]">
+              <span className="text-[var(--text-secondary)] max-w-[24vw] truncate">
                 {connection.status === "connected"
                   ? connection.mode === "demo"
                     ? "sandbox"

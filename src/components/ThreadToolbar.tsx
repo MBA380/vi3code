@@ -1,0 +1,237 @@
+import React from "react";
+import {
+  CheckCircle2,
+  Columns2,
+  Ellipsis,
+  FileDiff,
+  Folder,
+  GitBranch,
+  GitFork,
+  Globe,
+  PanelLeft,
+  PanelRight,
+  Pin,
+  Search,
+  Terminal,
+  X,
+  type LucideIcon,
+} from "lucide-react";
+import type { ThreadShell } from "../protocol/types";
+import { workspaceStore } from "../state/store";
+import type { InspectorTab } from "../vim/types";
+
+interface Action {
+  label: string;
+  icon: LucideIcon;
+  run: () => void;
+  shortcut?: string;
+  pressed?: boolean;
+}
+
+const iconButton =
+  "inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-strong)] aria-pressed:bg-[var(--accent-soft)] aria-pressed:text-[var(--accent)]";
+
+export function SidebarToggle() {
+  return (
+    <button
+      className={iconButton}
+      title="Toggle sidebar (Space e)"
+      onClick={() => workspaceStore.toggleSidebar()}
+    >
+      <PanelLeft size={16} />
+    </button>
+  );
+}
+
+function MoreActions({ actions }: { actions: Action[] }) {
+  const [open, setOpen] = React.useState(false);
+  const menu = React.useRef<HTMLDivElement>(null);
+  const trigger = React.useRef<HTMLButtonElement>(null);
+  React.useEffect(() => {
+    if (!open) return;
+    const outside = (e: PointerEvent) => {
+      if (!menu.current?.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("pointerdown", outside);
+    return () => document.removeEventListener("pointerdown", outside);
+  }, [open]);
+  return (
+    <div
+      ref={menu}
+      className="relative"
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false);
+      }}
+      onKeyDown={(e) => {
+        if (!open) return;
+        e.stopPropagation();
+        if (e.key === "Escape") {
+          e.preventDefault();
+          setOpen(false);
+          trigger.current?.focus();
+        }
+        if (["ArrowUp", "ArrowDown", "j", "k"].includes(e.key)) {
+          e.preventDefault();
+          const buttons = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>("[role=menuitem]"));
+          const step = e.key === "ArrowUp" || e.key === "k" ? -1 : 1;
+          const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+          buttons[(index + step + buttons.length) % buttons.length]?.focus();
+        }
+      }}
+    >
+      <button
+        ref={trigger}
+        className={iconButton}
+        title="More thread actions"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
+        <Ellipsis size={18} />
+      </button>
+      {open && (
+        <div
+          role="menu"
+          aria-label="Thread actions"
+          className="absolute z-20 right-0 top-full mt-1 p-1 w-48 max-w-[80vw] overflow-y-auto max-h-[60vh] rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] shadow-xl"
+        >
+          {actions.map(({ icon: Icon, label, run, shortcut }, i) => (
+            <button
+              role="menuitem"
+              key={label}
+              autoFocus={i === 0}
+              className="flex items-center w-full gap-2.5 p-2 rounded-lg text-[13px] hover:bg-[var(--bg-hover)] focus:bg-[var(--bg-active)]"
+              onClick={() => {
+                setOpen(false);
+                run();
+              }}
+            >
+              <Icon size={15} />
+              {label}
+              <kbd className="ml-auto text-[11px] text-[var(--text-muted)]">{shortcut}</kbd>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function ThreadToolbar({
+  thread,
+  width,
+  primary,
+  split,
+  contextOpen,
+  showSidebarButton,
+  active,
+  inset,
+  onFind,
+}: {
+  thread: ThreadShell;
+  width: number;
+  primary: boolean;
+  split: boolean;
+  contextOpen: boolean;
+  showSidebarButton: boolean;
+  active: boolean;
+  inset: string;
+  onFind: () => void;
+}) {
+  const compact = width < 620;
+  const inspector = (label: string, icon: LucideIcon, shortcut: string, tab: InspectorTab): Action => ({
+    label,
+    icon,
+    shortcut,
+    run: () => workspaceStore.toggleInspector(tab),
+  });
+  const tools = [
+    inspector("Files", Folder, "gf", "files"),
+    inspector("Browser", Globe, "gb", "browser"),
+    inspector("Diff", FileDiff, "gd", "diff"),
+    inspector("Terminal", Terminal, "gt", "terminal"),
+  ];
+  const more: Action[] = [
+    { label: "Find in chat", icon: Search, shortcut: "Ctrl+f", run: onFind },
+    {
+      label: thread.pinnedAt ? "Unpin" : "Pin",
+      icon: Pin,
+      run: () => void workspaceStore.updateThread(thread.id, { type: "pin", pinned: !thread.pinnedAt }),
+    },
+    {
+      label: thread.settledAt ? "Reopen" : "Settle",
+      shortcut: "Space s",
+      icon: CheckCircle2,
+      run: () => void workspaceStore.updateThread(thread.id, { type: "settle", settled: !thread.settledAt }),
+    },
+    { label: "Fork thread", icon: GitFork, run: () => void workspaceStore.forkThread(thread.id) },
+  ];
+  const branch = () => workspaceStore.setActiveModal("git-branch");
+  if (compact) more.push({ label: "Switch branch", icon: GitBranch, run: branch });
+  const hiddenCount = width < 420 ? tools.length : compact ? tools.length - 1 : 0;
+  const visible = tools.slice(hiddenCount);
+  more.push(...tools.slice(0, hiddenCount));
+  if (primary && width >= 760)
+    visible.push({
+      label: contextOpen ? "Hide thread context" : "Show thread context",
+      icon: PanelRight,
+      pressed: contextOpen,
+      run: () => workspaceStore.toggleContextRail(),
+    });
+  const layout: Action = split
+    ? { label: "Close split", icon: X, shortcut: "Ctrl+w c", run: () => workspaceStore.closeSplit() }
+    : {
+        label: "Split vertically",
+        icon: Columns2,
+        shortcut: "Space v",
+        run: () => workspaceStore.splitVertical(),
+      };
+  const hideLayout = width < 360 && !split;
+  if (hideLayout) more.push(layout);
+  const button = ({ icon: Icon, label, run, shortcut, pressed }: Action) => (
+    <button
+      key={label}
+      title={shortcut ? `${label} (${shortcut})` : label}
+      className={iconButton}
+      aria-pressed={pressed}
+      onClick={run}
+    >
+      <Icon size={16} />
+    </button>
+  );
+  return (
+    <header
+      className={`vi-drag-region h-[52px] shrink-0 flex items-center gap-2 border-b border-[var(--border)] px-2.5 bg-[var(--bg-sidebar)] ${inset}`}
+    >
+      {showSidebarButton && <SidebarToggle />}
+      {split && (
+        <span
+          className={`rounded px-1.5 py-0.5 text-[11px] font-mono ${active ? "text-[var(--accent)] bg-[var(--accent-soft)]" : "text-[var(--text-muted)]"}`}
+        >
+          {primary ? "P1" : "P2"}
+        </span>
+      )}
+      <h1
+        title={thread.title}
+        className="truncate min-w-0 text-[14px] font-semibold text-[var(--text-strong)]"
+      >
+        {thread.title}
+      </h1>
+      {!compact && (
+        <button
+          title="Switch branch (Space G)"
+          onClick={branch}
+          className="flex gap-1.5 items-center shrink-0 max-w-[26%] rounded-md px-2 py-1 hover:bg-[var(--bg-hover)] text-[var(--text-muted)] text-xs"
+        >
+          <GitBranch size={13} className="shrink-0" />
+          <span className="truncate">{thread.branch || "Branch"}</span>
+        </button>
+      )}
+      <div className="vi-no-drag ml-auto shrink-0 flex items-center">
+        {visible.map(button)}
+        <MoreActions actions={more} />
+        {!hideLayout && button(layout)}
+      </div>
+    </header>
+  );
+}

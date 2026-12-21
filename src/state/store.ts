@@ -30,6 +30,17 @@ import type {
   VimMode,
 } from "../vim/types";
 
+// A pane opened at the end follows newly rendered rows, including folded work.
+export const LATEST_ROW = Number.MAX_SAFE_INTEGER;
+export const SIDEBAR_FILTERS: readonly SidebarFilter[] = ["all", "active", "running", "attention", "archived"];
+
+export const RUNTIME_MODE_LABELS: Record<RuntimeMode, string> = {
+  "full-access": "Full access",
+  "auto": "Auto",
+  "auto-accept-edits": "Auto-accept edits",
+  "approval-required": "Approval required",
+};
+
 export interface ToastMessage {
   readonly id: string;
   readonly text: string;
@@ -523,7 +534,7 @@ class WorkspaceStore {
       collapsedProjects: {},
       workingShelfOpen: true,
       settledShelfOpen: false,
-      itemCursorByPane: { primary: 0, secondary: 0 },
+      itemCursorByPane: { primary: LATEST_ROW, secondary: LATEST_ROW },
       expandedItems: {},
       inspectorOpen: false,
       contextRailOpen: true,
@@ -555,7 +566,11 @@ class WorkspaceStore {
     const activePane = next.activePane === "secondary" && !next.secondaryThreadId ? "primary" : next.activePane;
     const lastThreadPane = !next.secondaryThreadId ? "primary"
       : activePane === "primary" || activePane === "secondary" ? activePane : next.lastThreadPane;
-    this.state = { ...next, activePane, lastThreadPane };
+    const itemCursorByPane = {
+      primary: next.primaryThreadId === this.state.primaryThreadId ? next.itemCursorByPane.primary : LATEST_ROW,
+      secondary: next.secondaryThreadId === this.state.secondaryThreadId ? next.itemCursorByPane.secondary : LATEST_ROW,
+    };
+    this.state = { ...next, activePane, lastThreadPane, itemCursorByPane };
     for (const listener of this.listeners) listener();
   }
 
@@ -571,6 +586,15 @@ class WorkspaceStore {
         toasts: prev.toasts.filter((t) => t.id !== id),
       }));
     }, 3400);
+  }
+
+  async copyMessage(text: string): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(text);
+      this.pushToast("Copied to clipboard", "success");
+    } catch {
+      this.pushToast("Clipboard unavailable. Select the text and copy it manually.", "error");
+    }
   }
 
   async boot(): Promise<void> {
@@ -911,18 +935,9 @@ class WorkspaceStore {
         for (const cp of event.projection.checkpoints ?? []) {
           this.reconcileCheckpointOutcome(cp);
         }
-        const items = event.projection.items;
-        const lastIdx = Math.max(0, items.length - 1);
-        const cursorPatch =
-          prev.primaryThreadId === threadId
-            ? { ...prev.itemCursorByPane, primary: lastIdx }
-            : prev.secondaryThreadId === threadId
-              ? { ...prev.itemCursorByPane, secondary: lastIdx }
-              : prev.itemCursorByPane;
         return {
           ...prev,
           projections: { ...prev.projections, [threadId]: event.projection },
-          itemCursorByPane: cursorPatch,
         };
       }
       if (!existing) return prev;
@@ -1185,10 +1200,9 @@ class WorkspaceStore {
   }
 
   cycleSidebarFilter(direction: 1 | -1 = 1): void {
-    const order: SidebarFilter[] = ["all", "active", "running", "attention", "archived"];
+    const order = SIDEBAR_FILTERS;
     const next = order[(((order.indexOf(this.state.sidebarFilter) + direction) % order.length) + order.length) % order.length]!;
     this.setState({ sidebarFilter: next, sidebarCursor: 0 });
-    this.pushToast(`Filter: ${next}`, "info");
   }
 
   setSidebarSearch(sidebarSearch: string): void {

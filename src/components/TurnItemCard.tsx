@@ -16,6 +16,7 @@ import {
   ChevronDown,
   ChevronRight,
   CircleAlert,
+  Copy,
   ClipboardList,
   FileCode2,
   FileSearch,
@@ -512,21 +513,8 @@ export const TurnItemCard: React.FC<TurnItemCardProps> = ({
       <div
         onClick={onSelect}
         data-item-id={item.id}
-        className={`px-1 py-1.5 cursor-pointer transition-colors ${
-          selected ? "border-l-2 border-[var(--border-focus)] pl-3 -ml-3" : ""
-        }`}
+        className={`group/reply relative px-1 py-1.5 ${selected ? "before:absolute before:inset-y-1 before:-left-2 before:w-0.5 before:rounded before:bg-[var(--border-focus)]/70" : ""}`}
       >
-        {(item.streaming || selected) && (
-          <div className="mb-1 flex items-center justify-end gap-2 text-[10px] font-mono text-[var(--text-muted)]">
-            {item.streaming && (
-              <span className="inline-flex items-center gap-1">
-                <span className="size-1.5 rounded-full bg-current motion-safe:animate-pulse" />
-                streaming
-              </span>
-            )}
-            {selected && <span>yy yank</span>}
-          </div>
-        )}
         <RichMarkdown threadId={threadId} cwd={cwd}>
           {item.text || "…"}
         </RichMarkdown>
@@ -536,6 +524,16 @@ export const TurnItemCard: React.FC<TurnItemCardProps> = ({
             attachments={item.attachments}
           />
         )}
+        <div className="mt-1 flex items-center gap-2 text-xs text-[var(--text-muted)]">
+          <button type="button" title="Copy message (yy)" aria-label="Copy message"
+            onClick={e => { e.stopPropagation(); void workspaceStore.copyMessage(item.text); }}
+            className={`inline-flex items-center gap-1.5 px-1.5 py-1 -ml-1.5 rounded-md hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${selected ? "" : "opacity-0 group-hover/reply:opacity-100 focus-visible:opacity-100"}`}>
+            <Copy size={13} /> Copy
+          </button>
+          {item.streaming && <span role="status" className="inline-flex items-center gap-1.5">
+            <span className="size-1.5 rounded-full bg-current motion-safe:animate-pulse" /> Streaming
+          </span>}
+        </div>
       </div>
     );
   }

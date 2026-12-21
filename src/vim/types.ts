@@ -44,6 +44,7 @@ export type VimAction =
   | { type: "mode.normal" }
   | { type: "mode.command"; initial?: string }
   | { type: "mode.search" }
+  | { type: "search.transcript" }
   | { type: "search.next"; direction: 1 | -1 }
   | { type: "inspector.toggle"; tab?: InspectorTab }
   | { type: "inspector.nextTab" }

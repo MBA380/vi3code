@@ -78,6 +78,7 @@ describe("normal mode", () => {
     "Space v": { type: "workspace.splitVertical" },
     "Space d": { type: "inspector.toggle", tab: "diff" },
     "Space Shift ?": { type: "modal.open", modal: "help" },
+    "?": { type: "modal.open", modal: "help" },
     "Space p": { type: "thread.toggleInteractionMode" },
     "2 Space Escape": { type: "mode.normal" },
     "4 g Ctrl+[": { type: "mode.normal" },
@@ -141,6 +142,7 @@ describe("pane bindings", () => {
       S: { type: "thread.stop" }, "Ctrl+c": { type: "thread.stop" },
       A: { type: "thread.approve" }, D: { type: "thread.decline" },
       "y y": { type: "thread.yank" }, Y: { type: "thread.yank" },
+      "Ctrl+f": { type: "search.transcript" }, N: { type: "search.next", direction: -1 },
       Enter: { type: "fold.toggle" }, n: { type: "search.next", direction: 1 },
     });
   }

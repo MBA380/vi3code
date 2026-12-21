@@ -3,7 +3,7 @@ import type { ApprovalDecision } from "../protocol/types";
 import { parseExCommand } from "../vim/commands";
 import { INITIAL_KEY_ENGINE_STATE, processNormalKey } from "../vim/keyEngine";
 import type { KeyEngineState, PaneId, VimAction } from "../vim/types";
-import { deriveThreadExecution, isThreadAttention, useWorkspaceState, workspaceStore } from "../state/store";
+import { LATEST_ROW, deriveThreadExecution, isThreadAttention, useWorkspaceState, workspaceStore } from "../state/store";
 import { FuzzyFinder } from "./FuzzyFinder";
 import { InspectorDrawer } from "./InspectorDrawer";
 import {
@@ -18,6 +18,7 @@ import {
 } from "./Modals";
 import { Sidebar, buildSidebarRows } from "./Sidebar";
 import { StatusLine } from "./StatusLine";
+import type { FindHandle } from "./TranscriptFind";
 import { ThreadPane } from "./ThreadPane";
 import { WhichKeyOverlay } from "./WhichKeyOverlay";
 import { buildTranscriptRows, summarizeWorkGroupForYank } from "./transcriptRows";
@@ -73,6 +74,8 @@ export const App: React.FC = () => {
   const [keyState, setKeyState] = useState<KeyEngineState>(INITIAL_KEY_ENGINE_STATE);
   const [commandText, setCommandText] = useState("");
   const [renameThreadId, setRenameThreadId] = useState<string | null>(null);
+  const primaryFind = useRef<FindHandle>(null);
+  const secondaryFind = useRef<FindHandle>(null);
   const primaryComposerRef = useRef<HTMLTextAreaElement | null>(null);
   const secondaryComposerRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -318,6 +321,7 @@ export const App: React.FC = () => {
         pane === "primary" || pane === "secondary"
           ? pane
           : focusedThreadId && focusedThreadId === state.secondaryThreadId ? "secondary" : "primary";
+      const find = paneKey === "primary" ? primaryFind : secondaryFind;
       const activeTid = focusedThreadId;
       const activeProjection = activeTid ? state.projections[activeTid] ?? null : null;
       const activeExecution = deriveThreadExecution(focusedThread, activeProjection);
@@ -336,7 +340,8 @@ export const App: React.FC = () => {
           } else if (action.direction === "right" && idx >= 0 && idx < visiblePaneOrder.length - 1) {
             workspaceStore.setActivePane(visiblePaneOrder[idx + 1]!);
           } else if (action.direction === "down" || action.direction === "up") {
-            const nextIdx = (idx + 1) % visiblePaneOrder.length;
+            const step = action.direction === "up" ? -1 : 1;
+            const nextIdx = (idx + step + visiblePaneOrder.length) % visiblePaneOrder.length;
             workspaceStore.setActivePane(visiblePaneOrder[nextIdx]!);
           }
           break;
@@ -375,7 +380,7 @@ export const App: React.FC = () => {
         case "cursor.move": {
           if (pane === "sidebar") {
             const max = Math.max(0, sidebarRows.length - 1);
-            workspaceStore.setSidebarCursor(Math.min(max, Math.max(0, state.sidebarCursor + action.delta)));
+            workspaceStore.setSidebarCursor(Math.min(max, Math.max(0, sidebarCursor + action.delta)));
           } else if (pane === "inspector") {
             workspaceStore.setInspectorCursor(Math.max(0, state.inspectorCursor + action.delta));
             const el = document.querySelector<HTMLElement>('[data-scroll-pane="inspector"]');
@@ -394,6 +399,7 @@ export const App: React.FC = () => {
             document.querySelector<HTMLElement>('[data-scroll-pane="inspector"]')?.scrollTo({ top: 0, behavior: "smooth" });
           } else {
             workspaceStore.setItemCursor(paneKey, 0);
+            document.querySelector<HTMLElement>(`[data-scroll-pane="${paneKey}"]`)?.scrollTo({ top: 0 });
           }
           break;
         case "cursor.bottom":
@@ -402,20 +408,21 @@ export const App: React.FC = () => {
             const el = document.querySelector<HTMLElement>('[data-scroll-pane="inspector"]');
             if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
           } else {
-            workspaceStore.setItemCursor(paneKey, Math.max(0, activeRows.length - 1));
+            workspaceStore.setItemCursor(paneKey, LATEST_ROW);
+            const el = document.querySelector<HTMLElement>(`[data-scroll-pane="${paneKey}"]`);
+            if (el) el.scrollTop = el.scrollHeight;
           }
           break;
         case "cursor.halfPage": {
+          if (pane === "sidebar") {
+            workspaceStore.setSidebarCursor(Math.min(Math.max(0, sidebarRows.length - 1), sidebarCursor + action.direction * 4));
+            break;
+          }
           const scrollTarget = document.querySelector<HTMLElement>(
             `[data-scroll-pane="${pane === "inspector" ? "inspector" : paneKey}"]`,
           );
           if (scrollTarget) {
             scrollTarget.scrollBy({ top: action.direction * Math.round(scrollTarget.clientHeight * 0.5), behavior: "smooth" });
-          }
-          if (pane === "primary" || pane === "secondary") {
-            const max = Math.max(0, activeRows.length - 1);
-            const curr = Math.min(max, state.itemCursorByPane[paneKey]);
-            workspaceStore.setItemCursor(paneKey, Math.min(max, Math.max(0, curr + action.direction * 3)));
           }
           break;
         }
@@ -459,7 +466,7 @@ export const App: React.FC = () => {
         case "fold.open":
         case "fold.close": {
           if (pane === "sidebar") {
-            const row = sidebarRows[state.sidebarCursor];
+            const row = sidebarRows[sidebarCursor];
             if (row?.kind === "project") {
               workspaceStore.toggleProjectCollapsed(
                 row.project.id,
@@ -480,6 +487,8 @@ export const App: React.FC = () => {
             const row = activeRows[clampedIdx];
             if (!row) break;
             if (row.kind === "workgroup") {
+              // Keep the cursor on the header when expanding the last group.
+              workspaceStore.setItemCursor(paneKey, clampedIdx);
               workspaceStore.toggleItemExpanded(
                 row.id,
                 action.type === "fold.open" ? true : action.type === "fold.close" ? false : undefined,
@@ -505,7 +514,7 @@ export const App: React.FC = () => {
           if (activeTid) workspaceStore.setAllItemsExpanded(activeTid, false);
           break;
         case "sidebar.openSelected": {
-          const row = sidebarRows[state.sidebarCursor];
+          const row = sidebarRows[sidebarCursor];
           if (row?.kind === "project") {
             workspaceStore.toggleProjectCollapsed(row.project.id);
           } else if (row?.kind === "shelf") {
@@ -590,8 +599,7 @@ export const App: React.FC = () => {
                     : "diffStr" in row.item && typeof row.item.diffStr === "string"
                       ? row.item.diffStr
                       : JSON.stringify(row.item, null, 2);
-          void navigator.clipboard?.writeText(text).catch(() => {});
-          workspaceStore.pushToast("Yanked item to clipboard", "success");
+          void workspaceStore.copyMessage(text);
           break;
         }
         case "thread.approve":
@@ -621,17 +629,15 @@ export const App: React.FC = () => {
             break;
           }
           const ref = paneKey === "secondary" ? secondaryComposerRef : primaryComposerRef;
-          workspaceStore.setVimMode("INSERT");
-          setTimeout(() => {
-            const el = ref.current;
-            if (!el) return;
-            el.focus();
-            const pos = action.position === "start" ? 0 : el.value.length;
-            el.setSelectionRange(pos, pos);
-          }, 0);
+          const el = ref.current;
+          if (!el) break;
+          el.focus();
+          const pos = action.position === "start" ? 0 : el.value.length;
+          el.setSelectionRange(pos, pos);
           break;
         }
         case "mode.normal":
+          find.current?.close();
           workspaceStore.setVimMode("NORMAL");
           break;
         case "mode.command":
@@ -668,7 +674,11 @@ export const App: React.FC = () => {
             workspaceStore.pushToast(`Mode → ${next.toUpperCase()}`, "info");
           }
           break;
+        case "search.transcript":
+          find.current?.open();
+          break;
         case "search.next":
+          if (pane === "primary" || pane === "secondary") find.current?.next(action.direction);
           break;
       }
     },
@@ -678,7 +688,7 @@ export const App: React.FC = () => {
       renameFromContext,
       state.secondaryThreadId,
       state.projections,
-      state.sidebarCursor,
+      sidebarCursor,
       state.inspectorCursor,
       state.itemCursorByPane,
       state.expandedItems,
@@ -692,6 +702,17 @@ export const App: React.FC = () => {
       focusedThread,
     ],
   );
+
+  useEffect(() => {
+    if (!keyState.pendingKeys && !keyState.countBuffer) return;
+    const reset = (event: PointerEvent) => {
+      if (!(event.target instanceof Element && event.target.closest("[data-which-key]"))) {
+        setKeyState(INITIAL_KEY_ENGINE_STATE);
+      }
+    };
+    window.addEventListener("pointerdown", reset, true);
+    return () => window.removeEventListener("pointerdown", reset, true);
+  }, [keyState]);
 
   // Global Vim key listener
   useEffect(() => {
@@ -738,6 +759,9 @@ export const App: React.FC = () => {
         }
         return;
       }
+
+      // A selection takes precedence over the normal-mode Stop binding.
+      if (event.ctrlKey && event.key === "c" && window.getSelection()?.toString()) return;
 
       const result = processNormalKey(
         keyState,
@@ -813,6 +837,7 @@ export const App: React.FC = () => {
             availableEditors={state.serverConfig?.availableEditors}
             familyCandidates={primaryFamilyCandidates}
             secondaryThreadId={state.secondaryThreadId}
+            findRef={primaryFind}
             composerInputRef={primaryComposerRef}
           />
 
@@ -820,6 +845,7 @@ export const App: React.FC = () => {
             <ThreadPane
               paneId="secondary"
               thread={secondaryThread}
+              project={state.projects.find(p => p.id === secondaryThread?.projectId)}
               projection={state.projections[state.secondaryThreadId] ?? null}
               active={state.activePane === "secondary"}
               vimMode={state.vimMode}
@@ -827,6 +853,7 @@ export const App: React.FC = () => {
               expandedItems={state.expandedItems}
               isSplit={true}
               isRightmostHeader={!state.inspectorOpen || overlay}
+              findRef={secondaryFind}
               composerInputRef={secondaryComposerRef}
             />
           )}
@@ -850,17 +877,17 @@ export const App: React.FC = () => {
 
       {/* Toast stack — offset below 52px Desktop titlebar so it never sits under the OS close button */}
       {state.toasts.length > 0 && (
-        <div className="fixed top-[58px] right-4 z-50 space-y-1.5 pointer-events-none">
+        <div role="status" className="fixed top-[62px] right-4 z-50 max-w-[min(420px,90vw)] space-y-1.5 pointer-events-none">
           {state.toasts.map((toast) => (
             <div
               key={toast.id}
-              className={`px-3 py-1.5 rounded-md border font-mono text-[11px] shadow-lg backdrop-blur-md ${
+              className={`px-3 py-2 rounded-lg border text-xs shadow-lg bg-[var(--bg-elevated)] [overflow-wrap:anywhere] ${
                 toast.tone === "error"
-                  ? "bg-[var(--red-soft)] border-[var(--red)]/60 text-[var(--red)]"
+                  ? "border-[var(--red)]/60 text-[var(--red)]"
                   : toast.tone === "success"
-                    ? "bg-[var(--green-soft)] border-[var(--green)]/60 text-[var(--green)]"
+                    ? "border-[var(--green)]/60 text-[var(--green)]"
                     : toast.tone === "warning"
-                      ? "bg-[var(--amber-soft)] border-[var(--amber)]/60 text-[var(--amber)]"
+                      ? "border-[var(--amber)]/60 text-[var(--amber)]"
                       : "bg-[var(--bg-elevated)]/95 border-[var(--border)] text-[var(--text-primary)]"
               }`}
             >
@@ -871,7 +898,13 @@ export const App: React.FC = () => {
       )}
 
       {/* Which-Key floating guide */}
-      <WhichKeyOverlay keyState={keyState} />
+      <WhichKeyOverlay keyState={keyState} onKey={key => {
+        const result = processNormalKey(keyState, {
+          key, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false,
+        }, state.activePane);
+        setKeyState(result.state);
+        if (result.action) dispatchVimAction(result.action);
+      }} />
 
       {/* Neovim-style Bottom Statusline */}
       <StatusLine

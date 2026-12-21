@@ -1,21 +1,17 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
+  ArrowDown,
   Brain,
+  ClipboardList,
+  Shield,
+  SquarePen,
+  Search,
   Pencil,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
-  Columns2,
-  FileDiff,
-  GitBranch,
-  GitFork,
-  Globe,
-  Folder,
   LoaderCircle,
   Mic,
-  PanelRight,
   Paperclip,
-  Pin,
   Send,
   Sparkles,
   Square,
@@ -30,7 +26,7 @@ import type {
   ThreadProjection,
   ThreadShell,
 } from "../protocol/types";
-import { deriveThreadExecution, workspaceStore } from "../state/store";
+import { RUNTIME_MODE_LABELS, LATEST_ROW, deriveThreadExecution, workspaceStore } from "../state/store";
 import {
   PcmVoiceRecorder,
   isBrowserSpeechAvailable,
@@ -38,6 +34,8 @@ import {
   type BrowserSpeechHandle,
 } from "../protocol/voice";
 import type { VimMode } from "../vim/types";
+import { ThreadToolbar, SidebarToggle } from "./ThreadToolbar";
+import { TranscriptFind, type FindHandle } from "./TranscriptFind";
 import { ThreadContextRail } from "./ThreadContextRail";
 import { TurnItemCard } from "./TurnItemCard";
 import { buildTranscriptRows } from "./transcriptRows";
@@ -59,6 +57,7 @@ interface ThreadPaneProps {
   readonly availableEditors?: ReadonlyArray<string>;
   readonly familyCandidates?: ReadonlyArray<ThreadShell>;
   readonly secondaryThreadId?: string | null;
+  readonly findRef?: React.RefObject<FindHandle | null>;
   readonly composerInputRef?: React.RefObject<HTMLTextAreaElement | null>;
 }
 
@@ -120,6 +119,7 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
   availableEditors,
   familyCandidates = [],
   secondaryThreadId = null,
+  findRef,
   composerInputRef,
 }) => {
   const sectionRef = useRef<HTMLElement | null>(null);
@@ -167,20 +167,43 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
   const selectedRowId = rows[Math.min(selectedIndex, Math.max(0, rows.length - 1))]?.id ?? null;
 
   const isNearBottomRef = useRef(true);
+  const [showLatest, setShowLatest] = useState(false);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const jumpToLatest = () => {
+    const el = scrollContainerRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+    isNearBottomRef.current = true;
+    setShowLatest(false);
+    workspaceStore.setItemCursor(paneId, LATEST_ROW);
+  };
+  React.useLayoutEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el || !contentRef.current) return;
+    // Late media, folded work and a growing composer all change the scroll range.
+    const observer = new ResizeObserver(() => {
+      if (isNearBottomRef.current) el.scrollTop = el.scrollHeight;
+      setShowLatest(el.scrollHeight - el.clientHeight - el.scrollTop > 80);
+    });
+    observer.observe(el);
+    observer.observe(contentRef.current);
+    return () => observer.disconnect();
+  }, [thread?.id]);
   const previousIndex = useRef(selectedIndex);
   React.useLayoutEffect(() => {
     const scroller = scrollContainerRef.current;
     const moved = previousIndex.current !== selectedIndex;
     previousIndex.current = selectedIndex;
     if (!scroller) return;
-    if (active && moved && selectedRowId) {
-      isNearBottomRef.current = selectedIndex >= rows.length - 1;
+    if (active && moved && selectedRowId && selectedIndex !== LATEST_ROW) {
       scroller.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(selectedRowId)}"]`)
-        ?.scrollIntoView({ block: "nearest", behavior: "smooth" });
-    } else if (isNearBottomRef.current) {
+        ?.scrollIntoView({ block: "nearest" });
+      isNearBottomRef.current = selectedIndex >= rows.length - 1 &&
+        scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 24;
+    } else if (moved && selectedIndex === LATEST_ROW) {
+      isNearBottomRef.current = true;
       scroller.scrollTop = scroller.scrollHeight;
     }
-  }, [active, selectedIndex, selectedRowId, rows.length, projection]);
+  }, [active, selectedIndex, selectedRowId, rows.length]);
 
   const cwd = workspaceStore.getThreadCwd(thread?.id ?? null);
   const picker = useRef<HTMLInputElement>(null);
@@ -303,13 +326,10 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
   // Auto-focus composer in INSERT mode after creating a new blank thread
   useEffect(() => {
     if (!threadId || !focusRequest || focusRequest.threadId !== threadId) return;
+    if (!textareaRef.current || !active) return;
+    textareaRef.current.focus();
     workspaceStore.clearFocusComposerRequest(focusRequest.nonce);
-    const timer = setTimeout(() => {
-      textareaRef.current?.focus();
-      workspaceStore.setVimMode("INSERT");
-    }, 0);
-    return () => clearTimeout(timer);
-  }, [threadId, focusRequest, textareaRef]);
+  }, [active, threadId, focusRequest, textareaRef]);
 
   // Voice dictation state (T3 Code native /api/voice/transcribe + Web Speech fallback)
   const [voiceState, setVoiceState] = useState<"idle" | "recording" | "transcribing">("idle");
@@ -453,8 +473,8 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
     providers?.find(p => providerId && p.driverKind === providerId);
   const supported = provider?.supportedRuntimeModes;
   const available = supported ? modes.filter(mode => supported.includes(mode)) : modes;
-  const currentMode = available.findIndex(mode => mode === thread?.runtimeMode);
-  const nextMode = available[(currentMode + 1) % available.length];
+  const currentMode = available.length === 1 ? available[0] : thread?.runtimeMode;
+  const showSidebarButton = paneId === "primary" && isLeftmostHeader;
   const headerInsetClasses = `${isLeftmostHeader ? "vi-desktop-left-inset" : ""} ${isRightmostHeader ? "vi-desktop-right-inset" : ""}`;
   if (!thread) {
     return (
@@ -467,32 +487,18 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
         <header
           className={`h-[52px] px-3 flex items-center gap-2 border-b border-[var(--border)] bg-[var(--bg-panel)]/80 shrink-0 vi-drag-region ${headerInsetClasses}`}
         >
-          <span className="px-1.5 py-0.5 rounded font-mono text-[10px] font-bold bg-[var(--bg-elevated)] text-[var(--text-muted)]">
-            {paneId === "primary" ? "P1" : "P2"}
-          </span>
-          <span className="text-xs font-mono text-[var(--text-muted)] truncate">
-            vi3code
-          </span>
+          {showSidebarButton && <SidebarToggle />}
+          <span className="text-sm font-semibold">vi3code</span>
         </header>
-        <div className="flex-1 flex flex-col items-center justify-center text-center p-6">
-          <div className="max-w-sm space-y-3">
-            <div className="inline-flex items-center justify-center w-10 h-10 rounded-xl bg-[var(--accent-soft)] text-[var(--accent)] font-mono font-bold text-lg">
-              v3
-            </div>
-            <h2 className="text-sm font-mono font-semibold text-[var(--text-primary)]">
-              No thread selected
-            </h2>
-            <p className="text-xs text-[var(--text-secondary)]">
-              Press{" "}
-              <kbd className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] font-mono text-[var(--accent)]">
-                Space Space
-              </kbd>{" "}
-              to fuzzy-jump to any thread, or{" "}
-              <kbd className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] font-mono text-[var(--accent)]">
-                Space w
-              </kbd>{" "}
-              to launch a new worktree thread.
-            </p>
+        <div className="flex-1 flex flex-col items-center justify-center p-4">
+          <div className="w-full max-w-xs space-y-2">
+            <h2 className="mb-5 text-center text-xl font-semibold text-[var(--text-strong)]">Start a conversation</h2>
+            <button className="vi-start" onClick={() => workspaceStore.setActiveModal("new-thread")}>
+              <SquarePen size={16} />New thread<kbd>Space n</kbd>
+            </button>
+            <button className="vi-start" onClick={() => workspaceStore.setActiveModal("fuzzy")}>
+              <Search size={16} />Find a thread<kbd>Space Space</kbd>
+            </button>
           </div>
         </div>
       </section>
@@ -507,212 +513,44 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
         isSplit && paneId === "primary" ? "border-r border-[var(--border)]" : ""
       } ${active ? "ring-1 ring-inset ring-[var(--border-focus)]/70" : ""}`}
     >
-      {/* Pane Header — 52px T3 Code Desktop titleBarOverlay aligned */}
-      <header
-        className={`h-[52px] px-3 flex items-center gap-2 border-b border-[var(--border)] bg-[var(--bg-panel)]/80 shrink-0 vi-drag-region ${headerInsetClasses}`}
-      >
-        <span
-          className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-bold shrink-0 ${
-            active
-              ? "bg-[var(--accent)] text-[#0b0e14]"
-              : "bg-[var(--bg-elevated)] text-[var(--text-muted)]"
-          }`}
-        >
-          {paneId === "primary" ? "P1" : "P2"}
-        </span>
-        <h1 className="text-xs font-semibold text-[var(--text-primary)] truncate min-w-0">
-          {thread.title}
-        </h1>
-        <button
-          type="button"
-          title="Switch branch"
-          onClick={(e) => {
-            e.stopPropagation();
-            workspaceStore.setActiveModal("git-branch");
-          }}
-          className={pill + " vi-no-drag max-w-[32%] text-[10px] font-mono shrink-0 cursor-pointer"}
-        >
-          <GitBranch size={13} className="shrink-0 text-[var(--cyan)]" />
-          <span className="truncate">{thread.branch || "Branch"}</span>
-        </button>
-        {thread.interactionMode === "plan" && (
-          <span className="px-1.5 py-0.5 rounded bg-[var(--purple)]/20 text-[var(--purple)] font-mono text-[10px] font-semibold uppercase shrink-0">
-            PLAN
-          </span>
-        )}
-
-        <div className="ml-auto flex items-center gap-1 shrink-0 vi-no-drag">
-          <button
-            type="button"
-            className="vi-no-drag p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--accent)] cursor-pointer"
-            title="Fork thread"
-            onClick={(e) => {
-              e.stopPropagation();
-              void workspaceStore.forkThread(thread.id);
-            }}
-          >
-            <GitFork size={14} />
-          </button>
-          <button
-            type="button"
-            className="vi-no-drag p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--accent)] cursor-pointer"
-            title="Browser (gb)"
-            onClick={(e) => {
-              e.stopPropagation();
-              workspaceStore.setActivePane(paneId);
-              workspaceStore.toggleInspector("browser");
-            }}
-          >
-            <Globe size={14} />
-          </button>
-          <button
-            type="button"
-            className="vi-no-drag p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--accent)] cursor-pointer"
-            title="Files"
-            onClick={(e) => {
-              e.stopPropagation();
-              workspaceStore.setActivePane(paneId);
-              workspaceStore.toggleInspector("files");
-            }}
-          >
-            <Folder size={14} />
-          </button>
-          <button
-            type="button"
-            title="Toggle Pin (p)"
-            onClick={(e) => {
-              e.stopPropagation();
-              void workspaceStore.updateThread(thread.id, {
-                type: "pin",
-                pinned: !thread.pinnedAt,
-              });
-            }}
-            className={`p-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer ${
-              thread.pinnedAt
-                ? "text-[var(--amber)]"
-                : "text-[var(--text-muted)]"
-            }`}
-          >
-            <Pin className="w-3.5 h-3.5" />
-          </button>
-
-          <button
-            type="button"
-            title="Settle Thread (Space s)"
-            onClick={(e) => {
-              e.stopPropagation();
-              void workspaceStore.updateThread(thread.id, {
-                type: "settle",
-                settled: !thread.settledAt,
-              });
-            }}
-            className={`p-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer ${
-              thread.settledAt
-                ? "text-[var(--green)]"
-                : "text-[var(--text-muted)]"
-            }`}
-          >
-            <CheckCircle2 className="w-3.5 h-3.5" />
-          </button>
-
-          <button
-            type="button"
-            title="Diff Inspector (gd / Space d)"
-            onClick={(e) => {
-              e.stopPropagation();
-              workspaceStore.setActivePane(paneId);
-              workspaceStore.toggleInspector("diff");
-            }}
-            className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--accent)] cursor-pointer"
-          >
-            <FileDiff className="w-3.5 h-3.5" />
-          </button>
-
-          <button
-            type="button"
-            title="Terminal Drawer (gt / Space t)"
-            onClick={(e) => {
-              e.stopPropagation();
-              workspaceStore.setActivePane(paneId);
-              workspaceStore.toggleInspector("terminal");
-            }}
-            className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--accent)] cursor-pointer"
-          >
-            <Terminal className="w-3.5 h-3.5" />
-          </button>
-
-          {paneId === "primary" && (
-            <button
-              type="button"
-              title={contextRailOpen ? "Hide Thread Context Rail" : "Show Thread Context Rail"}
-              onClick={(e) => {
-                e.stopPropagation();
-                workspaceStore.toggleContextRail();
-              }}
-              className={`p-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer ${
-                contextRailOpen
-                  ? "text-[var(--accent)]"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              <PanelRight className="w-3.5 h-3.5" />
-            </button>
-          )}
-
-          {!isSplit ? (
-            <button
-              type="button"
-              title="Split Vertical (Ctrl+w v / Space v)"
-              onClick={(e) => {
-                e.stopPropagation();
-                workspaceStore.splitVertical();
-              }}
-              className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--accent)] cursor-pointer"
-            >
-              <Columns2 className="w-3.5 h-3.5" />
-            </button>
-          ) : (
-            <button
-              type="button"
-              title="Close Split (Ctrl+w c)"
-              onClick={(e) => {
-                e.stopPropagation();
-                workspaceStore.setActivePane(paneId);
-                workspaceStore.closeSplit();
-              }}
-              className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--red)] cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          )}
-        </div>
-      </header>
+      <ThreadToolbar thread={thread} width={paneWidth} primary={paneId === "primary"}
+        active={active} split={isSplit} contextOpen={contextRailOpen}
+        onFind={() => findRef?.current?.open()} showSidebarButton={showSidebarButton} inset={headerInsetClasses} />
 
       {/* Main Body: Centered Reading Column + Optional T3 Code Context Rail */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
         <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
+          <TranscriptFind paneId={paneId} scroller={scrollContainerRef} ref={findRef} />
           {/* Transcript Scroll Area — centered reading column matching T3 Code */}
           <div
             ref={scrollContainerRef}
             onScroll={({ currentTarget: el }) => {
-              isNearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+              const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+              isNearBottomRef.current = distance <= 24;
+              setShowLatest(distance > 80);
             }}
             data-scroll-pane={paneId}
-            className="flex-1 overflow-y-auto px-4 sm:px-6 py-4"
+            className="flex-1 overflow-y-auto overscroll-contain px-4 sm:px-6 py-5"
           >
-            <div className="max-w-[760px] mx-auto w-full space-y-2.5">
+            <div ref={contentRef} className="max-w-[760px] mx-auto w-full space-y-3">
               {rows.length === 0 && !execution.queuedMessages.length && !execution.pendingApprovals.length && !execution.latestRunError && !execution.latestTerminalNotice ? (
-                <div className="py-12 text-center text-xs font-mono text-[var(--text-muted)]">
-                  Empty thread · press <kbd className="text-[var(--accent)]">i</kbd>{" "}
-                  to start prompting in{" "}
-                  <span className="text-[var(--cyan)]">
-                    {thread.branch ?? "workspace"}
-                  </span>
-                  .
+                <div className="pt-[12vh] text-center">
+                  {!projection ? (
+                    <p role="status" className="text-sm text-[var(--text-muted)]">Loading conversation…</p>
+                  ) : (
+                    <>
+                      <h2 className="text-xl font-semibold text-[var(--text-strong)]">What are you working on?</h2>
+                      <p className="mt-2 text-sm text-[var(--text-muted)] break-words">{project?.title || "Workspace"}{thread.branch && ` · ${thread.branch}`}</p>
+                      <div className="mt-5 flex flex-wrap justify-center gap-2 text-xs">
+                        <button className={pill} onClick={() => textareaRef.current?.focus()}>Write a prompt <kbd>i</kbd></button>
+                        <button className={pill} onClick={() => workspaceStore.setActiveModal("models")}>Choose model <kbd>Space m</kbd></button>
+                      </div>
+                    </>
+                  )}
                 </div>
               ) : (
                 rows.map((row, idx) => {
-                  const isSelected = active && idx === Math.min(selectedIndex, rows.length - 1);
+                  const isSelected = active && vimMode === "NORMAL" && idx === Math.min(selectedIndex, rows.length - 1);
                   if (row.kind === "workgroup") {
                     const { group, expanded } = row;
                     return (
@@ -856,12 +694,18 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
           </div>
 
           {/* Composer — centered reading column matching T3 Code */}
-          <div className="px-4 sm:px-6 pb-3.5 pt-2 shrink-0">
+          <div className="relative px-3 sm:px-5 pb-3.5 pt-2 shrink-0">
+            {showLatest && !mention && (
+              <button onClick={jumpToLatest} title="Jump to latest (G)"
+                className="absolute bottom-full mb-2 left-1/2 -translate-x-1/2 flex items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--border)] bg-[var(--bg-elevated)] shadow-lg hover:bg-[var(--bg-hover)] text-xs py-1.5 px-3">
+                <ArrowDown size={14} /> Latest <kbd className="text-[var(--text-muted)]">G</kbd>
+              </button>
+            )}
             <div className="max-w-[760px] mx-auto w-full">
               <div
-                className={`relative rounded-xl border transition-colors bg-[var(--bg-elevated)] ${
+                className={`vi-composer relative rounded-2xl border transition-colors bg-[var(--bg-panel)] shadow-sm ${
                   active && vimMode === "INSERT"
-                    ? "border-[var(--green)] ring-1 ring-[var(--green)]/30"
+                    ? "border-[var(--accent)]/70 ring-2 ring-[var(--accent-soft)]"
                     : "border-[var(--border)]"
                 }`}
               >
@@ -899,7 +743,7 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
             }}
           />
           {attachments.length > 0 && (
-            <div className="flex gap-2 px-2 pt-2 flex-wrap">
+            <div className="flex gap-2 px-2 pt-2 overflow-x-auto">
               {attachments.map((a) => (
                 <button
                   title={"Remove " + a.name}
@@ -993,65 +837,52 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
                 handleSend(running && (e.ctrlKey || e.metaKey));
               }
             }}
-            placeholder={
-              active && vimMode === "INSERT"
-                ? running
-                  ? "Enter to queue · Ctrl+Enter to steer"
-                  : "Type prompt... (Enter to send · Shift+Enter newline · Esc for NORMAL)"
-                : "Press [i] to compose · [Space] leader · [:] command"
-            }
-            className="w-full bg-transparent px-3 pt-2.5 pb-1 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none resize-none font-sans"
+            aria-label="Message"
+            placeholder={active && vimMode === "INSERT"
+              ? running ? "Queue a message or press Ctrl+Enter to steer" : "Ask anything, or type @ to add a file"
+              : "Press i to compose…"}
+            className="block w-full min-h-[62px] max-h-[min(32vh,320px)] [field-sizing:content] bg-transparent px-4 pt-3 pb-2 text-[15px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none resize-none"
           />
-          <div className="px-2.5 pb-2 flex flex-wrap gap-1.5 items-center text-[10.5px] font-mono text-[var(--text-muted)]">
-            <button
-              title="Attach images"
-              className="p-1"
-              onClick={() => picker.current?.click()}
-            >
-              <Paperclip size={14} />
+          <div className="vi-compose-actions">
+            <button title="Attach images" className="vi-tool" onClick={() => picker.current?.click()}>
+              <Paperclip size={16} />
             </button>
-            <button
-              className={pill + " max-w-full"}
-              title="Model and options (Space m)"
-              onClick={() => workspaceStore.setActiveModal("models")}
-            >
-              <Sparkles className="text-[var(--purple)] shrink-0" size={12} />
-              <span className="truncate">
-                {thread.modelSelection?.model ?? "default"}
-              </span>
-              {typeof effort === "string" && (
-                <span className="text-[var(--cyan)]">{effort}</span>
-              )}
+            <button className="vi-tool vi-model"
+              title={`Model and options (Space m) · ${thread.modelSelection?.model || "Default"}`}
+              onClick={() => workspaceStore.setActiveModal("models")}>
+              <Sparkles className="shrink-0" size={14} />
+              <span className="truncate">{thread.modelSelection?.model ?? "Default"}</span>
+              {typeof effort === "string" && <span className="text-[var(--text-muted)]">{effort}</span>}
+              <ChevronDown className="shrink-0" size={12} />
             </button>
-            <button
-              disabled={available.length <= 1}
-              title={available.length > 1 ? "Switch runtime to " + nextMode : "Runtime fixed by provider"}
-              className={pill}
-              onClick={() =>
-                void workspaceStore.updateThread(thread.id, {
-                  type: "runtimeMode",
-                  mode: nextMode,
-                })
-              }
-            >
-              {available.length === 1 ? available[0] : thread.runtimeMode ?? "Runtime"}
-            </button>
-            <button
-              className={pill}
-              title="Toggle plan mode (Space p)"
-              onClick={() =>
-                void workspaceStore.updateThread(thread.id, {
-                  type: "interactionMode",
-                  mode: thread.interactionMode === "plan" ? "default" : "plan",
-                })
-              }
-            >
-              {thread.interactionMode === "plan" ? "Plan" : "Default"}
+            <label className="vi-tool relative" title={`${RUNTIME_MODE_LABELS[currentMode as RuntimeMode] ?? currentMode ?? "Runtime"} · ${available.length > 1 ? "Change permissions" : "Fixed by provider"}`}>
+              <Shield size={14} />
+              <span className="vi-mode-label">{RUNTIME_MODE_LABELS[currentMode as RuntimeMode] ?? currentMode ?? "Runtime"}</span>
+              {available.length > 1 && <>
+                <ChevronDown size={12} />
+                <select aria-label="Runtime permissions" value={currentMode ?? ""}
+                  className="absolute inset-0 opacity-0 w-full cursor-pointer"
+                  onChange={e => {
+                    const mode = e.currentTarget.value as RuntimeMode;
+                    e.currentTarget.blur();
+                    void workspaceStore.updateThread(thread.id, { type: "runtimeMode", mode });
+                  }}>
+                  {!available.includes(currentMode as RuntimeMode) && <option disabled value={currentMode ?? ""}>{currentMode || "Runtime"}</option>}
+                  {available.map(mode => <option key={mode} value={mode}>{RUNTIME_MODE_LABELS[mode]}</option>)}
+                </select>
+              </>}
+            </label>
+            <button className="vi-tool" title="Toggle plan mode (Space p)"
+              aria-pressed={thread.interactionMode === "plan"}
+              onClick={() => void workspaceStore.updateThread(thread.id, {
+                type: "interactionMode", mode: thread.interactionMode === "plan" ? "default" : "plan",
+              })}>
+              <ClipboardList size={14} /> Plan
             </button>
             <div className="ml-auto flex items-center gap-1.5">
               {running && (
                 <button
-                  className={pill + " disabled:opacity-40"}
+                  className="vi-tool disabled:opacity-50"
                   title="Steer (Ctrl+Enter)"
                   disabled={!canSend}
                   onMouseDown={(event) => event.preventDefault()}
@@ -1065,10 +896,10 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
                   type="button"
                   disabled={execution.pendingStopRequest}
                   onClick={() => void workspaceStore.stopThread(thread.id)}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--red-soft)] text-[var(--red)] hover:opacity-90 cursor-pointer"
+                  title="Stop run (S)" className="inline-flex items-center gap-1 px-2 h-8 rounded-lg bg-[var(--red-soft)] text-[var(--red)] hover:opacity-90 cursor-pointer"
                 >
                   <Square className="w-2.5 h-2.5 fill-current" />
-                  {execution.pendingStopRequest ? "Stopping…" : "Stop [S]"}
+                  {execution.pendingStopRequest ? "Stopping…" : "Stop"}
                 </button>
               )}
               <button
@@ -1083,7 +914,7 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
                 disabled={voiceState === "transcribing"}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => void toggleVoiceDictation()}
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-full border transition-colors cursor-pointer ${
+                className={`inline-flex items-center gap-1 px-2 h-8 rounded-lg border transition-colors cursor-pointer ${
                   voiceState === "recording"
                     ? "bg-[var(--red-soft)] border-[var(--red)] text-[var(--red)]"
                     : voiceState === "transcribing"
@@ -1107,10 +938,10 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
                 disabled={!canSend}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => handleSend()}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--accent)] text-[var(--bg-status)] font-semibold disabled:opacity-35 hover:opacity-90 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 h-8 rounded-lg bg-[var(--accent)] text-[var(--bg-status)] font-semibold disabled:text-[var(--text-muted)] disabled:bg-[var(--bg-hover)] hover:opacity-90 cursor-pointer"
               >
                 <Send className="w-3 h-3" />
-                {running ? "Queue" : "Send"}
+                {sending ? "Sending…" : running ? "Queue" : "Send"}
               </button>
             </div>
           </div>

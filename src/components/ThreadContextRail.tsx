@@ -497,7 +497,7 @@ export const ThreadContextRail: React.FC<ThreadContextRailProps> = ({
       {/* Lineage & Agents Section */}
       <div className="border-t border-[var(--border)]/70 pt-3 space-y-1.5">
         <div className="flex items-center justify-between px-1">
-          <span className="text-[11px] font-medium text-[var(--text-muted)]">Lineage</span>
+          <span className="text-xs font-semibold text-[var(--text-secondary)]">Lineage</span>
           <div className="flex items-center gap-1 text-[var(--text-muted)]">
             <button
               type="button"
@@ -666,7 +666,7 @@ export const ThreadContextRail: React.FC<ThreadContextRailProps> = ({
       {/* Side Chats Section */}
       <div className="border-t border-[var(--border)]/70 pt-3 space-y-1.5">
         <div className="flex items-center justify-between px-1">
-          <span className="text-[11px] font-medium text-[var(--text-muted)]">Side chats</span>
+          <span className="text-xs font-semibold text-[var(--text-secondary)]">Side chats</span>
           <button
             type="button"
             title="New side chat (opens beside thread)"
@@ -721,7 +721,7 @@ export const ThreadContextRail: React.FC<ThreadContextRailProps> = ({
       {/* Linked PR & Issues (shown when present) */}
       {(pr || issues.length > 0) && (
         <div className="border-t border-[var(--border)]/70 pt-3 space-y-1.5">
-          <div className="px-1 text-[11px] font-medium text-[var(--text-muted)]">Links</div>
+          <div className="px-1 text-xs font-semibold text-[var(--text-secondary)]">Links</div>
           {pr && (
             <a
               href={pr.url || "#"}
@@ -761,7 +761,7 @@ export const ThreadContextRail: React.FC<ThreadContextRailProps> = ({
       {planSteps.length > 0 && (
         <div className="border-t border-[var(--border)]/70 pt-3 space-y-1.5">
           <div className="flex items-center justify-between px-1">
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-muted)]">
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text-secondary)]">
               <ListTodo className="w-3.5 h-3.5" />
               Plan
             </span>

@@ -69,6 +69,7 @@ function jumps(direction: 1 | -1): Binding[] {
   ];
 }
 const common: Binding[] = [
+  ["?", "Help", { type: "modal.open", modal: "help" }],
   ["G", "Bottom", { type: "cursor.bottom" }],
   ["Ctrl+d", "Half page down", { type: "cursor.halfPage", direction: 1 }],
   ["Ctrl+u", "Half page up", { type: "cursor.halfPage", direction: -1 }],
@@ -100,6 +101,7 @@ const reading: Binding[] = [
   ["n", "Next match", { type: "search.next", direction: 1 }],
 ];
 const transcript: Binding[] = [
+  ["Ctrl+f", "Find in conversation", { type: "search.transcript" }],
   ...reading,
   ["i", "Compose", { type: "mode.insert", position: "end" }],
   ["a", "Append", { type: "mode.insert", position: "end" }],

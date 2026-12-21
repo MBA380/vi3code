@@ -179,3 +179,31 @@ describe("Sidebar (T3 Code default view + subagent filtering)", () => {
     ]);
   });
 });
+
+describe("sidebar navigation", () => {
+  const projectB = { ...projectA, id: "proj-b", title: "Second" };
+  const alpha = makeThread({ id: "a", title: "Alpha" });
+  const beta = makeThread({ id: "b", title: "Beta", projectId: projectB.id });
+  const settled = makeThread({ id: "old", title: "Old note", settledAt: "2026-12-20T12:00:00Z" });
+
+  it("numbers only visible rows in tree order, skipping collapsed projects", () => {
+    const result = buildSidebarRows([projectB, projectA], [alpha, beta], [], "all", "", { "proj-a": true }, "tree");
+    expect(result.indexedThreads).toEqual([beta]);
+    expect(result.rows[1]).toMatchObject({ kind: "thread", quickIndex: 1, thread: beta });
+    expect(buildSidebarRows([projectB, projectA], [alpha, beta], [], "all", "", {}, "tree").indexedThreads).toEqual([beta, alpha]);
+  });
+
+  it("reveals search results in closed shelves and collapsed projects", () => {
+    for (const view of ["activity", "tree"] as const) {
+      const result = buildSidebarRows([projectA], [alpha, settled], [], "all", "note", { "proj-a": true }, view);
+      expect(result.indexedThreads).toEqual([settled]);
+    }
+  });
+
+  it("puts running results first and shows no empty shelf when none match", () => {
+    const running = makeThread({ id: "work", title: "Work", status: "running" });
+    const result = buildSidebarRows([projectA], [alpha, running], [], "running", "", {}, "activity", false);
+    expect(result.rows[0]).toMatchObject({ kind: "thread", thread: running, quickIndex: 1 });
+    expect(buildSidebarRows([projectA], [alpha], [], "running", "", {}).rows).toEqual([]);
+  });
+});

@@ -27,7 +27,7 @@ import type {
   ThreadShell,
 } from "../protocol/types";
 import { detectDesktopBootstrap } from "../protocol/t3Connection";
-import { loadSavedRemoteConfig, workspaceStore } from "../state/store";
+import { RUNTIME_MODE_LABELS, loadSavedRemoteConfig, workspaceStore } from "../state/store";
 import { ALL_KEYBINDINGS_REFERENCE } from "../vim/keyEngine";
 
 interface ModalShellProps {
@@ -52,7 +52,10 @@ const ModalDialog: React.FC<ModalDialogProps> = ({ title, onClose, children, cla
   React.useLayoutEffect(() => {
     const frame = requestAnimationFrame(() => {
       const panel = panelRef.current;
-      if (panel && !panel.contains(document.activeElement)) panel.focus({ preventScroll: true });
+      if (panel && !panel.contains(document.activeElement)) {
+        const field = panel.querySelector<HTMLElement>("input:not([disabled],[type=hidden]), textarea:not([disabled])");
+        (field ?? panel).focus({ preventScroll: true });
+      }
     });
     return () => {
       cancelAnimationFrame(frame);
@@ -345,13 +348,6 @@ function shortModelName(label: string): string {
   const cleaned = label.replace(/^(Gemini|Claude|GPT|OpenAI|Anthropic)\s+/i, "").trim();
   return cleaned || label;
 }
-
-const RUNTIME_MODE_LABELS: Record<RuntimeMode, string> = {
-  "full-access": "Full access",
-  auto: "Auto",
-  "auto-accept-edits": "Auto-accept edits",
-  "approval-required": "Approval required",
-};
 
 const ProviderGlyph: React.FC<{
   readonly providerId: string;

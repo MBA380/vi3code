@@ -120,7 +120,9 @@ Open `http://127.0.0.1:5173` in any browser:
 | Keys | Action |
 | --- | --- |
 | `[count] j` / `[count] k` | Move cursor down / up (e.g. `5j`, `12k`) |
-| `gg` / `G` | Jump to top / bottom |
+| `gg` / `G` | Jump to the top or return to the latest message and follow new output |
+| `Ctrl+f` | Find text in the current conversation. Expand folded sections first to include them. |
+| `Enter` / `Shift+Enter` in Find | Next or previous match. Press `Esc` to close and use `n` / `N` to repeat the search. |
 | `Ctrl+d` / `Ctrl+u` | Half-page scroll down / up |
 | `]m` / `[m` | Next / previous user or assistant message |
 | `]t` / `[t` | Next / previous collapsed workgroup or tool card |
@@ -150,6 +152,9 @@ Open `http://127.0.0.1:5173` in any browser:
 | **Global** | `Alt+v` (or `Space V` / `:voice`) | Toggle voice dictation (works in Normal & Insert modes) |
 
 ### Leader (`Space`) & `:ex` Commands
+
+Press `Space` to see the shortcuts. Type the next key or click an action in the menu.
+
 | Leader | `:ex` Command | Action |
 | --- | --- | --- |
 | `Space Space` | — | Open Telescope-style Fuzzy Switcher |
@@ -166,7 +171,7 @@ Open `http://127.0.0.1:5173` in any browser:
 | `Space p` | `:mode plan` / `:mode default` | Toggle Plan vs Default interaction mode |
 | `Space s` | `:settle` / `:archive` / `:pin` | Triage current thread |
 | `Space c` | `:connect [url]` / `:demo` | Connect to T3 Code server or Interactive Sandbox |
-| `Space ?` | `:help` | Open full keybinding cheatsheet |
+| `?` or `Space ?` | `:help` | Open full keybinding cheatsheet |
 | — | `:theme tokyo-night\|catppuccin\|gruvbox\|obsidian` | Switch color theme |
 
 ---
@@ -214,7 +219,7 @@ vi3code/
 ```bash
 pnpm dev             # Start dev server (with T3 Code Desktop plugin) on 127.0.0.1:5173
 pnpm build           # Type-check and build production bundle to dist/
-pnpm test            # Run Vitest suite (237 tests covering Vim engine, :ex parser, voice, sidebar, protocol v2)
+pnpm test            # Run Vitest suite (tests covering Vim engine, :ex parser, voice, sidebar, protocol v2)
 pnpm check:upstream  # Verify protocol v2 & all 41 RPC methods against pingdotgg/t3code main
 ```
 

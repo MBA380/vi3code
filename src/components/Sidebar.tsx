@@ -12,6 +12,8 @@ import {
   GitPullRequest,
   Laptop,
   ListFilter,
+  Rows3,
+  PanelLeft,
   ListTree,
   LoaderCircle,
   Pin,
@@ -19,12 +21,11 @@ import {
   Search,
   Settings,
   SlidersHorizontal,
-  Sparkles,
   SplitSquareHorizontal,
   SquarePen,
 } from "lucide-react";
 import type { ProjectShell, ThreadShell } from "../protocol/types";
-import { isThreadAttention, isThreadRunning, workspaceStore } from "../state/store";
+import { SIDEBAR_FILTERS, isThreadAttention, isThreadRunning, workspaceStore } from "../state/store";
 import type { SidebarFilter, SidebarViewMode } from "../vim/types";
 
 export type SidebarSection = "pinned" | "active" | "working" | "settled" | "archived" | "tree";
@@ -169,8 +170,10 @@ export function buildSidebarRows(
       if (settledDiff !== 0) return settledDiff;
       return activeReturnMs(b) - activeReturnMs(a);
     });
-    const indexedThreads = sorted.slice(0, 9);
-    const indexById = new Map(indexedThreads.map((t, idx) => [t.id, idx + 1]));
+    const indexedThreads: ThreadShell[] = [];
+    function quickIndex(thread: ThreadShell) {
+      return indexedThreads.length < 9 ? indexedThreads.push(thread) : null;
+    }
     const groups = new Map<string, ThreadShell[]>();
     for (const t of sorted) {
       const group = groups.get(t.projectId) ?? [];
@@ -180,16 +183,16 @@ export function buildSidebarRows(
     const rows: SidebarRow[] = [];
     for (const project of projects) {
       const group = groups.get(project.id) ?? [];
-      if (q && !group.length) continue;
+      if ((q || filter !== "all") && !group.length) continue;
       rows.push({ kind: "project", project, count: group.length });
-      if (!collapsedProjects[project.id]) {
+      if (q || !collapsedProjects[project.id]) {
         for (const t of group) {
           rows.push({
             kind: "thread",
             thread: t,
             project,
             section: "tree",
-            quickIndex: indexById.get(t.id) ?? null,
+            quickIndex: quickIndex(t),
           });
         }
       }
@@ -202,7 +205,7 @@ export function buildSidebarRows(
             thread: t,
             project: undefined,
             section: "tree",
-            quickIndex: indexById.get(t.id) ?? null,
+            quickIndex: quickIndex(t),
           });
         }
       }
@@ -210,9 +213,9 @@ export function buildSidebarRows(
     return { rows, indexedThreads };
   }
 
-  // Archived view
-  if (filter === "archived") {
-    const sorted = [...listed].sort(compareSettled);
+  // Dedicated filters and searches show matches at the top, even in a closed shelf.
+  if (filter === "archived" || filter === "running" || filter === "attention" || q) {
+    const sorted = [...listed].sort(filter === "archived" ? compareSettled : filter === "running" ? compareWorkingSend : compareActiveReturn);
     const indexedThreads = sorted.slice(0, 9);
     const indexById = new Map(indexedThreads.map((t, idx) => [t.id, idx + 1]));
     return {
@@ -220,7 +223,7 @@ export function buildSidebarRows(
         kind: "thread" as const,
         thread: t,
         project: projectMap.get(t.projectId),
-        section: "archived" as const,
+        section: filter === "archived" ? "archived" : t.settledAt ? "settled" : isSidebarWorkingThread(t) ? "working" : "active",
         quickIndex: indexById.get(t.id) ?? null,
       })),
       indexedThreads,
@@ -250,14 +253,11 @@ export function buildSidebarRows(
   working.sort(compareWorkingSend);
   settled.sort(compareSettled);
 
-  const showWorkingOpen = workingShelfOpen || Boolean(q) || filter === "running";
-  const showSettledOpen = settledShelfOpen || Boolean(q);
-
   const orderedForIndex = [
     ...pinned,
     ...active,
-    ...(showWorkingOpen ? working : []),
-    ...(showSettledOpen ? settled : []),
+    ...(workingShelfOpen ? working : []),
+    ...(settledShelfOpen ? settled : []),
   ];
   const indexedThreads = orderedForIndex.slice(0, 9);
   const indexById = new Map(indexedThreads.map((t, idx) => [t.id, idx + 1]));
@@ -282,15 +282,15 @@ export function buildSidebarRows(
     });
   }
 
-  if (working.length > 0 || filter === "running") {
+  if (working.length > 0) {
     rows.push({
       kind: "shelf",
       shelf: "working",
       label: "Working",
       count: working.length,
-      open: showWorkingOpen,
+      open: workingShelfOpen,
     });
-    if (showWorkingOpen) {
+    if (workingShelfOpen) {
       for (const t of working) {
         rows.push({
           kind: "thread",
@@ -303,15 +303,15 @@ export function buildSidebarRows(
     }
   }
 
-  if (settled.length > 0 && filter !== "active" && filter !== "running") {
+  if (settled.length > 0 && filter !== "active") {
     rows.push({
       kind: "shelf",
       shelf: "settled",
       label: "Settled",
       count: settled.length,
-      open: showSettledOpen,
+      open: settledShelfOpen,
     });
-    if (showSettledOpen) {
+    if (settledShelfOpen) {
       for (const t of settled) {
         rows.push({
           kind: "thread",
@@ -345,12 +345,12 @@ function formatWorkingElapsed(thread: ThreadShell, nowMs: number): string {
     parseMs(thread.latestRunStartedAt) ||
     parseMs(thread.latestRunRequestedAt) ||
     parseMs(thread.updatedAt);
-  if (!start) return "Working";
+  if (!start) return "…";
   const secs = Math.max(1, Math.floor((nowMs - start) / 1000));
-  if (secs < 60) return `Working ${secs}s`;
+  if (secs < 60) return `${secs}s`;
   const m = Math.floor(secs / 60);
   const s = secs % 60;
-  return `Working ${m}m ${s}s`;
+  return `${m}m ${s}s`;
 }
 
 const MONOGRAM_COLORS = [
@@ -386,6 +386,10 @@ function projectMonogram(project: ProjectShell | undefined): {
   const tone = MONOGRAM_COLORS[Math.abs(hash) % MONOGRAM_COLORS.length]!;
   return { letters, title, isScratch: false, tone };
 }
+
+const filterLabels: Record<SidebarFilter, string> = {
+  all: "All threads", active: "Active", running: "Working", attention: "Needs attention", archived: "Archived",
+};
 
 interface SidebarProps {
   readonly overlay?: boolean;
@@ -462,6 +466,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div
         key={thread.id}
         data-sidebar-idx={index}
+        title={thread.title}
         onClick={(e) => {
           e.stopPropagation();
           workspaceStore.setActivePane("sidebar");
@@ -475,16 +480,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
           e.stopPropagation();
           workspaceStore.openThread(thread.id, { focus: true });
         }}
-        className={`group relative rounded-lg px-2.5 py-2 transition-colors cursor-pointer ${
+        className={`group relative rounded-xl px-3 py-2.5 transition-colors cursor-pointer ${
           isCursor
             ? "bg-[var(--bg-active)] ring-1 ring-[var(--border-focus)]"
             : isPrimary || isSecondary
-              ? "bg-[var(--bg-elevated)] ring-1 ring-[var(--border)]"
+              ? "bg-[var(--bg-elevated)]"
               : "hover:bg-[var(--bg-hover)]/70"
         }`}
       >
         {/* Row 1: Project Monogram + Pin + Project Name | Working timer / Relative Age */}
-        <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+        <div className="flex items-center gap-1.5 text-[12px] text-[var(--text-muted)]">
           {mono.isScratch ? (
             <span className="w-4 h-4 rounded border border-dashed border-[var(--text-muted)]/50 inline-block shrink-0" />
           ) : (
@@ -497,11 +502,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {thread.pinnedAt && <Pin className="w-3 h-3 text-[var(--text-muted)] shrink-0" />}
           <span className="truncate">{mono.title}</span>
 
-          <div className="ml-auto flex items-center gap-1.5 shrink-0 font-mono text-[10.5px]">
+          <div className="ml-auto flex items-center gap-1.5 shrink-0 font-mono text-[11px]">
             {working ? (
               <span className="inline-flex items-center gap-1 text-[var(--accent)]">
-                <LoaderCircle className="w-3 h-3 animate-spin shrink-0" />
-                <span>{formatWorkingElapsed(thread, nowMs)}</span>
+                <LoaderCircle aria-label="Working" className="w-3 h-3 animate-spin shrink-0" />
+                <span><span className="hidden xl:inline">Working </span>{formatWorkingElapsed(thread, nowMs)}</span>
               </span>
             ) : waiting ? (
               <span className="inline-flex items-center gap-1 text-[var(--amber)]">
@@ -519,7 +524,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {quickIndex !== null && (
               <span
                 title={`Jump: g${quickIndex} or Alt+${quickIndex}`}
-                className="px-1 rounded bg-[var(--bg-status)] border border-[var(--border)] text-[var(--text-muted)] text-[9px]"
+                className="px-1 rounded bg-[var(--bg-status)] border border-[var(--border)] text-[var(--text-secondary)] text-[10px]"
               >
                 {quickIndex}
               </span>
@@ -529,7 +534,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         {/* Row 2: Thread Title */}
         <div
-          className={`mt-1 text-[13px] leading-snug truncate ${
+          className={`mt-1 text-[13.5px] leading-snug line-clamp-2 break-words ${
             settled && !isPrimary && !isSecondary && !isCursor
               ? "text-[var(--text-secondary)]"
               : "text-[var(--text-primary)] font-medium"
@@ -541,12 +546,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {/* Row 3: Host / Branch + Split / Provider / PR badges */}
         <div className="mt-1 flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] font-mono">
           {thread.branch ? (
-            <span className="inline-flex items-center gap-1 truncate max-w-[140px]">
+            <span className="inline-flex items-center gap-1 truncate">
               <GitBranch className="w-3 h-3 shrink-0 opacity-75" />
               <span className="truncate">{thread.branch}</span>
             </span>
           ) : (
-            <span className="inline-flex items-center gap-1 truncate max-w-[140px]">
+            <span className="inline-flex items-center gap-1 truncate">
               <Laptop className="w-3 h-3 shrink-0 opacity-75" />
               <span className="truncate">{hostname || "local"}</span>
             </span>
@@ -561,7 +566,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </span>
           )}
           <div className="ml-auto flex items-center gap-1 shrink-0">
-            {isPrimary && (
+            {isPrimary && secondaryThreadId && (
               <span className="px-1 rounded bg-[var(--accent-soft)] text-[var(--accent)] text-[9px] font-bold">
                 P1
               </span>
@@ -574,17 +579,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {section === "settled" && (
               <CheckCircle2 className="w-3 h-3 text-[var(--text-muted)]/70" />
             )}
-            {thread.modelSelection?.model && (
-              <Sparkles
-                className="w-3 h-3 text-[var(--accent)]/80"
-                aria-label={thread.modelSelection.model}
-              />
-            )}
           </div>
         </div>
 
         {/* Hover quick actions */}
-        <div className="opacity-0 group-hover:opacity-100 absolute right-2 bottom-1.5 flex items-center gap-1 transition-opacity">
+        <div className="invisible group-hover:visible absolute right-2 bottom-1.5 flex items-center gap-1 transition-opacity">
           <button
             type="button"
             title={thread.archivedAt ? "Restore" : "Archive (dd)"}
@@ -595,7 +594,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 archived: !thread.archivedAt,
               });
             }}
-            className="p-0.5 rounded bg-[var(--bg-status)] border border-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--amber)] cursor-pointer"
+            className="p-1 rounded-md bg-[var(--bg-status)] border border-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--amber)] cursor-pointer"
           >
             <Archive size={11} />
           </button>
@@ -606,7 +605,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               e.stopPropagation();
               workspaceStore.openThread(thread.id, { split: true, focus: true });
             }}
-            className="p-0.5 rounded bg-[var(--bg-status)] border border-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--accent)] cursor-pointer"
+            className="p-1 rounded-md bg-[var(--bg-status)] border border-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--accent)] cursor-pointer"
           >
             <SplitSquareHorizontal size={11} />
           </button>
@@ -631,17 +630,46 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className="vi-drag-region vi-desktop-left-inset h-[52px] px-3 flex items-center gap-1.5 border-b border-[var(--border)] shrink-0">
         <button
           type="button"
-          title="Search all threads (Space / or Space Space)"
+          title="Search all threads (Space /)"
           onClick={(e) => {
             e.stopPropagation();
             workspaceStore.setActiveModal("thread-search");
           }}
-          className="vi-no-drag flex-1 min-w-0 flex items-center gap-2 px-2 py-1.5 rounded-md text-[13px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]/70 transition-colors cursor-pointer"
+          className="flex-1 min-w-0 flex items-center gap-2 px-2.5 h-8 rounded-lg bg-[var(--bg-panel)] border border-[var(--border)] text-[13px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
         >
-          <Search className="w-4 h-4 shrink-0" />
-          <span className="truncate">{search || "Search"}</span>
+          <Search size={15} className="shrink-0" />
+          <span className="truncate">Search</span>
+          <kbd className="ml-auto text-[10px] whitespace-nowrap">Space /</kbd>
         </button>
 
+        <button
+          type="button"
+          title="New thread (Space n)"
+          onClick={(e) => {
+            e.stopPropagation();
+            workspaceStore.setActiveModal("new-thread");
+          }}
+          className="vi-no-drag p-1.5 rounded-md text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
+        >
+          <SquarePen size={17} />
+        </button>
+      </div>
+
+      <div className="flex items-center gap-1 px-3 pt-2.5">
+        <label title="Filter threads (Tab / Shift+Tab)" className="relative flex min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-[13px] font-semibold hover:bg-[var(--bg-hover)] focus-within:ring-1 focus-within:ring-[var(--accent)]">
+          <ListFilter size={15} className="shrink-0 text-[var(--text-muted)]" />
+          <span className="truncate">{filterLabels[filter]}</span>
+          <ChevronDown size={13} className="shrink-0 text-[var(--text-muted)]" />
+          <select aria-label="Filter threads" value={filter}
+            className="absolute inset-0 w-full opacity-0 cursor-pointer"
+            onChange={e => {
+              workspaceStore.setSidebarFilter(e.currentTarget.value as SidebarFilter);
+              e.currentTarget.blur();
+            }}>
+            {SIDEBAR_FILTERS.map(f => <option key={f} value={f}>{filterLabels[f]}</option>)}
+          </select>
+        </label>
+        <div className="ml-auto" />
         <button
           type="button"
           title={
@@ -659,58 +687,36 @@ export const Sidebar: React.FC<SidebarProps> = ({
               : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           }`}
         >
-          {viewMode === "activity" ? <ListFilter size={15} /> : <ListTree size={15} />}
+          {viewMode === "activity" ? <Rows3 size={15} /> : <ListTree size={15} />}
         </button>
 
-        <button
-          type="button"
-          title="New thread (n)"
-          onClick={(e) => {
-            e.stopPropagation();
-            workspaceStore.setActiveModal("new-thread");
-          }}
-          className="vi-no-drag p-1.5 rounded-md text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
-        >
-          <SquarePen size={15} />
-        </button>
       </div>
-
-      {/* Active filter / live search banner (only shown when filtered) */}
-      {(filter !== "all" || search) && (
-        <div className="px-2.5 py-1.5 border-b border-[var(--border)] flex items-center gap-1.5 text-[11px] font-mono bg-[var(--bg-panel)]/50 shrink-0">
-          {filter !== "all" && (
-            <span className="px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)] uppercase text-[10px]">
-              {filter}
-            </span>
-          )}
-          {search && <span className="truncate text-[var(--text-primary)]">/{search}</span>}
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              workspaceStore.setSidebarFilter("all");
-              workspaceStore.setSidebarSearch("");
-            }}
-            className="ml-auto text-[10px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-          >
-            reset
-          </button>
-        </div>
+      {search && (
+        <button className="mx-3 mt-1 flex gap-2 items-center rounded-md bg-[var(--accent-soft)] px-2 py-1 text-xs text-[var(--accent)]"
+          onClick={() => workspaceStore.setSidebarSearch("")}>
+          <span className="truncate">/{search}</span><span className="ml-auto">Clear</span>
+        </button>
       )}
 
       {/* Main Scrollable Top Area: Pinned + Active (Inbox) Threads (or Project Tree / Archived) */}
       <div className="flex-1 min-h-0 overflow-y-auto px-2 py-2 space-y-1">
         {topRows.length === 0 && bottomRows.length === 0 && (
-          <div className="px-3 py-8 text-center text-xs text-[var(--text-muted)] font-mono">
-            No threads yet.
-            <br />
-            Press <kbd className="text-[var(--accent)]">n</kbd> to start a new thread.
+          <div className="px-3 py-8 text-center text-[13px] text-[var(--text-muted)]">
+            {search || filter !== "all" ? (
+              <>
+                <p>{search ? "No matching threads" : "No threads in this view"}</p>
+                <button className="mt-2 text-[var(--accent)]" onClick={() => {
+                  workspaceStore.setSidebarSearch("");
+                  workspaceStore.setSidebarFilter("all");
+                }}>Show all threads</button>
+              </>
+            ) : <button onClick={() => workspaceStore.setActiveModal("new-thread")}>Start a new thread <kbd>n</kbd></button>}
           </div>
         )}
         {topRows.map((row, idx) => {
           const isCursor = active && idx === cursor;
           if (row.kind === "project") {
-            const collapsed = Boolean(collapsedProjects[row.project.id]);
+            const collapsed = !search.trim() && Boolean(collapsedProjects[row.project.id]);
             return (
               <div
                 key={`proj-${row.project.id}`}
@@ -769,7 +775,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
             );
           }
           if (row.kind === "thread") {
-            return renderThreadCard(row, idx);
+            const previous = topRows[idx - 1];
+            const start = previous?.kind === "thread" && previous.section === "pinned" && row.section === "active";
+            return (
+              <React.Fragment key={row.thread.id}>
+                {start && <div className="mx-2 my-2 border-t border-[var(--border)]" />}
+                {renderThreadCard(row, idx)}
+              </React.Fragment>
+            );
           }
           return null;
         })}
@@ -881,7 +894,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
           }`}
         >
           <Archive size={13} />
-          <span>Arch</span>
+          <span>Archive</span>
+        </button>
+        <button title="Hide sidebar (Space e)" className="p-1.5 rounded-md hover:bg-[var(--bg-hover)]"
+          onClick={e => { e.stopPropagation(); workspaceStore.toggleSidebar(); }}>
+          <PanelLeft size={15} />
         </button>
       </div>
     </aside>
