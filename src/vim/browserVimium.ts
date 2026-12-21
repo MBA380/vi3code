@@ -234,14 +234,14 @@ export function buildBrowserVimiumScript(token = ""): string {
       <h4>vi3code Browser Vimium</h4>
       <div class="help-grid">
         <kbd>f / F</kbd><span>Link hints (click / new tab)</span>
-        <kbd>h / l</kbd><span>Previous / next browser tab</span>
-        <kbd>j / k</kbd><span>Scroll down / up (e.g. 5j)</span>
+        <kbd>j / k / h / l</kbd><span>Scroll (supports count, e.g. 5j)</span>
         <kbd>d / u</kbd><span>Half-page down / up</span>
         <kbd>gg / G</kbd><span>Top / bottom of page</span>
         <kbd>H / L</kbd><span>History back / forward</span>
         <kbd>r / R</kbd><span>Reload / hard reload</span>
         <kbd>gi</kbd><span>Focus first text input</span>
         <kbd>o / t / x</kbd><span>URL bar / new tab / close tab</span>
+        <kbd>J / K / gT / gt</kbd><span>Previous / next browser tab</span>
         <kbd>yy</kbd><span>Copy current URL</span>
         <kbd>i / Esc</kbd><span>Pass-through mode / exit</span>
         <kbd>Shift+Esc</kbd><span>Exit browser to vi3code</span>
@@ -667,13 +667,11 @@ export function buildBrowserVimiumScript(token = ""): string {
         return;
       case "h":
         e.preventDefault(); e.stopImmediatePropagation();
-        takeCount();
-        sendHost({ type: "prevTab" });
+        scrollByDelta(-step * takeCount(), 0);
         return;
       case "l":
         e.preventDefault(); e.stopImmediatePropagation();
-        takeCount();
-        sendHost({ type: "nextTab" });
+        scrollByDelta(step * takeCount(), 0);
         return;
       case "d":
         e.preventDefault(); e.stopImmediatePropagation();

@@ -792,14 +792,12 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
           consume();
           close(tab);
           return;
-        case "h":
         case "J":
           if (tabsRef.current.length > 1) {
             consume();
             switchTab(-1, false);
           }
           return;
-        case "l":
         case "K":
           if (tabsRef.current.length > 1) {
             consume();
@@ -1035,7 +1033,7 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
           aria-pressed={vimiumEnabled}
           title={
             vimiumEnabled
-              ? "Browser Vimium ON (v to toggle · f/F hints · j/k/d/u/gg/G scroll · H/L history · gi input · i pass-through · ? help)"
+              ? "Browser Vimium ON (v to toggle · f/F hints · j/k/h/l/d/u/gg/G scroll · J/K/gT/gt tabs · H/L history · gi input · i pass-through · ? help)"
               : "Browser Vimium OFF (v to toggle). Click to enable in-page Vimium navigation."
           }
           onClick={() => {
@@ -1088,8 +1086,8 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
         ) : active ? (
           <span className="truncate">
             {!tab.url
-              ? "NEW TAB · h/l tabs · j/k move · Enter open · o URL"
-              : "BROWSER · h/l tabs · i/Enter page · o URL"}
+              ? "NEW TAB · J/K tabs · j/k move · Enter open · o URL"
+              : "BROWSER · J/K tabs · i/Enter page · o URL"}
           </span>
         ) : (
           <span className="truncate">Browser unfocused · gb to focus</span>
@@ -1163,7 +1161,7 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
           );
         })}
         <div className="mt-4 flex flex-wrap gap-x-3 gap-y-1 font-mono text-[10px] text-[var(--text-muted)]">
-          <span><kbd className="rounded border border-[var(--border)] bg-[var(--bg-elevated)] px-1">h/l</kbd> Switch tabs</span>
+          <span><kbd className="rounded border border-[var(--border)] bg-[var(--bg-elevated)] px-1">J/K</kbd> Switch tabs</span>
           <span><kbd className="rounded border border-[var(--border)] bg-[var(--bg-elevated)] px-1">o</kbd> URL bar</span>
           <span><kbd className="rounded border border-[var(--border)] bg-[var(--bg-elevated)] px-1">t</kbd> New tab</span>
           <span><kbd className="rounded border border-[var(--border)] bg-[var(--bg-elevated)] px-1">x</kbd> Close tab</span>

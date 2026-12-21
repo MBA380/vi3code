@@ -65,5 +65,104 @@ describe("browserVimium", () => {
     expect(script).toContain("__vi3Vimium");
     expect(script).toContain("tok-123");
     expect(script).toContain(VIMIUM_MSG_PREFIX);
+    expect(script).toContain("<kbd>j / k / h / l</kbd><span>Scroll (supports count, e.g. 5j)</span>");
+    expect(script).toContain("<kbd>J / K / gT / gt</kbd><span>Previous / next browser tab</span>");
+    expect(script).not.toContain("<kbd>h / l</kbd><span>Previous / next browser tab</span>");
+  });
+
+  it("scrolls horizontally on h/l, vertically on j/k, and switches tabs on J/K and gT/gt", () => {
+    const listeners = new Map<string, (e: unknown) => void>();
+    const scrolls: Array<{ left: number; top: number; behavior: string }> = [];
+    const hostMessages: Array<ReturnType<typeof parseBrowserVimiumMessage>> = [];
+    const token = "tok-nav";
+
+    const fakeWindow: Record<string, unknown> = {
+      innerWidth: 1200,
+      innerHeight: 800,
+      addEventListener(type: string, fn: (e: unknown) => void) {
+        listeners.set(type, fn);
+      },
+      removeEventListener(type: string) {
+        listeners.delete(type);
+      },
+      getComputedStyle() {
+        return { overflowX: "auto", overflowY: "auto" };
+      },
+      scrollBy(opts: { left: number; top: number; behavior: string }) {
+        scrolls.push(opts);
+      },
+    };
+    const fakeDocument = {
+      activeElement: null,
+      body: {},
+      documentElement: {},
+      scrollingElement: {},
+      elementFromPoint() {
+        return null;
+      },
+    };
+    const fakeConsole = {
+      debug(msg: string) {
+        const parsed = parseBrowserVimiumMessage(msg, token);
+        if (parsed) hostMessages.push(parsed);
+      },
+    };
+
+    const script = buildBrowserVimiumScript(token);
+    new Function("window", "document", "console", "setTimeout", "clearTimeout", script)(
+      fakeWindow,
+      fakeDocument,
+      fakeConsole,
+      () => 1,
+      () => {},
+    );
+
+    const onKeyDown = listeners.get("keydown");
+    expect(onKeyDown).toBeTypeOf("function");
+    const press = (key: string) => {
+      onKeyDown!({
+        key,
+        isComposing: false,
+        ctrlKey: false,
+        metaKey: false,
+        altKey: false,
+        shiftKey: false,
+        preventDefault() {},
+        stopImmediatePropagation() {},
+      });
+    };
+
+    press("h");
+    press("l");
+    press("2");
+    press("h");
+    press("3");
+    press("l");
+    press("j");
+    press("k");
+
+    expect(scrolls).toEqual([
+      { left: -64, top: 0, behavior: "smooth" },
+      { left: 64, top: 0, behavior: "smooth" },
+      { left: -128, top: 0, behavior: "smooth" },
+      { left: 192, top: 0, behavior: "smooth" },
+      { left: 0, top: 64, behavior: "smooth" },
+      { left: 0, top: -64, behavior: "smooth" },
+    ]);
+    expect(hostMessages).toEqual([]);
+
+    press("J");
+    press("K");
+    press("g");
+    press("T");
+    press("g");
+    press("t");
+
+    expect(hostMessages).toEqual([
+      { type: "prevTab" },
+      { type: "nextTab" },
+      { type: "prevTab" },
+      { type: "nextTab" },
+    ]);
   });
 });
