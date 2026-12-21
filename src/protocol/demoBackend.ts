@@ -1,3 +1,4 @@
+import { deriveTitleSeed } from "./t3Connection";
 import { periodKeys, usageRange, type UsageSummary } from "./usage";
 import type {
   AssetResourceRequest,
@@ -1019,6 +1020,7 @@ export class DemoBackend implements BackendAdapter {
     }
 
     const list = this.itemsByThread.get(threadId) ?? [];
+    const isFirstMessage = list.length === 0;
     const nextOrd = (list[list.length - 1]?.ordinal ?? 0) + 1;
     const userItem: TurnItem = {
       id: `demo-user-${Date.now()}`,
@@ -1045,7 +1047,12 @@ export class DemoBackend implements BackendAdapter {
     };
     this.runsByThread.set(threadId, [...(this.runsByThread.get(threadId) ?? []), activeRun]);
     this.emitThread(threadId, { kind: "run.upserted", run: activeRun });
+    const autoTitle =
+      isFirstMessage && (!thread.title.trim() || thread.title.trim() === "New thread")
+        ? deriveTitleSeed(text, options?.attachments)
+        : undefined;
     this.patchThread(threadId, {
+      ...(autoTitle ? { title: autoTitle } : {}),
       status: "running",
       activeRunId: runId,
       latestRunId: runId,

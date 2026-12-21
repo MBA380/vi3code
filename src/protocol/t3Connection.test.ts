@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { deriveThreadExecution } from "../state/store";
-import { T3LiveBackend } from "./t3Connection";
+import { T3LiveBackend, deriveTitleSeed } from "./t3Connection";
 import type { ShellEvent } from "./types";
 
 class MockWebSocket {
@@ -343,8 +343,26 @@ describe("T3LiveBackend", () => {
       expect.objectContaining({ method: "POST", body: new Uint8Array([97,98,99]) }));
     const [dispatch] = requestsFor(ws, "orchestration.dispatchCommand");
     expect(dispatch.payload.attachments).toEqual([{ ...meta, type: "file", id: "file-1" }]);
+    expect(dispatch.payload.titleSeed).toBe("Voice note");
     complete(ws, dispatch.id);
     await sending;
+    backend.disconnect();
+  });
+
+  it("includes titleSeed on message.dispatch so T3 Code auto-names new threads", async () => {
+    const { backend, ws } = await connect();
+    const sending = backend.sendMessage("thr-new", "  hello\n   world  ");
+    const [dispatch] = requestsFor(ws, "orchestration.dispatchCommand");
+    expect(dispatch.payload).toMatchObject({
+      type: "message.dispatch",
+      threadId: "thr-new",
+      text: "  hello\n   world  ",
+      titleSeed: "hello world",
+    });
+    complete(ws, dispatch.id);
+    await sending;
+    expect(deriveTitleSeed("x".repeat(120))).toHaveLength(80);
+    expect(deriveTitleSeed("", [{ name: "shot.png", mimeType: "image/png" }])).toBe("Attached image");
     backend.disconnect();
   });
 

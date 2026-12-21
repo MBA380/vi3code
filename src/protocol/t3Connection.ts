@@ -53,6 +53,31 @@ const OAUTH_TOKEN_EXCHANGE_GRANT = "urn:ietf:params:oauth:grant-type:token-excha
 const OAUTH_BOOTSTRAP_TOKEN_TYPE = "urn:t3:params:oauth:token-type:environment-bootstrap";
 const OAUTH_ACCESS_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:access_token";
 
+const MAX_TITLE_SEED_LENGTH = 80;
+
+export function deriveTitleSeed(
+  text: string,
+  attachments?: ReadonlyArray<{ readonly name?: string; readonly mimeType?: string }>,
+): string | undefined {
+  const compact = text.replace(/\s+/g, " ").trim();
+  if (compact) {
+    return compact.length > MAX_TITLE_SEED_LENGTH
+      ? `${compact.slice(0, MAX_TITLE_SEED_LENGTH - 1).trimEnd()}…`
+      : compact;
+  }
+  const first = attachments?.[0];
+  if (!first) return undefined;
+  if (first.mimeType?.startsWith("audio/")) return "Voice note";
+  if (first.mimeType?.startsWith("image/")) {
+    return attachments.length > 1 ? `${attachments.length} images` : "Attached image";
+  }
+  const name = first.name?.trim();
+  if (!name) return "Attached file";
+  return name.length > MAX_TITLE_SEED_LENGTH
+    ? `${name.slice(0, MAX_TITLE_SEED_LENGTH - 1).trimEnd()}…`
+    : name;
+}
+
 function randomId(prefix: string): string {
   const uuid =
     typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
@@ -995,6 +1020,7 @@ export class T3LiveBackend implements BackendAdapter {
     const attachments = options?.attachments?.length
       ? await this.prepareOutgoingAttachments(threadId, messageId, options.attachments)
       : [];
+    const titleSeed = deriveTitleSeed(text, options?.attachments);
     await socket.call("orchestration.dispatchCommand", {
       type: "message.dispatch",
       createdBy: "user",
@@ -1004,6 +1030,7 @@ export class T3LiveBackend implements BackendAdapter {
       messageId,
       text,
       attachments,
+      ...(titleSeed ? { titleSeed } : {}),
       ...(options?.modelSelection ? { modelSelection: encodeModelSelection(options.modelSelection) } : {}),
       ...(options?.sourcePlanRef ? { sourcePlanRef: options.sourcePlanRef } : {}),
       dispatchMode,
@@ -1137,12 +1164,14 @@ export class T3LiveBackend implements BackendAdapter {
         }
       : { type: "root" };
 
+    const explicitTitle = options.title.trim();
+    const initialSeed = options.initialPrompt?.trim() ? deriveTitleSeed(options.initialPrompt) : undefined;
     const result = (await this.requireSocket().call("orchestration.launchThread", {
       commandId: randomId("cmd"),
       creationSource: "web",
       projectId: options.projectId,
-      title: options.title.trim() || "New thread",
-      generateTitle: !options.title.trim(),
+      title: explicitTitle || initialSeed || "New thread",
+      generateTitle: !explicitTitle,
       modelSelection: encodeModelSelection(fallbackModel),
       runtimeMode: options.runtimeMode ?? project?.defaultRuntimeMode ?? config?.defaults?.defaultRuntimeMode ?? "full-access",
       interactionMode: options.interactionMode ?? "default",
