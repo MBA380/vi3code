@@ -220,9 +220,13 @@ function DesktopGuest({
   const revision = useRef(tab.revision);
   const attachedIdRef = useRef<number | undefined>(undefined);
   const guestRef = useRef<ElectronWebviewElement | null>(null);
+  const sessionRef = useRef(tab.session);
+  const serverTabIdRef = useRef(tab.serverTabId);
   const vimiumEnabledRef = useRef(vimiumEnabled);
   const onFocusChangeRef = useRef(onFocusChange);
   const onVimiumActionRef = useRef(onVimiumAction);
+  sessionRef.current = tab.session;
+  serverTabIdRef.current = tab.serverTabId;
   vimiumEnabledRef.current = vimiumEnabled;
   onFocusChangeRef.current = onFocusChange;
   onVimiumActionRef.current = onVimiumAction;
@@ -242,7 +246,7 @@ function DesktopGuest({
     let disposed = false;
     if (!initialUrl) return;
     let allocated = false;
-    let serverTabId = tab.serverTabId;
+    let serverTabId = serverTabIdRef.current;
     const unsubscribe = bridge.onStateChange?.((target, state) => {
       if (target !== id) return;
       if (state.webContentsId === null) {
@@ -252,8 +256,9 @@ function DesktopGuest({
       const patch: Partial<Tab> = {};
       const nav = state.navStatus;
       if (nav) {
-        if (threadId && serverTabId) {
-          void workspaceStore.getBackend()?.reportPreviewStatus?.(threadId, serverTabId, nav,
+        const activeServerTabId = serverTabIdRef.current ?? serverTabId;
+        if (threadId && activeServerTabId) {
+          void workspaceStore.getBackend()?.reportPreviewStatus?.(threadId, activeServerTabId, nav,
             Boolean(state.canGoBack), Boolean(state.canGoForward)).catch(() => {});
         }
         patch.error = nav.kind === "LoadFailed" ? nav.description : undefined;
@@ -277,13 +282,13 @@ function DesktopGuest({
       if (event.tabId === id) open(event.url, event.background);
     });
     // Skip the discarded effect during React's development mount check.
-    const sessionPromise = tab.session
-      ? withTimeout(Promise.resolve(tab.session), 2000, null)
+    const sessionPromise = sessionRef.current
+      ? withTimeout(Promise.resolve(sessionRef.current), 2000, null)
       : Promise.resolve(null);
     void sessionPromise.then(async session => {
       if (disposed) return;
-      serverTabId = session?.tabId ?? serverTabId;
-      const serverTab = threadId && session ? { threadId, tabId: session.tabId } : undefined;
+      serverTabId = session?.tabId ?? serverTabIdRef.current ?? serverTabId;
+      const serverTab = threadId && serverTabId ? { threadId, tabId: serverTabId } : undefined;
       await bridge.createTab(id, { colorScheme: "dark", serverTab });
       allocated = true;
       if (disposed) await bridge.closeTab(id);
@@ -295,7 +300,7 @@ function DesktopGuest({
       unlink?.();
       if (allocated) void bridge.closeTab(id).catch(report);
     };
-  }, [bridge, id, update, open, initialUrl, threadId, tab.session]);
+  }, [bridge, id, update, open, initialUrl, threadId]);
 
   const attach = useCallback((node: HTMLElement | null) => {
     if (!node) {
@@ -424,6 +429,8 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
   const [landingIdx, setLandingIdx] = useState(0);
   const [guestFocusNonce, setGuestFocusNonce] = useState(0);
   const pendingGlobalChordUntil = useRef(0);
+  const tabsRef = useRef(tabs);
+  tabsRef.current = tabs;
   const input = useRef<HTMLInputElement>(null);
   const tab = tabs.find(item => item.tabId === activeTabId || item.serverTabId === activeTabId) ?? tabs[0];
 
@@ -483,19 +490,58 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
       } else {
         const snap = event.snapshot;
         const next = makeTab(snap);
+        const curr = tabsRef.current;
+        const alreadyKnown = curr.some(item => item.serverTabId === snap.tabId);
+        const hasPendingLocal =
+          !alreadyKnown &&
+          curr.some(item => !item.serverTabId && Boolean(item.session));
         setTabs(items => {
-          if (!items.some(item => item.serverTabId === snap.tabId)) return [...items, next];
-          return items.map(item => {
-            if (item.serverTabId !== snap.tabId) return item;
-            const changed = next.url && item.url !== next.url;
-            const history = changed ? [...item.history.slice(0, item.index + 1), next.url] : item.history;
-            return {...item, url: next.url, title: next.title, loading: next.loading, error: next.error,
-              runtime: snap.runtime ?? item.runtime, headless: snap.headless ?? item.headless,
-              canGoBack: snap.canGoBack, canGoForward: snap.canGoForward,
-              history, index: changed ? history.length - 1 : item.index};
-          });
+          const existingByServer = items.find(item => item.serverTabId === snap.tabId);
+          if (existingByServer) {
+            return items.map(item => {
+              if (item.serverTabId !== snap.tabId) return item;
+              const resolvedUrl = next.url || item.url;
+              const changed = Boolean(next.url) && item.url !== next.url;
+              const history = changed ? [...item.history.slice(0, item.index + 1), next.url] : item.history;
+              return {
+                ...item,
+                url: resolvedUrl,
+                title: next.title || item.title,
+                loading: next.loading,
+                error: next.error,
+                runtime: snap.runtime ?? item.runtime,
+                headless: snap.headless ?? item.headless,
+                canGoBack: snap.canGoBack,
+                canGoForward: snap.canGoForward,
+                history,
+                index: changed ? history.length - 1 : item.index,
+              };
+            });
+          }
+          // If a local tab just called preview.open and its stream event arrived before the RPC
+          // reply, bind serverTabId onto that existing local tab instead of spawning a duplicate.
+          const pendingLocal =
+            items.find(item => !item.serverTabId && Boolean(item.session) && Boolean(next.url) && item.url === next.url) ??
+            items.find(item => !item.serverTabId && Boolean(item.session));
+          if (pendingLocal) {
+            return items.map(item =>
+              item !== pendingLocal
+                ? item
+                : {
+                    ...item,
+                    serverTabId: snap.tabId,
+                    url: item.url || next.url,
+                    title: item.title || next.title,
+                    runtime: snap.runtime ?? item.runtime,
+                    headless: snap.headless ?? item.headless,
+                    canGoBack: snap.canGoBack ?? item.canGoBack,
+                    canGoForward: snap.canGoForward ?? item.canGoForward,
+                  },
+            );
+          }
+          return [...items, next];
         });
-        if (snap.reveal) select(snap.tabId);
+        if (snap.reveal && !hasPendingLocal) select(snap.tabId);
       }
     }
     const unsubscribe = threadId ? backend?.subscribePreviewEvents?.(apply) : undefined;
@@ -560,14 +606,22 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
       void item.session.then(session => {
         if (disposed) return;
         setTabs(items => {
-          if (!session) return items.map(t => t === item ? {...t, session: undefined} : t);
-          const streamed = items.find(t => t.serverTabId === session.tabId);
-          return items.filter(t => t !== streamed).map(t => t !== item ? t : {
-            ...item, serverTabId: session.tabId, runtime: streamed?.runtime ?? session.runtime,
-            headless: streamed?.headless ?? session.headless,
-            ...(streamed && {url: streamed.url, title: streamed.title, loading: streamed.loading,
-              canGoBack: streamed.canGoBack, canGoForward: streamed.canGoForward, error: streamed.error}),
-          });
+          if (!session) return items.map(t => t.runtimeTabId === item.runtimeTabId ? { ...t, session: undefined } : t);
+          const streamed = items.find(t => t.runtimeTabId !== item.runtimeTabId && t.serverTabId === session.tabId);
+          return items
+            .filter(t => t !== streamed)
+            .map(t => t.runtimeTabId !== item.runtimeTabId ? t : {
+              ...t,
+              serverTabId: session.tabId,
+              runtime: streamed?.runtime ?? session.runtime ?? t.runtime,
+              headless: streamed?.headless ?? session.headless ?? t.headless,
+              url: streamed?.url || t.url,
+              title: streamed?.title || t.title,
+              loading: streamed?.loading ?? t.loading,
+              canGoBack: streamed?.canGoBack ?? t.canGoBack,
+              canGoForward: streamed?.canGoForward ?? t.canGoForward,
+              error: streamed?.error ?? t.error,
+            });
         });
       });
     }
