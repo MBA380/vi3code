@@ -17,6 +17,7 @@ import {
   ThreadSearchModal,
 } from "./Modals";
 import { Sidebar, buildSidebarRows } from "./Sidebar";
+import { UsageIndicator } from "./UsageIndicator";
 import { StatusLine } from "./StatusLine";
 import type { FindHandle } from "./TranscriptFind";
 import { ThreadPane } from "./ThreadPane";
@@ -126,6 +127,8 @@ export const App: React.FC = () => {
   }, [state.primaryThreadId, state.threadFamilies, state.threads, state.archivedThreads]);
   const focusedThreadId = workspaceStore.getFocusedThreadId();
   const focusedThread = workspaceStore.getThreadById(focusedThreadId);
+  const usageKey = "vi3code:usage:" + (state.serverConfig?.environmentId ??
+    (state.connection.status === "connected" ? state.connection.httpBaseUrl ?? state.connection.label : "offline"));
   const focusedCwd = workspaceStore.getThreadCwd(focusedThreadId);
 
   const renameThread = renameThreadId === null ? focusedThread : workspaceStore.getThreadById(renameThreadId);
@@ -297,6 +300,9 @@ export const App: React.FC = () => {
         case "demo":
           void workspaceStore.connectDemo();
           workspaceStore.pushToast("Switched to Interactive Sandbox", "info");
+          break;
+        case "usage":
+          workspaceStore.setActiveModal("usage");
           break;
         case "voice":
           workspaceStore.toggleVoice();
@@ -908,6 +914,12 @@ export const App: React.FC = () => {
 
       {/* Neovim-style Bottom Statusline */}
       <StatusLine
+        usage={(state.connection.status === "connected" || state.activeModal === "usage") && (
+          <UsageIndicator key={usageKey} storageKey={usageKey}
+            backend={state.connection.status === "connected" ? workspaceStore.getBackend() : null}
+            config={state.connection.status === "connected" ? state.serverConfig : null} thread={focusedThread}
+            open={state.activeModal === "usage"} />
+        )}
         mode={state.vimMode}
         activePane={state.activePane}
         keyState={keyState}

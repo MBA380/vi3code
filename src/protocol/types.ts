@@ -1,3 +1,5 @@
+import type { UsageProvider } from "./usage";
+
 export const ORCHESTRATION_PROTOCOL_VERSION = 2;
 
 export interface DesktopEnvironmentBootstrap {
@@ -212,6 +214,7 @@ export interface ServerConfigSnapshot {
   readonly cwd?: string;
   readonly hostname?: string;
   readonly availableEditors?: ReadonlyArray<string>;
+  readonly usageProviders?: readonly UsageProvider[];
   readonly favoriteModels?: ReadonlyArray<FavoriteModelRef>;
   readonly providers: ReadonlyArray<ServerProviderInfo>;
 }
@@ -965,6 +968,8 @@ export interface BackendAdapter {
   readonly httpBaseUrl?: string;
   connect(): Promise<void>;
   disconnect(): void;
+  subscribeUsage?(onUpdate: (providers: readonly UsageProvider[]) => void): () => void;
+  refreshUsage?(fresh: boolean): Promise<void>;
   getServerConfig(): Promise<ServerConfigSnapshot>;
   subscribeShell(onEvent: (event: ShellEvent) => void): () => void;
   subscribeThread(threadId: string, onEvent: (event: ThreadStreamEvent) => void): () => void;

@@ -288,6 +288,37 @@ describe("T3LiveBackend", () => {
     backend.disconnect();
   });
 
+  it("reads initial limits, tracks pushed usage and requests limits-only refreshes", async () => {
+    const { backend, ws } = await connect();
+    const providers = (usedPercent: number) => [{
+      instanceId: "codex-work", driver: "codex", displayName: "Work", enabled: true,
+      usageLimits: { windows: [{ id: "primary", label: "Session", kind: "session", usedPercent }] },
+    }];
+    const initial = backend.getServerConfig();
+    complete(ws, "1", { providers: providers(10) });
+    expect((await initial).usageProviders?.[0].windows[0].usedPercent).toBe(10);
+    const changed = vi.fn();
+    const stop = backend.subscribeUsage(changed);
+    const [stream] = requestsFor(ws, "subscribeServerConfig");
+    ws.receive({ _tag: "Chunk", requestId: stream.id, values: [
+      { type: "snapshot", config: { providers: providers(12) } },
+      { type: "settingsUpdated", payload: {} },
+      { type: "providerStatuses", payload: { providers: providers(37) } },
+    ] });
+    expect(changed).toHaveBeenCalledTimes(2);
+    expect(changed.mock.calls[1][0][0]).toMatchObject({
+      label: "Work", instanceId: "codex-work", windows: [{ usedPercent: 37 }],
+    });
+    const refresh = backend.refreshUsage(true);
+    const [request] = requestsFor(ws, "server.refreshProviders");
+    expect(request.payload).toMatchObject({ limitsOnly: true, fresh: true, omitProviders: true });
+    complete(ws, request.id, { providers: [] });
+    await refresh;
+    stop();
+    expect(JSON.parse(ws.sent.at(-1)!)).toEqual({ _tag: "Interrupt", requestId: stream.id });
+    backend.disconnect();
+  });
+
   it("decodes shared and inline provider option descriptors", async () => {
     const { backend, ws } = await connect();
     const result = backend.getServerConfig();

@@ -23,6 +23,7 @@ const leader: Binding[] = [
   ["d", "Diff Inspector", { type: "inspector.toggle", tab: "diff" }],
   ["t", "Terminal Drawer", { type: "inspector.toggle", tab: "terminal" }],
   ["e", "Toggle Sidebar", { type: "sidebar.toggle" }],
+  ["u", "Usage indicator", { type: "modal.open", modal: "usage" }],
   ["m", "Model Picker", { type: "modal.open", modal: "models" }],
   ["p", "Toggle Plan Mode", { type: "thread.toggleInteractionMode" }],
   ["a", "Next Attention", { type: "workspace.nextAttention", direction: 1 }],

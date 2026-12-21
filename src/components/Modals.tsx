@@ -349,7 +349,7 @@ function shortModelName(label: string): string {
   return cleaned || label;
 }
 
-const ProviderGlyph: React.FC<{
+export const ProviderGlyph: React.FC<{
   readonly providerId: string;
   readonly driverKind?: string;
   readonly label?: string;

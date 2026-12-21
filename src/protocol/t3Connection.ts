@@ -1,3 +1,4 @@
+import { parseUsageProviders, type UsageProvider } from "./usage";
 import { EffectRpcSocket } from "./rpcClient";
 import { encodeSpeechPcmRequest } from "./voice";
 import {
@@ -401,6 +402,7 @@ function parseServerConfig(raw: unknown): ServerConfigSnapshot {
     availableEditors: Array.isArray(data.availableEditors)
       ? data.availableEditors.filter((e): e is string => typeof e === "string")
       : undefined,
+    usageProviders: parseUsageProviders(rawProviders),
     ...(favoriteModels.length > 0 ? { favoriteModels } : {}),
     providers,
   };
@@ -506,6 +508,20 @@ export class T3LiveBackend implements BackendAdapter {
     const raw = await this.requireSocket().call("server.getConfig", {});
     this.cachedConfig = parseServerConfig(raw);
     return this.cachedConfig;
+  }
+
+  subscribeUsage(onUpdate: (providers: readonly UsageProvider[]) => void): () => void {
+    // Without providerStatusDeltas the server sends the entire ordered provider list.
+    return this.subscribeWithRetry("subscribeServerConfig", { workspaceSnapshotsOnDemand: true }, (event) => {
+      const data = event.type === "snapshot" ? event.config
+        : event.type === "providerStatuses" ? event.payload : null;
+      if (!data || typeof data !== "object" || !("providers" in data) || !Array.isArray(data.providers)) return;
+      onUpdate(parseUsageProviders(data.providers));
+    });
+  }
+
+  async refreshUsage(fresh: boolean): Promise<void> {
+    await this.requireSocket().call("server.refreshProviders", { limitsOnly: true, fresh, omitProviders: true });
   }
 
   private subscribeWithRetry(

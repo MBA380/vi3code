@@ -755,8 +755,33 @@ export class DemoBackend implements BackendAdapter {
   }
 
   async getServerConfig(): Promise<ServerConfigSnapshot> {
+    const resetsIn = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString();
     return {
       environmentId: "demo-sandbox",
+      usageProviders: [
+        {
+          instanceId: "antigravity", driver: "antigravity", label: "Antigravity",
+          windows: [
+            { id: "gemini-5h", kind: "session", label: "Session", usedPercent: 24, windowDurationMins: 300, resetsAt: resetsIn(228) },
+            { id: "gemini-weekly", kind: "weekly", label: "Weekly", usedPercent: 32, windowDurationMins: 10080, resetsAt: resetsIn(142 * 60) },
+            { id: "3p-5h", kind: "session", label: "Claude and GPT session", usedPercent: 0, windowDurationMins: 300 },
+            { id: "3p-weekly", kind: "weekly", label: "Claude and GPT weekly", usedPercent: 0, windowDurationMins: 10080 },
+          ],
+        },
+        {
+          instanceId: "codex", driver: "codex", label: "Codex",
+          windows: [
+            { id: "primary", kind: "session", label: "Session", usedPercent: 51, windowDurationMins: 300, resetsAt: resetsIn(245) },
+            { id: "secondary", kind: "weekly", label: "Weekly", usedPercent: 19, windowDurationMins: 10080, resetsAt: resetsIn(147 * 60) },
+          ],
+        },
+        {
+          instanceId: "claudeAgent", driver: "claudeAgent", label: "Claude",
+          windows: [
+            { id: "weekly", kind: "weekly", label: "Weekly", usedPercent: 38, windowDurationMins: 10080, resetsAt: resetsIn(84 * 60) },
+          ],
+        },
+      ],
       label: "Interactive Sandbox",
       cwd: "/home/dev/projects/vi3code",
       hostname: "vi3code-demo",

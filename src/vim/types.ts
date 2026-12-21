@@ -55,6 +55,7 @@ export type VimAction =
       modal:
         | "fuzzy"
         | "models"
+        | "usage"
         | "connection"
         | "help"
         | "new-thread"

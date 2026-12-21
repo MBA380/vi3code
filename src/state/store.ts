@@ -51,6 +51,7 @@ export type ActiveModal =
   | null
   | "fuzzy"
   | "models"
+  | "usage"
   | "connection"
   | "help"
   | "new-thread"

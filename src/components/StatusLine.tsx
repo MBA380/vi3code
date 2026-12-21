@@ -5,6 +5,7 @@ import { filterExCommands } from "../vim/commands";
 import type { KeyEngineState, PaneId, ThemeId, VimMode } from "../vim/types";
 
 interface StatusLineProps {
+  readonly usage: React.ReactNode;
   readonly mode: VimMode;
   readonly activePane: PaneId;
   readonly keyState: KeyEngineState;
@@ -30,6 +31,7 @@ const MODE_STYLE: Record<VimMode, string> = {
 };
 
 export const StatusLine: React.FC<StatusLineProps> = ({
+  usage,
   mode,
   activePane,
   keyState,
@@ -83,6 +85,10 @@ export const StatusLine: React.FC<StatusLineProps> = ({
         {mode}
       </span>
 
+      <div className={mode === "COMMAND" || mode === "SEARCH" ? "hidden" : "order-1 ml-auto h-full shrink-0"}>
+        {usage}
+      </div>
+
       {/* Command or Search inline input */}
       {mode === "COMMAND" || mode === "SEARCH" ? (
         <div className="flex-1 flex items-center px-2 gap-1">
@@ -120,13 +126,13 @@ export const StatusLine: React.FC<StatusLineProps> = ({
       ) : (
         <>
           {/* Pane Segment */}
-          <span className="h-full px-2.5 inline-flex items-center bg-[var(--bg-elevated)] text-[var(--text-secondary)] border-r border-[var(--border)] uppercase text-[10px]">
+          <span className="hidden sm:inline-flex h-full px-2.5 items-center bg-[var(--bg-elevated)] text-[var(--text-secondary)] border-r border-[var(--border)] uppercase text-[10px]">
             {activePane}
           </span>
 
           {/* Git Branch */}
           {thread?.branch && (
-            <span className="px-2.5 inline-flex items-center gap-1 text-[var(--cyan)] border-r border-[var(--border)] truncate max-w-[200px]">
+            <span className="px-2.5 hidden md:inline-flex items-center gap-1 text-[var(--cyan)] border-r border-[var(--border)] truncate max-w-[200px]">
               <GitBranch className="w-3 h-3 shrink-0" />
               <span className="truncate">{thread.branch}</span>
             </span>
@@ -134,14 +140,14 @@ export const StatusLine: React.FC<StatusLineProps> = ({
 
           {/* Model */}
           {thread?.modelSelection?.model && (
-            <span className="hidden md:inline-flex min-w-0 max-w-[22vw] px-2.5 items-center gap-1 text-[var(--purple)] border-r border-[var(--border)]">
+            <span className="hidden lg:inline-flex min-w-0 max-w-[18vw] px-2.5 items-center gap-1 text-[var(--purple)] border-r border-[var(--border)]">
               <Sparkles className="w-3 h-3 shrink-0" />
               <span className="truncate">{thread.modelSelection.model}</span>
             </span>
           )}
 
           {/* Center spacer / quick hint */}
-          <span className="hidden lg:inline-block truncate px-3 text-[var(--text-muted)] text-[10.5px]">
+          <span className="hidden xl:inline-block truncate px-3 text-[var(--text-muted)] text-[10.5px]">
             {mode === "INSERT"
               ? "Shift+Enter newline · Alt+v voice · Esc normal"
               : activePane === "sidebar"
@@ -152,7 +158,7 @@ export const StatusLine: React.FC<StatusLineProps> = ({
           </span>
 
           {/* Right side segments */}
-          <div className="ml-auto shrink-0 h-full flex items-center">
+          <div className="order-2 shrink-0 h-full flex items-center">
             {(keyState.countBuffer || keyState.pendingKeys) && (
               <span className="h-full px-2.5 inline-flex items-center bg-[var(--amber-soft)] text-[var(--amber)] font-bold border-l border-[var(--border)]">
                 {keyState.countBuffer}
@@ -160,7 +166,7 @@ export const StatusLine: React.FC<StatusLineProps> = ({
               </span>
             )}
 
-            <span className="hidden sm:inline-flex h-full px-2 items-center text-[var(--text-muted)] border-l border-[var(--border)] text-[10px]">
+            <span className="hidden lg:inline-flex h-full px-2 items-center text-[var(--text-muted)] border-l border-[var(--border)] text-[10px]">
               {theme}
             </span>
 
@@ -182,7 +188,7 @@ export const StatusLine: React.FC<StatusLineProps> = ({
                       : "bg-[var(--red)]"
                 }`}
               />
-              <span className="text-[var(--text-secondary)] max-w-[24vw] truncate">
+              <span className="hidden sm:block text-[var(--text-secondary)] max-w-[16vw] truncate">
                 {connection.status === "connected"
                   ? connection.mode === "demo"
                     ? "sandbox"
