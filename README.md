@@ -6,11 +6,13 @@
 
 ![vi3code Catppuccin Workspace with Thread Context Rail](docs/screenshots/hero-catppuccin.png)
 
-### Walkthrough Demo
+### Keyboard walkthrough
 
-![vi3code Interactive Walkthrough](docs/demo/vi3code-demo.gif)
+Follow the shortcuts along the bottom to search a conversation, open a second thread, review a diff, and run a terminal command. The recording uses the built-in sandbox and sample project data.
 
-> Full MP4 video: [`docs/demo/vi3code-demo.mp4`](docs/demo/vi3code-demo.mp4)
+[![vi3code walkthrough with keyboard shortcuts](docs/demo/vi3code-demo.gif)](https://github.com/MBA380/vi3code/raw/refs/heads/main/docs/demo/vi3code-demo.mp4)
+
+[Watch or download the full-resolution MP4](https://github.com/MBA380/vi3code/raw/refs/heads/main/docs/demo/vi3code-demo.mp4) · 38 seconds · 1600 × 1080
 
 ---
 
@@ -36,25 +38,31 @@
 
 ## Screenshots
 
-### Side-by-Side Split Worktrees (`Space v`) + `html_render` Charts + Which-Key Overlay (`Space`)
+### Find in conversation (`Ctrl+f`)
+
+Press `Enter` or `Shift+Enter` to move between matches. After closing the search bar, use `n` and `N` to continue the same search.
+
+![Highlighted matches in the current conversation](docs/screenshots/conversation-find.png)
+
+### Split threads (`Space v`) and the clickable shortcut menu (`Space`)
 ![vi3code Split Worktrees and Which-Key Overlay](docs/screenshots/split-whichkey.png)
 
-### Workspace + Thread Context Rail + Unified Diff & VCS Inspector (`gd` / `Space d`)
+### Review changes in the diff inspector (`gd`)
 ![vi3code Workspace and Diff Inspector](docs/screenshots/workspace-diff.png)
 
 ### Command-Palette New-Thread Picker (`Space n` / `n`)
 ![vi3code New Thread Project Picker](docs/screenshots/new-thread-picker.png)
 
-### Model, Reasoning Effort & Runtime Mode Picker (`Space m`)
+### Model favorites, reasoning effort, and runtime permissions (`Space m`)
 ![vi3code Model Picker](docs/screenshots/model-picker.png)
 
 ### Telescope-Style Fuzzy Switcher (`Space Space`)
 ![vi3code Fuzzy Finder](docs/screenshots/fuzzy-finder.png)
 
-### Embedded Browser Preview (`gb` / `Space b`)
+### Preview a local page in the browser (`gb`)
 ![vi3code Embedded Browser Preview](docs/screenshots/browser-preview.png)
 
-### Gruvbox Theme + Live-Themed PTY Terminal (`gt`) + `:ex` Autocomplete
+### Terminal in Gruvbox (`gt`) and command completion
 ![vi3code Gruvbox Terminal and Command Bar](docs/screenshots/terminal-gruvbox.png)
 
 ---
