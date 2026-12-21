@@ -60,6 +60,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
     const unsubscribe = backend.subscribeTerminalMetadata((ev) => {
       if (!live) return;
       if (ev.type === "snapshot") {
+        if (!Array.isArray(ev.terminals)) return;
         window.clearTimeout(fallback);
         setSessions((prev) => {
           const next = { ...prev };
@@ -177,7 +178,11 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
     };
     host.addEventListener("focusin", enter);
     host.addEventListener("focusout", leave);
-    fit.fit();
+    try {
+      fit.fit();
+    } catch {
+      // Host may not have measurable dimensions yet.
+    }
     if (workspaceStore.getState().activePane === "inspector") {
       requestAnimationFrame(() => term.focus());
     }
@@ -508,12 +513,12 @@ function DiffPanel({
     }
     void poll();
     const timer = setInterval(poll, 5000);
+    let previous = workspaceStore.getState().activeModal;
     const unsubscribe = workspaceStore.subscribe(() => {
       const next = workspaceStore.getState().activeModal;
       if (previous === "git-branch" && next === null) refresh();
       previous = next;
     });
-    let previous = workspaceStore.getState().activeModal;
     return () => {
       alive = false;
       clearInterval(timer);
@@ -588,13 +593,15 @@ function DiffPanel({
     stats.current?.children[i]?.scrollIntoView({ block: "nearest" });
     viewer.current?.querySelector<HTMLElement>(`[data-stat="${i}"]`)?.scrollIntoView({ block: "start" });
   }
-  const maxDiffIdx = Math.max(0, (diff?.files.length ?? 1) - 1);
+  const diffFiles = Array.isArray(diff?.files) ? diff.files : [];
+  const diffText = typeof diff?.diff === "string" ? diff.diff : "";
+  const maxDiffIdx = Math.max(0, (diffFiles.length || 1) - 1);
   const clampedDiffCursor = Math.min(cursor, maxDiffIdx);
   useEffect(() => {
-    if (diff && diff.files.length > 0 && cursor > maxDiffIdx) {
+    if (diffFiles.length > 0 && cursor > maxDiffIdx) {
       workspaceStore.setInspectorCursor(maxDiffIdx);
     }
-  }, [diff, cursor, maxDiffIdx]);
+  }, [diffFiles.length, cursor, maxDiffIdx]);
   useEffect(() => {
     if (diff) jump(clampedDiffCursor);
   }, [diff, clampedDiffCursor]);
@@ -680,14 +687,14 @@ function DiffPanel({
                   workspaceStore.setInspectorCursor(0);
                 }}
               >
-                {c.sha.slice(0, 8)} {c.subject}
+                {(c.sha ?? "").slice(0, 8)} {c.subject}
               </button>
             ))}
           </div>
         )}
       </div>
       <div ref={stats} className="max-h-32 overflow-auto p-1">
-        {diff?.files.map((f, i) => (
+        {diffFiles.map((f, i) => (
           <button
             key={f.path}
             aria-pressed={cursor === i}
@@ -710,11 +717,11 @@ function DiffPanel({
       >
         {error ||
           (diff
-            ? diff.diff
-              ? diff.diff.split("\n").map((line, i) => {
+            ? diffText
+              ? diffText.split("\n").map((line, i) => {
                   if (line.startsWith("diff --git")) {
                     const fallback = ++header;
-                    const found = diff.files.findIndex((f) => line.endsWith(" b/" + f.path));
+                    const found = diffFiles.findIndex((f) => line.endsWith(" b/" + f.path));
                     const index = found < 0 ? fallback : found;
                     return (
                       <button

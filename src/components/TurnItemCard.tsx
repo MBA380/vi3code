@@ -240,10 +240,10 @@ function SecretRequest({
   async function submit(form: HTMLFormElement, decline: boolean) {
     if (busy || !pending) return;
     const values = Object.fromEntries(
-      Array.from(form.querySelectorAll("input"), (input, i) => [
-        fields[i].name,
-        input.value,
-      ]),
+      Array.from(form.querySelectorAll("input"), (input, i) => {
+        const field = fields[i];
+        return field ? [field.name, input.value] : null;
+      }).filter((entry): entry is [string, string] => entry !== null),
     );
     form.reset();
     setBusy(true);
@@ -329,15 +329,16 @@ function Questions({
   item: Extract<TurnItem, { type: "user_input_request" }>;
   onRespondInput: TurnItemCardProps["onRespondInput"];
 }) {
+  const questions: typeof item.questions = Array.isArray(item.questions) ? item.questions : [];
   const [choices, setChoices] = React.useState<Record<string, string[]>>({});
   const [other, setOther] = React.useState<Record<string, string>>(() =>
     Object.fromEntries(
-      item.questions.map((q) => [q.id, q.initialAnswer ?? ""]),
+      questions.map((q) => [q.id, q.initialAnswer ?? ""]),
     ),
   );
   const answers: Record<string, string | readonly string[]> =
     Object.create(null);
-  for (const q of item.questions) {
+  for (const q of questions) {
     const multi = q.multiSelect || q.isMultiSelect;
     const selected = Object.hasOwn(choices, q.id) ? choices[q.id] : [];
     const selectionsRequired = Boolean(
@@ -356,7 +357,7 @@ function Questions({
     } else if (selected.length || q.required === false)
       answers[q.id] = selected[0] ?? "";
   }
-  const complete = item.questions.every((q) => answers[q.id] != null);
+  const complete = questions.every((q) => answers[q.id] != null);
   const group = React.useId();
   return (
     <form
@@ -366,7 +367,7 @@ function Questions({
         if (pending && complete) onRespondInput?.(item.requestId, answers);
       }}
     >
-      {item.questions.map((q) => {
+      {questions.map((q) => {
         const multi = q.multiSelect || q.isMultiSelect;
         const selected = Object.hasOwn(choices, q.id) ? choices[q.id] : [];
         return (
@@ -648,7 +649,7 @@ export const TurnItemCard: React.FC<TurnItemCardProps> = ({
   }
 
   if (item.type === "reasoning") {
-    const preview = item.text.replace(/\s+/g, " ").trim().slice(0, 100);
+    const preview = (item.text ?? "").replace(/\s+/g, " ").trim().slice(0, 100);
     return (
       <div
         onClick={onSelect}
@@ -948,6 +949,7 @@ export const TurnItemCard: React.FC<TurnItemCardProps> = ({
   }
 
   if (item.type === "todo_list") {
+    const steps = Array.isArray(item.steps) ? item.steps : [];
     return (
       <div
         onClick={onSelect}
@@ -956,10 +958,10 @@ export const TurnItemCard: React.FC<TurnItemCardProps> = ({
       >
         <div className="flex items-center gap-2 mb-1.5 font-mono text-[11px] text-[var(--cyan)]">
           <ClipboardList className="w-3.5 h-3.5" />
-          <span>Checklist ({item.steps.length})</span>
+          <span>Checklist ({steps.length})</span>
         </div>
         <ul className="space-y-1">
-          {item.steps.map((step, i) => (
+          {steps.map((step, i) => (
             <li
               key={step.id ?? i}
               className="flex items-center gap-2 text-[var(--text-secondary)]"
@@ -990,10 +992,10 @@ export const TurnItemCard: React.FC<TurnItemCardProps> = ({
       >
         <div className="flex items-center gap-2 font-mono font-semibold mb-1">
           <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-          <span>Error {item.failure.code ? `(${item.failure.code})` : ""}</span>
+          <span>Error {item.failure?.code ? `(${item.failure.code})` : ""}</span>
         </div>
         <div className="font-mono text-[11px] whitespace-pre-wrap">
-          {item.failure.message}
+          {item.failure?.message ?? "Unknown error"}
         </div>
       </div>
     );

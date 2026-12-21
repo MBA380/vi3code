@@ -78,7 +78,7 @@ export function ContextMeter({ usage }: { usage?: ContextUsage | null }) {
   const fill = max ? (100 * used) / max : null;
   const tick = max && threshold && threshold < max ? (100 * threshold) / max : null;
   const title = [
-    used.toLocaleString() + " tokens used" + (fill != null ? " (" + percent(fill) + "%)" : ""),
+    (used ?? 0).toLocaleString() + " tokens used" + (fill != null ? " (" + percent(fill) + "%)" : ""),
     tick && "Auto-compact at " + threshold!.toLocaleString(),
     usage.inputTokens != null && "Input " + usage.inputTokens,
     usage.cachedInputTokens != null && "Cached " + usage.cachedInputTokens,
@@ -113,7 +113,7 @@ export function UsageMeters({ thread }: { thread: ThreadShell }) {
     thread.modelSelection?.instanceId ?? thread.providerInstanceId ?? thread.modelSelection?.provider;
   const provider = providers?.find((p) => p.instanceId === id) ?? providers?.find((p) => p.driver === id);
   if (!provider) return null;
-  const windows = provider.windows.filter(
+  const windows = (Array.isArray(provider.windows) ? provider.windows : []).filter(
     (w) => !w.modelIds?.length || w.modelIds.includes(thread.modelSelection?.model ?? ""),
   );
   if (!windows.length) return null;
@@ -378,7 +378,7 @@ export function Repositories({
     };
   }, [backend, thread.projectId, thread.worktreePath]);
   const root = status?.rootPath ?? cwd;
-  const rows = repos.filter((r) => r.path !== root);
+  const rows = (Array.isArray(repos) ? repos : []).filter((r) => r.path !== root);
   if (!rows.length) return null;
   return (
     <details open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
@@ -395,7 +395,7 @@ export function Servers({ threadId }: { threadId: string }) {
   useEffect(() => {
     setServers([]);
     return backend?.subscribeServers?.((all) =>
-      setServers(all.filter((s) => s?.agent?.threadId === threadId || s?.terminal?.threadId === threadId)),
+      setServers((Array.isArray(all) ? all : []).filter((s) => s?.agent?.threadId === threadId || s?.terminal?.threadId === threadId)),
     );
   }, [backend, threadId]);
   if (!servers.length) return null;
@@ -436,7 +436,9 @@ export function Automations({ threadId }: { threadId: string }) {
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     setTasks([]);
-    return backend?.subscribeAutomations?.((list) => setTasks(list.filter((t) => t?.threadId === threadId)));
+    return backend?.subscribeAutomations?.((list) =>
+      setTasks((Array.isArray(list) ? list : []).filter((t) => t?.threadId === threadId)),
+    );
   }, [backend, threadId]);
   if (!tasks.length) return null;
   const run = async (id: string, action: "run" | "pause" | "resume") => {

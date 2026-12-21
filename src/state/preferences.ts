@@ -38,15 +38,30 @@ export function devicePreferences() {
   return snapshot;
 }
 export function rawAudioChoice() {
-  return localStorage.getItem(RAW);
+  try {
+    return localStorage.getItem(RAW);
+  } catch {
+    return null;
+  }
 }
 export function setRawAudio(on: boolean) {
-  localStorage.setItem(RAW, JSON.stringify(on));
+  try {
+    localStorage.setItem(RAW, JSON.stringify(on));
+  } catch {
+    // Storage may be unavailable or restricted.
+  }
 }
 export async function loadPreferences() {
-  snapshot = window.desktopBridge?.getClientSettings
-    ? ((await window.desktopBridge.getClientSettings()) ?? {})
-    : (JSON.parse(localStorage.getItem(LOCAL) ?? "{}") ?? {});
+  if (window.desktopBridge?.getClientSettings) {
+    snapshot = (await window.desktopBridge.getClientSettings()) ?? {};
+  } else {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(LOCAL) ?? "{}");
+      snapshot = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+      snapshot = {};
+    }
+  }
   listeners.forEach((fn) => fn());
 }
 // The desktop bridge writes a complete client settings object. Serialize patches
@@ -64,7 +79,13 @@ async function persist(patch: DevicePreferences) {
       ...(await bridge.getClientSettings()),
       ...patch,
     });
-  } else localStorage.setItem(LOCAL, JSON.stringify({ ...snapshot, ...patch }));
+  } else {
+    try {
+      localStorage.setItem(LOCAL, JSON.stringify({ ...snapshot, ...patch }));
+    } catch {
+      // Storage may be unavailable or restricted.
+    }
+  }
   await loadPreferences();
 }
 

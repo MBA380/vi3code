@@ -31,17 +31,23 @@ export function UsageReport({ backend, providers }: Props) {
   }, []);
   const installed = !!import.meta.env.VI3_SETTINGS && !!window.desktopBridge && backend?.mode === "desktop";
   useLayoutEffect(() => {
-    const el = dialog.current!;
-    el.showModal();
+    const el = dialog.current;
+    if (!el) return;
+    if (!el.open) el.showModal();
     el.querySelector<HTMLElement>(".ur-shell")?.focus();
-    return () => el.close();
+    return () => {
+      if (el.open) el.close();
+    };
   }, []);
   return (
     <dialog
       ref={dialog}
       aria-label="Usage"
       className={native ? "vi-native-usage" : "vi-usage-report"}
-      onCancel={close}
+      onCancel={(e) => {
+        e.preventDefault();
+        close();
+      }}
       onClick={(e) => {
         if (e.target === e.currentTarget) close();
       }}
@@ -146,7 +152,7 @@ function Limits({ providers, now }: { providers: readonly UsageProvider[]; now: 
             {p.label}
           </h3>
           {p.notice && <p>{p.notice}</p>}
-          {orderedWindows(p.windows).map((w) => {
+          {orderedWindows(Array.isArray(p?.windows) ? p.windows : []).map((w) => {
             const stats = usageMetrics(w, now, used);
             const difference = (stats.percent - (stats.pace ?? stats.percent)) * (used ? 1 : -1);
             const Pace = Math.abs(difference) < 2 ? Gauge : difference > 0 ? ArrowUpRight : ArrowDownRight;
@@ -273,13 +279,17 @@ function UsageOverview({ backend, providers, openInstalled }: Props & { openInst
       if (mountedRef.current && limitsRefreshGen.current === gen) setBusy(false);
     }
   }
+  const summaryBuckets = useMemo(
+    () => (Array.isArray(summary?.buckets) ? summary.buckets : []),
+    [summary],
+  );
   const names = limits
     ? providers.map((p) => [p.instanceId, p.label])
-    : Array.from(new Set(summary?.buckets.map((b) => b.provider))).map((id) => [id, providerName(id)]);
+    : Array.from(new Set(summaryBuckets.map((b) => b.provider))).map((id) => [id, providerName(id)]);
   const selected = names.some(([id]) => id === filter) ? filter : "";
   const excluded = useMemo(
-    () => new Set(selected ? summary?.buckets.map((b) => b.provider).filter((id) => id !== selected) : []),
-    [summary, selected],
+    () => new Set(selected ? summaryBuckets.map((b) => b.provider).filter((id) => id !== selected) : []),
+    [summaryBuckets, selected],
   );
   const label = backend?.mode === "demo" ? "Sandbox · sample data" : (backend?.label ?? "Disconnected");
   return (
@@ -288,7 +298,7 @@ function UsageOverview({ backend, providers, openInstalled }: Props & { openInst
       tabIndex={-1}
       onKeyDown={(e) => {
         if (e.target instanceof HTMLSelectElement || e.metaKey || e.altKey) return;
-        const key = e.key.toLowerCase();
+        const key = e.key?.toLowerCase() ?? "";
         const index = ["c", "t", "l"].indexOf(key);
         if (e.ctrlKey && e.shiftKey && /^Digit[1-4]$/.test(e.code) && !limits)
           choosePeriod(periods[Number(e.code.at(-1)) - 1]);

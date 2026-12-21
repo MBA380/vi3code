@@ -599,7 +599,7 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
   const providerId = thread?.modelSelection?.instanceId ?? thread?.providerInstanceId ?? thread?.modelSelection?.provider;
   const provider = providers?.find(p => p.instanceId === providerId) ??
     providers?.find(p => providerId && p.driverKind === providerId);
-  const model = provider?.models.find(m=>m.id===thread?.modelSelection?.model);
+  const model = provider?.models?.find(m=>m.id===thread?.modelSelection?.model);
   const rawEnabled = model?.supportsAudioInput===true && rawAudioChoice()!=="false";
   const supported = provider?.supportedRuntimeModes;
   const available = supported ? modes.filter(mode => supported.includes(mode)) : modes;
@@ -943,8 +943,8 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
               e.target.value = "";
             }}
           />
-          {attachments.some(a=>!a.mimeType.startsWith("audio/")) && (() => {
-            const draftImages = attachments.filter(a=>!a.mimeType.startsWith("audio/"));
+          {attachments.some(a=>!a.mimeType?.startsWith("audio/")) && (() => {
+            const draftImages = attachments.filter(a=>!a.mimeType?.startsWith("audio/"));
             const readyLightboxImages: LightboxImage[] = draftImages
               .filter((a): a is ChatAttachmentInput & { dataUrl: string } => Boolean(a.dataUrl))
               .map((a) => ({ src: a.dataUrl, alt: a.name || "Image" }));
@@ -1051,8 +1051,8 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
               : "Press i to compose…"}
             className="block w-full min-h-[62px] max-h-[min(32vh,320px)] [field-sizing:content] bg-transparent px-4 pt-3 pb-2 text-[15px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none resize-none"
           />
-          {attachments.some(a=>a.mimeType.startsWith("audio/")) && <div className="flex flex-wrap gap-2 px-4 pb-2">
-            {attachments.filter(a=>a.mimeType.startsWith("audio/")).map(a=><AudioNote key={a.id} file={a} remove={()=>setAttachments(prev=>prev.filter(x=>x.id!==a.id))}/>)}
+          {attachments.some(a=>a.mimeType?.startsWith("audio/")) && <div className="flex flex-wrap gap-2 px-4 pb-2">
+            {attachments.filter(a=>a.mimeType?.startsWith("audio/")).map(a=><AudioNote key={a.id} file={a} remove={()=>setAttachments(prev=>prev.filter(x=>x.id!==a.id))}/>)}
           </div>}
           <div className="vi-compose-actions">
             <button title="Attach images" className="vi-tool" onClick={() => picker.current?.click()}>
@@ -1312,7 +1312,7 @@ function QueuedBubble({
   const startEditing = () => {
     setEditDraft(qm.text);
     setEditAttachments(
-      qm.attachments.map((att, idx) => ({
+      (Array.isArray(qm.attachments) ? qm.attachments : []).map((att, idx) => ({
         key: att.id ?? `existing-${idx}`,
         attachment: att,
       })),
@@ -1401,7 +1401,7 @@ function QueuedBubble({
 
   const displayedItems: Array<{ key: string; attachment: TurnItemAttachment | ChatAttachmentInput }> = editing
     ? editAttachments
-    : qm.attachments.map((att, idx) => ({ key: att.id ?? `view-${idx}`, attachment: att }));
+    : (Array.isArray(qm.attachments) ? qm.attachments : []).map((att, idx) => ({ key: att.id ?? `view-${idx}`, attachment: att }));
 
   const galleryImages: LightboxImage[] = displayedItems
     .filter(({ attachment }) => isImageAttachment(attachment))

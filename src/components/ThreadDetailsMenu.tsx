@@ -33,8 +33,9 @@ export function ThreadDetailsMenu() {
       });
   }
   useLayoutEffect(() => {
-    const el = ref.current!;
-    el.showModal();
+    const el = ref.current;
+    if (!el) return;
+    if (!el.open) el.showModal();
     const position = () => {
       const anchor = document.querySelector("[data-details-trigger]")?.getBoundingClientRect();
       el.style.top =
@@ -48,7 +49,7 @@ export function ThreadDetailsMenu() {
     el.querySelector("button")?.focus();
     return () => {
       window.removeEventListener("resize", position);
-      el.close();
+      if (el.open) el.close();
     };
   }, []);
   const byBlock = order.flatMap((block) => items.filter((item) => item[3] === block));
@@ -80,12 +81,16 @@ export function ThreadDetailsMenu() {
               ? -1
               : 0;
         if (!delta && e.key !== "Home" && e.key !== "End") return;
+        if (!buttons.length) return;
         e.preventDefault();
         const block = rows[pos]?.[3];
         if (e.shiftKey && block && delta) {
           const other = order[order.indexOf(block) + delta];
           if (other) save(moveBlock(settings.threadDetailsOrder, block, other));
-          requestAnimationFrame(() => buttons[pos].scrollIntoView({ block: "nearest" }));
+          if (pos >= 0 && buttons[pos]) {
+            const btn = buttons[pos];
+            requestAnimationFrame(() => btn.scrollIntoView({ block: "nearest" }));
+          }
           return;
         }
         buttons[
@@ -94,7 +99,7 @@ export function ThreadDetailsMenu() {
             : e.key === "End"
               ? buttons.length - 1
               : (pos + delta + buttons.length) % buttons.length
-        ].focus();
+        ]?.focus();
       }}
     >
       <div role="menu" aria-label="Show in thread details">

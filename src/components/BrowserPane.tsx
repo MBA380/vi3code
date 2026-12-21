@@ -170,6 +170,14 @@ function makeTab(session?: PreviewSessionInfo): Tab {
   };
 }
 
+function safeHost(url: string): string {
+  try {
+    return new URL(url).host || url;
+  } catch {
+    return url;
+  }
+}
+
 function visit(tab: Tab, url: string, threadId: string | null): Tab {
   const history = [...tab.history.slice(0, tab.index + 1), url];
   const session = tab.session ?? (threadId
@@ -179,7 +187,7 @@ function visit(tab: Tab, url: string, threadId: string | null): Tab {
       })
     : undefined);
   return {
-    ...tab, session, error: undefined, url, history, index: history.length - 1, title: new URL(url).host,
+    ...tab, session, error: undefined, url, history, index: history.length - 1, title: safeHost(url),
     canGoBack: history.length > 1, canGoForward: false, loading: true,
     revision: tab.revision + 1,
   };
@@ -755,14 +763,14 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
       }
       if (
         (!event.ctrlKey && !event.metaKey && !event.altKey && (event.key === " " || event.key === "g" || event.key === "z")) ||
-        (event.ctrlKey && !event.altKey && !event.metaKey && event.key.toLowerCase() === "w")
+        (event.ctrlKey && !event.altKey && !event.metaKey && event.key?.toLowerCase() === "w")
       ) {
         pendingGlobalChordUntil.current = Date.now() + 900;
         return;
       }
       if (event.metaKey || event.altKey) return;
       if (event.ctrlKey) {
-        if (event.key.toLowerCase() === "l") {
+        if (event.key?.toLowerCase() === "l") {
           event.preventDefault();
           event.stopImmediatePropagation();
           input.current?.focus();
@@ -868,7 +876,7 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
               const nextIdx = tab.index - 1;
               if (tab.history[nextIdx]) {
                 update(tab.runtimeTabId, {
-                  index: nextIdx, url: tab.history[nextIdx], title: new URL(tab.history[nextIdx]).host,
+                  index: nextIdx, url: tab.history[nextIdx], title: safeHost(tab.history[nextIdx]),
                   canGoBack: nextIdx > 0, canGoForward: nextIdx < tab.history.length - 1, loading: true,
                   revision: tab.revision + 1,
                 });
@@ -884,7 +892,7 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
               const nextIdx = tab.index + 1;
               if (tab.history[nextIdx]) {
                 update(tab.runtimeTabId, {
-                  index: nextIdx, url: tab.history[nextIdx], title: new URL(tab.history[nextIdx]).host,
+                  index: nextIdx, url: tab.history[nextIdx], title: safeHost(tab.history[nextIdx]),
                   canGoBack: nextIdx > 0, canGoForward: nextIdx < tab.history.length - 1, loading: true,
                   revision: tab.revision + 1,
                 });
@@ -921,7 +929,7 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
     const index = tab.index + delta;
     if (!tab.history[index]) return;
     update(id, {
-      index, url: tab.history[index], title: new URL(tab.history[index]).host,
+      index, url: tab.history[index], title: safeHost(tab.history[index]),
       canGoBack: index > 0, canGoForward: index < tab.history.length - 1, loading: true,
       revision: tab.revision + 1,
     });

@@ -16,8 +16,10 @@ const colors: Record<string, string> = {
 };
 export const providerColor = (id: string) => colors[id] ?? "var(--accent)";
 export const providerName = (id: string) =>
-  ({ opencode: "OpenCode", claude: "Claude", claudeAgent: "Claude" })[id] ??
-  id.charAt(0).toUpperCase() + id.slice(1);
+  !id
+    ? "Unknown"
+    : (({ opencode: "OpenCode", claude: "Claude", claudeAgent: "Claude" })[id] ??
+        id.charAt(0).toUpperCase() + id.slice(1));
 const cash = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 const compact = new Intl.NumberFormat("en-US", { notation: "compact", maximumSignificantDigits: 3 });
 const fmt = (key: Measure, value: number) => (key === "usd" ? cash.format(value) : compact.format(value));
@@ -95,12 +97,12 @@ function ProviderChart({
   const last = periods.length - 1;
   const series = ids.map((id) => ({ id, values: periods.map((p) => p.series.get(id)?.[measure] ?? 0) }));
   const max = Math.max(0, ...series.flatMap((s) => s.values));
+  if (last < 1 || !Number.isFinite(max) || max <= 0) return null;
   const step = axisStep(max);
   const ticks = Math.max(3, Math.ceil(max / step));
   const ceiling = step * ticks;
   const label = (hourly ? "Hourly" : "Daily") + (measure === "usd" ? " cost" : " processed tokens");
   const point = hover === null ? null : periods[hover];
-  if (last < 1) return null;
   return (
     <section className="ur-chart">
       <h3>{label}</h3>
@@ -305,7 +307,7 @@ export function UsageDashboard({
   const data = useMemo(() => usageReport(summary, hidden), [summary, hidden]);
   const { total, cost, providers, sessions, sessionCount } = data;
   const ids = [...providers.keys()].sort((a, b) => providers.get(b)![measure] - providers.get(a)![measure]);
-  const hourly = !!summary.range.sinceTime;
+  const hourly = !!summary?.range?.sinceTime;
   const tokens = measure === "tokens";
   const stats = [
     ["Processed tokens", total.tokens],

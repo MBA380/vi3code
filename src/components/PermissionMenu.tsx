@@ -102,7 +102,8 @@ export function PermissionMenu({
               )[e.key];
               if (next !== undefined) {
                 e.preventDefault();
-                rows[(next + rows.length) % rows.length].focus();
+                if (!rows.length) return;
+                rows[(next + rows.length) % rows.length]?.focus();
               }
             }}
           >

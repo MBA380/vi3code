@@ -6,6 +6,7 @@ import { INITIAL_KEY_ENGINE_STATE, processNormalKey } from "../vim/keyEngine";
 import type { KeyEngineState, PaneId, VimAction } from "../vim/types";
 import { LATEST_ROW, deriveThreadExecution, isThreadAttention, useWorkspaceState, workspaceStore } from "../state/store";
 import { FuzzyFinder } from "./FuzzyFinder";
+import { ErrorBoundary } from "./ErrorBoundary";
 import { prewarmPreviewConfig } from "./BrowserPane";
 import { InspectorDrawer } from "./InspectorDrawer";
 import {
@@ -926,7 +927,7 @@ export const App: React.FC = () => {
       }
 
       // Global Alt+v toggles voice dictation from BOTH Normal and Insert modes (outside terminal/webview)
-      if (event.altKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === "v") {
+      if (event.altKey && !event.ctrlKey && !event.metaKey && event.key?.toLowerCase() === "v") {
         event.preventDefault();
         event.stopPropagation();
         workspaceStore.toggleVoice();
@@ -1142,81 +1143,87 @@ export const App: React.FC = () => {
       />
 
       {/* Overlays & Modals */}
-      <FuzzyFinder
-        open={state.activeModal === "fuzzy"}
-        threads={state.threads}
-        projects={state.projects}
-        threadGroupsEnabled={threadGroupsEnabled}
-        onClose={() => workspaceStore.setActiveModal(null)}
-        onSelectThread={(id, split) => workspaceStore.openThread(id, { split, focus: true })}
-        onRunCommand={(cmd) => executeExCommand(cmd)}
-      />
-
-      <NewThreadModal
-        open={state.activeModal === "new-thread" || state.activeModal === "new-worktree"}
-        defaultWorktree={state.activeModal === "new-worktree"}
-        projects={state.projects}
-        group={state.newThreadGroup}
-        onClose={() => workspaceStore.setActiveModal(null)}
-      />
-
-      {state.activeModal === "thread-group" && (
-        <ThreadGroupModal
-          request={state.groupModalRequest}
+      <ErrorBoundary
+        inline
+        fallbackTitle="Dialog crashed"
+        onReset={() => workspaceStore.setActiveModal(null)}
+      >
+        <FuzzyFinder
+          open={state.activeModal === "fuzzy"}
           threads={state.threads}
+          projects={state.projects}
           threadGroupsEnabled={threadGroupsEnabled}
           onClose={() => workspaceStore.setActiveModal(null)}
+          onSelectThread={(id, split) => workspaceStore.openThread(id, { split, focus: true })}
+          onRunCommand={(cmd) => executeExCommand(cmd)}
         />
-      )}
 
-      <ModelPickerModal
-        open={state.activeModal === "models"}
-        serverConfig={state.serverConfig}
-        thread={focusedThread}
-        onClose={() => workspaceStore.setActiveModal(null)}
-      />
-
-      {state.activeModal === "usage-report" && (
-        <UsageReport
-          key={usageKey}
-          backend={state.connection.status === "connected" ? workspaceStore.getBackend() : null}
-          providers={state.liveUsage ?? state.serverConfig?.usageProviders ?? []}
+        <NewThreadModal
+          open={state.activeModal === "new-thread" || state.activeModal === "new-worktree"}
+          defaultWorktree={state.activeModal === "new-worktree"}
+          projects={state.projects}
+          group={state.newThreadGroup}
+          onClose={() => workspaceStore.setActiveModal(null)}
         />
-      )}
-      {state.activeModal==="details" && <ThreadDetailsMenu/>}
-      {(state.activeModal==="settings" || state.activeModal==="automations") && <Settings state={state}/>}
-      <ConnectionModal
-        open={state.activeModal === "connection"}
-        connection={state.connection}
-        onClose={() => workspaceStore.setActiveModal(null)}
-      />
 
-      <RenameThreadModal
-        open={state.activeModal === "rename"}
-        thread={renameThread}
-        onClose={() => workspaceStore.setActiveModal(null)}
-      />
+        {state.activeModal === "thread-group" && (
+          <ThreadGroupModal
+            request={state.groupModalRequest}
+            threads={state.threads}
+            threadGroupsEnabled={threadGroupsEnabled}
+            onClose={() => workspaceStore.setActiveModal(null)}
+          />
+        )}
 
-      <AddProjectModal
-        open={state.activeModal === "add-project"}
-        onClose={() => workspaceStore.setActiveModal(null)}
-      />
+        <ModelPickerModal
+          open={state.activeModal === "models"}
+          serverConfig={state.serverConfig}
+          thread={focusedThread}
+          onClose={() => workspaceStore.setActiveModal(null)}
+        />
 
-      <GitBranchModal
-        open={state.activeModal === "git-branch"}
-        cwd={focusedCwd}
-        onClose={() => workspaceStore.setActiveModal(null)}
-      />
+        {state.activeModal === "usage-report" && (
+          <UsageReport
+            key={usageKey}
+            backend={state.connection.status === "connected" ? workspaceStore.getBackend() : null}
+            providers={state.liveUsage ?? state.serverConfig?.usageProviders ?? []}
+          />
+        )}
+        {state.activeModal==="details" && <ThreadDetailsMenu/>}
+        {(state.activeModal==="settings" || state.activeModal==="automations") && <Settings state={state}/>}
+        <ConnectionModal
+          open={state.activeModal === "connection"}
+          connection={state.connection}
+          onClose={() => workspaceStore.setActiveModal(null)}
+        />
 
-      <ThreadSearchModal
-        open={state.activeModal === "thread-search"}
-        onClose={() => workspaceStore.setActiveModal(null)}
-      />
+        <RenameThreadModal
+          open={state.activeModal === "rename"}
+          thread={renameThread}
+          onClose={() => workspaceStore.setActiveModal(null)}
+        />
 
-      <HelpModal
-        open={state.activeModal === "help"}
-        onClose={() => workspaceStore.setActiveModal(null)}
-      />
+        <AddProjectModal
+          open={state.activeModal === "add-project"}
+          onClose={() => workspaceStore.setActiveModal(null)}
+        />
+
+        <GitBranchModal
+          open={state.activeModal === "git-branch"}
+          cwd={focusedCwd}
+          onClose={() => workspaceStore.setActiveModal(null)}
+        />
+
+        <ThreadSearchModal
+          open={state.activeModal === "thread-search"}
+          onClose={() => workspaceStore.setActiveModal(null)}
+        />
+
+        <HelpModal
+          open={state.activeModal === "help"}
+          onClose={() => workspaceStore.setActiveModal(null)}
+        />
+      </ErrorBoundary>
     </div>
   );
 };

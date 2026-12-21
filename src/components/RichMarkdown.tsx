@@ -40,8 +40,10 @@ export function ImageLightbox({
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
-    dialog.showModal();
-    return () => dialog.close();
+    if (!dialog.open) dialog.showModal();
+    return () => {
+      if (dialog.open) dialog.close();
+    };
   }, []);
   if (!current) return null;
   const label = hasMany
@@ -141,9 +143,12 @@ export function Viewer({
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
-    const dialog = ref.current!;
-    dialog.showModal();
-    return () => dialog.close();
+    const dialog = ref.current;
+    if (!dialog) return;
+    if (!dialog.open) dialog.showModal();
+    return () => {
+      if (dialog.open) dialog.close();
+    };
   }, []);
   return createPortal(
     <dialog
@@ -398,7 +403,7 @@ const components: Components = {
     const code = node?.children[0];
     if (code?.type !== "element" || code.children[0]?.type !== "text")
       return <pre>{children}</pre>;
-    const language = String(code.properties.className ?? "").replace(
+    const language = String(code.properties?.className ?? "").replace(
       /^language-/,
       "",
     );

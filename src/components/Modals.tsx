@@ -62,7 +62,7 @@ const ModalDialog: React.FC<ModalDialogProps> = ({ title, onClose, children, cla
     return () => {
       cancelAnimationFrame(frame);
       const previous = previousFocusRef.current;
-      if (previous?.isConnected) previous.focus({ preventScroll: true });
+      if (previous?.isConnected && typeof previous.focus === "function") previous.focus({ preventScroll: true });
     };
   }, []);
 
@@ -179,7 +179,7 @@ export const NewThreadModal: React.FC<NewThreadProps> = ({ open, ...props }) =>
   open ? <ProjectPicker {...props} /> : null;
 
 function isScratchProject({ title, workspaceRoot }: ProjectShell) {
-  return ["scratch", "no project"].includes(title.trim().toLowerCase()) || workspaceRoot.includes("/.t3/scratch");
+  return ["scratch", "no project"].includes((title ?? "").trim().toLowerCase()) || (workspaceRoot ?? "").includes("/.t3/scratch");
 }
 
 function ProjectPicker({ defaultWorktree, projects, group, onClose }: Omit<NewThreadProps, "open">) {
@@ -448,7 +448,7 @@ export const ModelPickerModal: React.FC<{
   const optionsRef = useRef<HTMLDivElement | null>(null);
 
   const enabledProviders: ServerProviderInfo[] = (serverConfig?.providers ?? []).filter(
-    (p) => p.enabled !== false && p.models.length > 0,
+    (p) => p.enabled !== false && Array.isArray(p.models) && p.models.length > 0,
   );
 
   const serverFavoriteSet = new Set(
@@ -1507,11 +1507,13 @@ function SearchList<T>({
     }
     setStatus("Searching…");
     const timer = setTimeout(() => {
-      load(query.trim())
+      Promise.resolve()
+        .then(() => load(query.trim()))
         .then((items) => {
           if (alive) {
-            setRows(items);
-            setStatus(items.length ? "" : "No matches");
+            const list = Array.isArray(items) ? items : [];
+            setRows(list);
+            setStatus(list.length ? "" : "No matches");
           }
         })
         .catch((err) => {
@@ -1523,7 +1525,9 @@ function SearchList<T>({
       clearTimeout(timer);
     };
   }, [query, load, split]);
-  useEffect(() => selected.current?.scrollIntoView({ block: "nearest" }), [cursor, rows]);
+  useEffect(() => {
+    selected.current?.scrollIntoView({ block: "nearest" });
+  }, [cursor, rows]);
   return (
     <div className="space-y-2 font-mono text-xs">
       <input
@@ -1578,7 +1582,7 @@ export const ThreadSearchModal: React.FC<DialogProps> = ({ open, onClose }) => {
     const shells = [...threads, ...archivedThreads];
     if (q.length < 2) {
       const needle = q.toLowerCase();
-      return shells.filter((t) => t.title.toLowerCase().includes(needle) || t.branch?.toLowerCase().includes(needle))
+      return shells.filter((t) => (t.title ?? "").toLowerCase().includes(needle) || t.branch?.toLowerCase().includes(needle))
         .map(({ id, title, branch }) => ({ threadId: id, title, branch }));
     }
     const byId = new Map(shells.map((t) => [t.id, t]));

@@ -38,7 +38,11 @@ export function Settings({ state }: { state: WorkspaceState }) {
   const groupTintEnabled = prefs.sidebarThreadGroupTint === true;
   const close = () => workspaceStore.setActiveModal(null);
   useEffect(() => {
-    dialog.current?.showModal();
+    const el = dialog.current;
+    if (el && !el.open) el.showModal();
+    return () => {
+      if (el?.open) el.close();
+    };
   }, []);
   useEffect(() => {
     if (!native) return;

@@ -169,12 +169,19 @@ export function UsageIndicator({
   }, [backend, config, refresh]);
 
   useEffect(() => {
+    const el = dialog.current;
+    if (!el) return;
     if (open) {
-      dialog.current?.showModal();
+      if (!el.open) el.showModal();
       setNow(Date.now());
-      dialog.current?.scrollTo(0, 0);
-      dialog.current?.querySelector<HTMLButtonElement>("[data-full-usage]")?.focus({ preventScroll: true });
-    } else dialog.current?.close();
+      el.scrollTo(0, 0);
+      el.querySelector<HTMLButtonElement>("[data-full-usage]")?.focus({ preventScroll: true });
+    } else if (el.open) {
+      el.close();
+    }
+    return () => {
+      if (el.open) el.close();
+    };
   }, [open]);
 
   const providers = live ?? config?.usageProviders ?? [];
@@ -186,9 +193,10 @@ export function UsageIndicator({
     ? providers.find((p) => p.instanceId === prefs.pinned)
     : activeId
       ? active
-      : (providers.find((p) => p.windows.length) ?? providers[0]);
+      : (providers.find((p) => Array.isArray(p?.windows) && p.windows.length > 0) ?? providers[0]);
+  const providerWindows = Array.isArray(provider?.windows) ? provider.windows : [];
   const preferred = provider ? prefs.windows[provider.instanceId] : undefined;
-  const window = provider && pickWindow(provider.windows, preferred);
+  const window = provider && pickWindow(providerWindows, preferred);
   const stats = window && usageMetrics(window, now, prefs.used);
   const reset = stats && stats.leftMs !== null ? resetLabel(stats.leftMs) : null;
   const amount = stats ? `${stats.percent}% ${prefs.used ? "used" : "left"}` : "Unavailable";
@@ -209,7 +217,7 @@ export function UsageIndicator({
   const close = () => workspaceStore.setActiveModal(null);
 
   // Refresh once as a reported reset passes, without assuming a new balance.
-  const expired = provider?.windows
+  const expired = providerWindows
     .filter((w) => w.resetsAt && Date.parse(w.resetsAt) <= now)
     .map((w) => w.resetsAt)
     .join();
@@ -279,7 +287,7 @@ export function UsageIndicator({
               <X size={16} />
             </button>
           </div>
-          {provider && provider.windows.length > 0 && (
+          {provider && providerWindows.length > 0 && (
             <section className="space-y-3">
               <h3 className="flex items-center gap-2 font-medium text-[var(--text-secondary)]">
                 <ProviderGlyph
@@ -290,7 +298,7 @@ export function UsageIndicator({
                 />
                 {provider.label}
               </h3>
-              {orderedWindows(provider.windows).map((w) => (
+              {orderedWindows(providerWindows).map((w) => (
                 <UsageBar key={w.id} quota={w} now={now} used={prefs.used} />
               ))}
             </section>
@@ -335,7 +343,7 @@ export function UsageIndicator({
                 }
               >
                 <option value="">Auto · 5h, then weekly</option>
-                {provider.windows.map((w) => (
+                {providerWindows.map((w) => (
                   <option key={w.id} value={w.id}>
                     {windowName(w)}
                   </option>

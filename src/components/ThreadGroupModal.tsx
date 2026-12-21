@@ -86,7 +86,7 @@ export const ThreadGroupBadgeIcon: React.FC<{
           border: `1px solid ${palette?.tintBorder ?? "var(--border)"}`,
         }}
       >
-        {icon.text.slice(0, 2)}
+        {(icon.text ?? "").slice(0, 2)}
       </span>
     );
   }

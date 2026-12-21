@@ -194,7 +194,7 @@ function livePreviews(items: ReadonlyArray<TurnItem>, forceThinkingTail = false)
     if (!activity && item.status === "running") {
       switch (item.type) {
         case "command_execution":
-          activity = { kind: "command", text: `Running ${compact(item.input).slice(0, 80)}` };
+          activity = { kind: "command", text: `Running ${compact(item.input ?? "").slice(0, 80)}` };
           break;
         case "dynamic_tool":
           activity = { kind: "tool", text: compact(item.title || `Running ${item.toolName || "tool"}`).slice(0, 110) };
@@ -409,8 +409,8 @@ export function buildTranscriptRows(
     const hasStreamingReply =
       tail?.kind === "item" &&
       !tail.nested &&
-      ((tail.item.type === "assistant_message" && Boolean(tail.item.streaming) && Boolean(tail.item.text.trim())) ||
-        (tail.item.type === "proposed_plan" && Boolean(tail.item.streaming) && Boolean(tail.item.markdown.trim())));
+      ((tail.item.type === "assistant_message" && Boolean(tail.item.streaming) && Boolean((tail.item.text ?? "").trim())) ||
+        (tail.item.type === "proposed_plan" && Boolean(tail.item.streaming) && Boolean((tail.item.markdown ?? "").trim())));
 
     if (!hasLiveTailWorkgroup && !hasExpandedLiveWorkgroup && !hasStreamingReply) {
       const group = buildWorkGroup(

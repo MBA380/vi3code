@@ -63,7 +63,7 @@ export function usageReport(summary: UsageSummary, hidden: ReadonlySet<string> =
     savingsKnown = false,
     reported = false,
     estimated = false;
-  for (const b of summary.buckets) {
+  for (const b of Array.isArray(summary?.buckets) ? summary.buckets : []) {
     if (!b || !b.totals || hidden.has(b.provider)) continue;
     const key = JSON.stringify([b.provider, b.model]);
     const model = models.get(key) ?? { provider: b.provider, model: b.model, ...amounts() };
