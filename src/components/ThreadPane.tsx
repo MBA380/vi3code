@@ -4,6 +4,7 @@ import { PermissionMenu } from "./PermissionMenu";
 import React, { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   ArrowDown,
+  ArrowUp,
   Brain,
   ClipboardList,
 
@@ -23,6 +24,7 @@ import {
 } from "lucide-react";
 import type {
   ChatAttachmentInput,
+  PromptSuggestion,
   QueuedMessageView,
   ProjectShell,
   RuntimeMode,
@@ -423,7 +425,66 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
   const voiceToggleRequest = useSyncExternalStore(workspaceStore.subscribe, () =>
     workspaceStore.getState().voiceToggleRequest);
   const providers = useSyncExternalStore(workspaceStore.subscribe, () => workspaceStore.getState().serverConfig?.providers);
+  const backend = useSyncExternalStore(workspaceStore.subscribe, workspaceStore.getBackend);
   const threadId = thread?.id;
+
+  const [promptSuggestion, setPromptSuggestion] = useState<PromptSuggestion | null>(null);
+  const [dismissedSuggestionRunId, setDismissedSuggestionRunId] = useState<string | null>(null);
+  useEffect(() => {
+    setPromptSuggestion(null);
+    setDismissedSuggestionRunId(null);
+    if (!threadId || !backend?.subscribePromptSuggestion) return;
+    let activeSub = true;
+    const unsubscribe = backend.subscribePromptSuggestion(threadId, (next) => {
+      if (!activeSub) return;
+      setPromptSuggestion(next);
+    });
+    return () => {
+      activeSub = false;
+      unsubscribe?.();
+    };
+  }, [threadId, backend]);
+
+  const showPromptSuggestion =
+    !running &&
+    draft.trim().length === 0 &&
+    Boolean(promptSuggestion && promptSuggestion.text.trim().length > 0) &&
+    dismissedSuggestionRunId !== promptSuggestion?.runId;
+
+  const acceptPromptSuggestion = () => {
+    if (!promptSuggestion) return;
+    const nextText = promptSuggestion.text;
+    setDraft(nextText);
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(nextText.length, nextText.length);
+      workspaceStore.setVimMode("INSERT");
+    });
+  };
+
+  const activeRunId = execution.activeRun?.id ?? null;
+  const [stopClickedRunId, setStopClickedRunId] = useState<string | null>(null);
+  const [forceStopping, setForceStopping] = useState(false);
+  useEffect(() => {
+    setStopClickedRunId(null);
+    setForceStopping(false);
+  }, [running, activeRunId]);
+
+  const hasActiveInterruptRequest =
+    execution.pendingStopRequest ||
+    items.some(
+      (it) =>
+        it.type === "run_interrupt_request" &&
+        (!activeRunId || !it.runId || it.runId === activeRunId) &&
+        (it.status === "running" || it.status === "waiting" || it.status === "pending"),
+    );
+  const showForceStop =
+    running &&
+    (stopClickedRunId !== null ||
+      (execution.activeRun?.status as string | undefined) === "interrupting" ||
+      hasActiveInterruptRequest);
 
   // Auto-focus composer in INSERT mode after creating a new blank thread
   useEffect(() => {
@@ -875,6 +936,28 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
                     selected={active && vimMode === "NORMAL" && clampedSelectedIndex === navIdx}
                     qm={qm}
                     first={qIdx === 0}
+                    index={qIdx}
+                    total={execution.queuedMessages.length}
+                    onMoveUp={
+                      qIdx > 0
+                        ? () =>
+                            void workspaceStore.reorderQueuedRun(
+                              thread.id,
+                              qm.runId,
+                              execution.queuedMessages[qIdx - 1]!.runId,
+                            )
+                        : undefined
+                    }
+                    onMoveDown={
+                      qIdx < execution.queuedMessages.length - 1
+                        ? () =>
+                            void workspaceStore.reorderQueuedRun(
+                              thread.id,
+                              qm.runId,
+                              execution.queuedMessages[qIdx + 2]?.runId ?? null,
+                            )
+                        : undefined
+                    }
                   />
                 );
               })}
@@ -930,6 +1013,37 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
                   {path}
                 </button>
               ))}
+            </div>
+          )}
+          {showPromptSuggestion && promptSuggestion && (
+            <div
+              data-prompt-suggestion="true"
+              className="flex items-start gap-2 rounded-t-2xl border-b border-[var(--border)] bg-[var(--bg-elevated)]/70 px-3 py-2"
+            >
+              <button
+                type="button"
+                onClick={acceptPromptSuggestion}
+                title="Accept prompt suggestion (Tab)"
+                className="group/suggestion flex min-w-0 flex-1 items-start gap-2 text-left cursor-pointer"
+              >
+                <Sparkles size={13} className="mt-0.5 shrink-0 text-[var(--accent)]" />
+                <span className="line-clamp-2 min-w-0 flex-1 text-[12.5px] leading-snug text-[var(--text-secondary)] group-hover/suggestion:text-[var(--text-primary)]">
+                  {promptSuggestion.text}
+                </span>
+                <kbd className="mt-0.5 shrink-0 rounded border border-[var(--border)] bg-[var(--bg-panel)] px-1.5 py-0.5 font-mono text-[10px] leading-none text-[var(--text-muted)]">
+                  Tab
+                </kbd>
+              </button>
+              <button
+                type="button"
+                aria-label="Dismiss prompt suggestion"
+                title="Dismiss prompt suggestion"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setDismissedSuggestionRunId(promptSuggestion.runId)}
+                className="mt-0.5 shrink-0 rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                <X size={13} />
+              </button>
             </div>
           )}
           <input
@@ -1032,6 +1146,21 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
                 else insert(paths[index]);
                 return;
               }
+              if (
+                e.key === "Tab" &&
+                !e.shiftKey &&
+                !e.ctrlKey &&
+                !e.altKey &&
+                !e.metaKey &&
+                draft.trim().length === 0 &&
+                showPromptSuggestion &&
+                promptSuggestion
+              ) {
+                e.preventDefault();
+                e.stopPropagation();
+                acceptPromptSuggestion();
+                return;
+              }
 
               if (e.key === "Escape" || (e.ctrlKey && e.key === "[")) {
                 e.preventDefault();
@@ -1090,11 +1219,32 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
                 <button
                   type="button"
                   disabled={execution.pendingStopRequest}
-                  onClick={() => void workspaceStore.stopThread(thread.id)}
-                  title="Stop run (S)" className="inline-flex items-center gap-1 px-2 h-8 rounded-lg bg-[var(--red-soft)] text-[var(--red)] hover:opacity-90 cursor-pointer"
+                  onClick={() => {
+                    if (running) setStopClickedRunId(activeRunId ?? "active");
+                    void workspaceStore.stopThread(thread.id);
+                  }}
+                  title="Stop run (S)" className="inline-flex items-center gap-1 px-2 h-8 rounded-lg bg-[var(--red-soft)] text-[var(--red)] hover:opacity-90 cursor-pointer disabled:opacity-60"
                 >
                   <Square className="w-2.5 h-2.5 fill-current" />
                   {execution.pendingStopRequest ? "Stopping…" : "Stop"}
+                </button>
+              )}
+              {showForceStop && (
+                <button
+                  type="button"
+                  disabled={forceStopping}
+                  onClick={() => {
+                    if (forceStopping) return;
+                    setForceStopping(true);
+                    void workspaceStore
+                      .forceStopThread(thread.id, execution.activeRun?.id)
+                      .finally(() => setForceStopping(false));
+                  }}
+                  title="Force stop unresponsive run"
+                  className="inline-flex items-center gap-1 px-2 h-8 rounded-lg border border-[var(--red)] bg-[var(--red)] text-[var(--bg-status)] font-semibold hover:opacity-90 cursor-pointer disabled:opacity-60"
+                >
+                  <Square className="w-2.5 h-2.5 fill-current" />
+                  {forceStopping ? "Force stopping…" : "Force stop"}
                 </button>
               )}
               <button
@@ -1287,6 +1437,10 @@ function QueuedBubble({
   selected,
   qm,
   first,
+  index,
+  total,
+  onMoveUp,
+  onMoveDown,
 }: {
   threadId: string;
   paneId: "primary" | "secondary";
@@ -1294,6 +1448,10 @@ function QueuedBubble({
   selected: boolean;
   qm: QueuedMessageView;
   first: boolean;
+  index: number;
+  total: number;
+  onMoveUp?: () => void;
+  onMoveDown?: () => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [editDraft, setEditDraft] = useState("");
@@ -1594,6 +1752,36 @@ function QueuedBubble({
       </div>
       {!editing && (
         <div className="mt-1 flex items-center justify-end gap-2 text-[11.5px] text-[var(--text-muted)]">
+          {total > 1 && (
+            <>
+              <button
+                type="button"
+                disabled={index === 0 || !onMoveUp}
+                aria-label="Move queued message up"
+                title="Move queued message up"
+                className="hover:text-[var(--text-primary)] cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onMoveUp?.();
+                }}
+              >
+                <ArrowUp size={13} />
+              </button>
+              <button
+                type="button"
+                disabled={index === total - 1 || !onMoveDown}
+                aria-label="Move queued message down"
+                title="Move queued message down"
+                className="hover:text-[var(--text-primary)] cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onMoveDown?.();
+                }}
+              >
+                <ArrowDown size={13} />
+              </button>
+            </>
+          )}
           <button
             type="button"
             className="hover:text-[var(--text-primary)] cursor-pointer"

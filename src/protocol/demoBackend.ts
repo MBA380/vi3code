@@ -10,11 +10,14 @@ import type {
   CommandOutputFrame,
   ContentSearchMatch,
   DiffPreviewData,
+  ForceStopThreadResult,
   LaunchThreadOptions,
   ModelSelection,
+  OlderSettledCount,
   PreviewSessionInfo,
   DesktopPreviewNavStatus,
   PreviewStreamEvent,
+  PromptSuggestion,
   TerminalMetadataEvent,
   TerminalSummaryInfo,
   ProjectFileEntry,
@@ -30,6 +33,7 @@ import type {
   ThreadSearchHit,
   ThreadShell,
   ThreadStreamEvent,
+  ThreadWorkspaceDestination,
   TurnItem,
   VcsStatusInfo,
 } from "./types";
@@ -720,6 +724,42 @@ export class DemoBackend implements BackendAdapter {
   readonly label = "Interactive Sandbox";
   private projects = [...DEMO_PROJECTS];
   private threads = INITIAL_THREADS.map((t) => ({ ...t }));
+  private olderSettledThreads: ThreadShell[] = [
+    {
+      id: "thr-old-settled-1",
+      projectId: "proj-vi3code",
+      title: "Migrate theme tokens to CSS custom properties",
+      providerInstanceId: "antigravity",
+      modelSelection: { instanceId: "antigravity", model: "gemini-helium" },
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: "chore/theme-tokens",
+      worktreePath: null,
+      status: "idle",
+      settledAt: minsAgo(2400),
+      lastVisitedAt: minsAgo(2400),
+      createdAt: minsAgo(2600),
+      updatedAt: minsAgo(2400),
+      tags: ["theme"],
+    },
+    {
+      id: "thr-old-settled-2",
+      projectId: "proj-billing",
+      title: "Backfill VAT rounding fixtures for EU invoices",
+      providerInstanceId: "codex",
+      modelSelection: { instanceId: "codex", model: "gpt-6.3-astra" },
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: "fix/vat-rounding",
+      worktreePath: null,
+      status: "idle",
+      settledAt: minsAgo(4800),
+      lastVisitedAt: minsAgo(4800),
+      createdAt: minsAgo(5000),
+      updatedAt: minsAgo(4800),
+    },
+  ];
+  private promptSuggestionListeners = new Map<string, Set<(suggestion: PromptSuggestion | null) => void>>();
   private threadGroupsEnabled = true;
   private configListeners = new Set<(config: ServerConfigSnapshot) => void>();
   private archivedThreads: ThreadShell[] = [];
@@ -767,6 +807,7 @@ export class DemoBackend implements BackendAdapter {
     this.terminalListeners.clear();
     this.previewListeners.clear();
     this.metadataListeners.clear();
+    this.promptSuggestionListeners.clear();
   }
 
   async getUsageSummary(days: number): Promise<UsageSummary> {
@@ -914,6 +955,7 @@ export class DemoBackend implements BackendAdapter {
         projects: this.projects,
         threads: this.threads,
         archivedThreads: this.archivedThreads,
+        olderSettled: this.buildOlderSettledInfo(),
       },
     });
     onEvent({ kind: "archive.snapshot", threads: this.archivedThreads });
@@ -1120,6 +1162,163 @@ export class DemoBackend implements BackendAdapter {
 
   async stopThread(threadId: string): Promise<void> {
     this.patchThread(threadId, { status: "idle", activeRunId: null });
+    this.emitPromptSuggestion(threadId);
+  }
+
+  async snoozeThread(threadId: string, snoozedUntil: string): Promise<void> {
+    this.patchThread(threadId, { snoozedUntil, snoozedAt: new Date().toISOString() });
+  }
+
+  async unsnoozeThread(threadId: string): Promise<void> {
+    this.patchThread(threadId, { snoozedUntil: null, snoozedAt: null });
+  }
+
+  async setAutoSettle(threadId: string, enabled: boolean): Promise<void> {
+    this.patchThread(threadId, { autoSettleDisabledAt: enabled ? null : new Date().toISOString() });
+  }
+
+  async setThreadTag(threadId: string, tag: string, tagged: boolean): Promise<void> {
+    const clean = tag.trim();
+    if (!clean) return;
+    const thread = this.findThread(threadId);
+    if (!thread) return;
+    const current = new Set(thread.tags ?? []);
+    if (tagged) current.add(clean);
+    else current.delete(clean);
+    this.patchThread(threadId, { tags: [...current] });
+  }
+
+  async reorderQueuedRun(threadId: string, runId: string, beforeRunId: string | null): Promise<void> {
+    const runs = this.runsByThread.get(threadId) ?? [];
+    const queued = runs
+      .filter((r) => r.status === "queued")
+      .sort((a, b) => (a.queuePosition ?? a.ordinal) - (b.queuePosition ?? b.ordinal));
+    const moving = queued.find((r) => r.id === runId);
+    if (!moving) return;
+    const without = queued.filter((r) => r.id !== runId);
+    const targetIdx = beforeRunId ? without.findIndex((r) => r.id === beforeRunId) : -1;
+    const reordered =
+      targetIdx >= 0
+        ? [...without.slice(0, targetIdx), moving, ...without.slice(targetIdx)]
+        : [...without, moving];
+    const posMap = new Map(reordered.map((r, i) => [r.id, i + 1]));
+    const updatedRuns = runs.map((r) => {
+      const nextPos = posMap.get(r.id);
+      if (nextPos === undefined) return r;
+      const updated = { ...r, queuePosition: nextPos };
+      this.emitThread(threadId, { kind: "run.upserted", run: updated });
+      return updated;
+    });
+    this.runsByThread.set(threadId, updatedRuns);
+  }
+
+  async stopSubagent(threadId: string, _runId: string, subagentId: string): Promise<void> {
+    const list = this.itemsByThread.get(threadId) ?? [];
+    const idx = list.findIndex((item) => item.type === "subagent" && item.subagentId === subagentId);
+    if (idx < 0) return;
+    const existing = list[idx]!;
+    const stopped: TurnItem = { ...existing, status: "cancelled", updatedAt: new Date().toISOString() };
+    list[idx] = stopped;
+    this.emitThread(threadId, { kind: "item.upserted", item: stopped });
+  }
+
+  async forceStopThread(threadId: string): Promise<ForceStopThreadResult> {
+    this.patchThread(threadId, { status: "interrupted", activeRunId: null });
+    return { outcome: "released", sharedWithThreadIds: [] };
+  }
+
+  async getOlderSettledThreads(input: {
+    readonly before: { readonly settledAt: string; readonly threadId?: string };
+    readonly projectIds?: readonly string[];
+    readonly limit: number;
+  }): Promise<{
+    readonly threads: readonly ThreadShell[];
+    readonly counts: readonly OlderSettledCount[];
+  }> {
+    const projectFilter = input.projectIds?.length ? new Set(input.projectIds) : null;
+    const eligible = this.olderSettledThreads
+      .filter((t) => {
+        if (!t.settledAt) return false;
+        if (projectFilter && !projectFilter.has(t.projectId)) return false;
+        if (t.settledAt < input.before.settledAt) return true;
+        if (t.settledAt === input.before.settledAt && input.before.threadId) {
+          return t.id < input.before.threadId;
+        }
+        return false;
+      })
+      .sort((a, b) => (b.settledAt ?? "").localeCompare(a.settledAt ?? ""));
+    const page = eligible.slice(0, Math.max(1, input.limit));
+    const pageIds = new Set(page.map((t) => t.id));
+    this.olderSettledThreads = this.olderSettledThreads.filter((t) => !pageIds.has(t.id));
+    this.threads = [...this.threads, ...page];
+    const countsMap = new Map<string, number>();
+    for (const t of this.olderSettledThreads) {
+      if (t.settledAt) countsMap.set(t.projectId, (countsMap.get(t.projectId) ?? 0) + 1);
+    }
+    return {
+      threads: page,
+      counts: [...countsMap.entries()].map(([projectId, count]) => ({ projectId, count })),
+    };
+  }
+
+  subscribePromptSuggestion(
+    threadId: string,
+    onSuggestion: (suggestion: PromptSuggestion | null) => void,
+  ): () => void {
+    let set = this.promptSuggestionListeners.get(threadId);
+    if (!set) {
+      set = new Set();
+      this.promptSuggestionListeners.set(threadId, set);
+    }
+    set.add(onSuggestion);
+    onSuggestion(this.computeDemoSuggestion(threadId));
+    return () => {
+      set?.delete(onSuggestion);
+    };
+  }
+
+  async moveThreadWorkspace(
+    threadId: string,
+    target: ThreadWorkspaceDestination,
+  ): Promise<{ readonly projectId: string; readonly cwd: string }> {
+    let projectId = this.findThread(threadId)?.projectId ?? this.projects[0]?.id ?? "proj-vi3code";
+    let cwd = "/home/dev/projects/vi3code";
+    if (target.type === "project") {
+      projectId = target.projectId;
+      cwd = this.projects.find((p) => p.id === target.projectId)?.workspaceRoot ?? cwd;
+    } else if (target.type === "scratch") {
+      projectId = await this.ensureScratchProject();
+      cwd = "/home/dev/.t3/scratch";
+    } else if (target.type === "directory" || target.type === "project-directory") {
+      cwd = target.path;
+      const existing = this.projects.find((p) => p.workspaceRoot === target.path);
+      if (existing) {
+        projectId = existing.id;
+      } else if (target.type === "project-directory") {
+        await this.addProject(target.path);
+        projectId = this.projects[this.projects.length - 1]?.id ?? projectId;
+      }
+    }
+    this.patchThread(threadId, { projectId, worktreePath: null });
+    return { projectId, cwd };
+  }
+
+  async createProjectFromThread(threadId: string): Promise<{ readonly projectId: string }> {
+    const thread = this.findThread(threadId);
+    const title = thread?.title.split(/\s+/).slice(0, 3).join("-") || "thread-project";
+    const id = `proj-${Date.now().toString(36)}`;
+    const workspaceRoot = thread?.worktreePath || `/home/dev/projects/${title.toLowerCase().replace(/[^a-z0-9-]+/g, "-")}`;
+    const proj: ProjectShell = {
+      id,
+      title,
+      workspaceRoot,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    this.projects = [...this.projects, proj];
+    this.emitShell({ kind: "project.updated", project: proj });
+    if (thread) this.patchThread(threadId, { projectId: id });
+    return { projectId: id };
   }
 
   async answerSecretRequest(threadId: string, turnItemId: string, answer: Parameters<BackendAdapter["answerSecretRequest"]>[2]) {
@@ -1755,6 +1954,42 @@ export class DemoBackend implements BackendAdapter {
     );
   }
 
+  private buildOlderSettledInfo() {
+    if (this.olderSettledThreads.length === 0) return null;
+    const countsMap = new Map<string, number>();
+    let before = new Date().toISOString();
+    for (const t of this.olderSettledThreads) {
+      if (!t.settledAt) continue;
+      countsMap.set(t.projectId, (countsMap.get(t.projectId) ?? 0) + 1);
+      if (t.settledAt < before) before = t.settledAt;
+    }
+    // Use a cursor strictly newer than the oldest settled items so page 1 returns all of them.
+    const cutoff = new Date(
+      Math.max(...this.olderSettledThreads.map((t) => Date.parse(t.settledAt ?? "") || 0)) + 1000,
+    ).toISOString();
+    return {
+      before: cutoff,
+      asOfSequence: 1,
+      counts: [...countsMap.entries()].map(([projectId, count]) => ({ projectId, count })),
+    };
+  }
+
+  private computeDemoSuggestion(threadId: string): PromptSuggestion | null {
+    const thread = this.findThread(threadId);
+    if (!thread || (thread.status !== "idle" && thread.status !== "completed")) return null;
+    return {
+      runId: thread.latestRunId ?? `demo-run-${threadId}`,
+      text: "Run the test suite and summarize any edge cases left to cover",
+    };
+  }
+
+  private emitPromptSuggestion(threadId: string): void {
+    const set = this.promptSuggestionListeners.get(threadId);
+    if (!set) return;
+    const suggestion = this.computeDemoSuggestion(threadId);
+    for (const listener of set) listener(suggestion);
+  }
+
   private patchThread(threadId: string, patch: Partial<ThreadShell>): void {
     this.threads = this.threads.map((t) => (t.id === threadId ? { ...t, ...patch } : t));
     this.archivedThreads = this.archivedThreads.map((t) =>
@@ -1762,6 +1997,7 @@ export class DemoBackend implements BackendAdapter {
     );
     this.emitShell({ kind: "thread.patched", location: "active", threadId, patch });
     this.emitThread(threadId, { kind: "thread.updated", patch });
+    if ("status" in patch) this.emitPromptSuggestion(threadId);
   }
 
   private emitShell(event: ShellEvent): void {

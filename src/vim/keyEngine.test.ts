@@ -137,6 +137,9 @@ describe("pane bindings", () => {
     "d d": { type: "thread.archive" }, Enter: { type: "sidebar.openSelected" },
     l: { type: "fold.open" }, h: { type: "fold.close" },
     p: { type: "thread.pinToggle" }, s: { type: "thread.settleToggle" },
+    Z: { type: "thread.snoozeToggle" },
+    t: { type: "modal.open", modal: "thread-tags" },
+    P: { type: "modal.open", modal: "move-workspace" },
     M: { type: "sidebar.toggleViewMode" }, F: { type: "thread.fork" },
     u: { type: "thread.markUnread" }, D: { type: "thread.delete" },
     r: { type: "thread.rename" }, x: { type: "thread.archive" },
@@ -246,5 +249,22 @@ describe("Ex commands", () => {
   it("parses :group and :ungroup commands", () => {
     expect(parseExCommand(":group")).toEqual({ kind: "thread", action: "group" });
     expect(parseExCommand(":ungroup")).toEqual({ kind: "thread", action: "ungroup" });
+  });
+  it("parses snooze, wake, tag, untag, move-project, and force-stop commands", () => {
+    expect(parseExCommand(":snooze")).toEqual({ kind: "thread", action: "snooze", arg: "1h" });
+    expect(parseExCommand(":snooze 1h")).toEqual({ kind: "thread", action: "snooze", arg: "1h" });
+    expect(parseExCommand(":snooze 3h")).toEqual({ kind: "thread", action: "snooze", arg: "3h" });
+    expect(parseExCommand(":snooze tomorrow")).toEqual({ kind: "thread", action: "snooze", arg: "tomorrow" });
+    expect(parseExCommand(":snooze 1w")).toEqual({ kind: "thread", action: "snooze", arg: "1w" });
+    expect(parseExCommand(":snooze bad")).toEqual({ kind: "unknown", raw: ":snooze bad" });
+    expect(parseExCommand(":wake")).toEqual({ kind: "thread", action: "wake" });
+    expect(parseExCommand(":unsnooze")).toEqual({ kind: "thread", action: "wake" });
+    expect(parseExCommand(":tag bug")).toEqual({ kind: "thread", action: "tag", arg: "bug" });
+    expect(parseExCommand(":tag")).toEqual({ kind: "unknown", raw: ":tag" });
+    expect(parseExCommand(":untag bug")).toEqual({ kind: "thread", action: "untag", arg: "bug" });
+    expect(parseExCommand(":untag")).toEqual({ kind: "unknown", raw: ":untag" });
+    expect(parseExCommand(":move-project")).toEqual({ kind: "thread", action: "move-workspace" });
+    expect(parseExCommand(":move")).toEqual({ kind: "thread", action: "move-workspace" });
+    expect(parseExCommand(":force-stop")).toEqual({ kind: "thread", action: "force-stop" });
   });
 });

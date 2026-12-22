@@ -2,7 +2,7 @@ export type VimMode = "NORMAL" | "INSERT" | "COMMAND" | "SEARCH";
 export type PaneId = "sidebar" | "primary" | "secondary" | "inspector";
 export type InspectorTab = "diff" | "files" | "browser" | "terminal";
 export type ThemeId = "tokyo-night" | "catppuccin" | "gruvbox" | "obsidian";
-export type SidebarFilter = "all" | "active" | "running" | "attention" | "archived";
+export type SidebarFilter = "all" | "active" | "running" | "attention" | "snoozed" | "archived";
 export type SidebarViewMode = "tree" | "activity";
 
 export type VimAction =
@@ -31,6 +31,7 @@ export type VimAction =
   | { type: "thread.new"; worktree?: boolean }
   | { type: "thread.pinToggle" }
   | { type: "thread.settleToggle" }
+  | { type: "thread.snoozeToggle" }
   | { type: "thread.archive" }
   | { type: "thread.delete" }
   | { type: "thread.fork" }
@@ -68,7 +69,9 @@ export type VimAction =
         | "new-worktree"
         | "add-project"
         | "git-branch"
-        | "thread-search";
+        | "thread-search"
+        | "thread-tags"
+        | "move-workspace";
     }
   | { type: "thread.toggleInteractionMode" };
 

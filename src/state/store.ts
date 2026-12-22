@@ -11,6 +11,7 @@ import type {
   CheckpointRecord,
   ConnectionState,
   ModelSelection,
+  OlderSettledThreadsInfo,
   ProjectScript,
   ProjectShell,
   QueuedMessageView,
@@ -22,6 +23,7 @@ import type {
   ThreadRunRecord,
   ThreadShell,
   ThreadStreamEvent,
+  ThreadWorkspaceDestination,
   TurnItem,
   TurnItemAttachment,
 } from "../protocol/types";
@@ -36,7 +38,7 @@ import type {
 
 // A pane opened at the end follows newly rendered rows, including folded work.
 export const LATEST_ROW = Number.MAX_SAFE_INTEGER;
-export const SIDEBAR_FILTERS: readonly SidebarFilter[] = ["all", "active", "running", "attention", "archived"];
+export const SIDEBAR_FILTERS: readonly SidebarFilter[] = ["all", "active", "running", "attention", "snoozed", "archived"];
 
 export const RUNTIME_MODE_LABELS: Record<RuntimeMode, string> = {
   "full-access": "Full access",
@@ -68,7 +70,9 @@ export type ActiveModal =
   | "add-project"
   | "git-branch"
   | "thread-search"
-  | "thread-group";
+  | "thread-group"
+  | "move-workspace"
+  | "thread-tags";
 
 export interface ThreadGroupModalRequest {
   readonly mode: "assign" | "edit";
@@ -93,6 +97,8 @@ export interface WorkspaceState {
   readonly projects: ReadonlyArray<ProjectShell>;
   readonly threads: ReadonlyArray<ThreadShell>;
   readonly archivedThreads: ReadonlyArray<ThreadShell>;
+  readonly olderSettled: OlderSettledThreadsInfo | null;
+  readonly loadingOlderSettled: boolean;
   readonly projections: Readonly<Record<string, ThreadProjection>>;
   readonly threadFamilies: Readonly<Record<string, ReadonlyArray<ThreadShell>>>;
   readonly primaryThreadId: string | null;
@@ -123,6 +129,7 @@ export interface WorkspaceState {
   readonly inspectorGrepQuery: string;
   readonly browserPendingUrl: string | null;
   readonly activeModal: ActiveModal;
+  readonly modalTargetThreadId: string | null;
   readonly theme: ThemeId;
   readonly toasts: ReadonlyArray<ToastMessage>;
 }
@@ -550,6 +557,8 @@ class WorkspaceStore {
       projects: [],
       threads: [],
       archivedThreads: [],
+      olderSettled: null,
+      loadingOlderSettled: false,
       projections: {},
       threadFamilies: {},
       primaryThreadId: route.primary,
@@ -580,6 +589,7 @@ class WorkspaceStore {
       inspectorGrepQuery: "",
       browserPendingUrl: null,
       activeModal: null,
+      modalTargetThreadId: null,
       theme,
       toasts: [],
     };
@@ -711,6 +721,8 @@ class WorkspaceStore {
       projects: [],
       threads: [],
       archivedThreads: [],
+      olderSettled: null,
+      loadingOlderSettled: false,
       projections: {},
       threadFamilies: {},
     });
@@ -775,6 +787,7 @@ class WorkspaceStore {
     this.pendingResync.clear();
     this.backend?.disconnect();
     this.backend = null;
+    this.setState({ olderSettled: null, loadingOlderSettled: false });
   }
 
   private handleShellEvent(event: ShellEvent): void {
@@ -797,7 +810,7 @@ class WorkspaceStore {
     }
 
     if (event.kind === "snapshot") {
-      const { projects, threads, archivedThreads } = event.snapshot;
+      const { projects, threads, archivedThreads, olderSettled } = event.snapshot;
       this.setState((prev) => {
         const active = new Set(threads.map((t) => t.id));
         const nextArchived = (archivedThreads.length > 0 ? archivedThreads : prev.archivedThreads)
@@ -821,6 +834,7 @@ class WorkspaceStore {
           projects,
           threads,
           archivedThreads: nextArchived,
+          olderSettled: olderSettled ?? null,
           primaryThreadId,
           secondaryThreadId,
         };
@@ -1506,10 +1520,11 @@ class WorkspaceStore {
     this.setState({ liveUsage });
   }
 
-  setActiveModal(activeModal: ActiveModal): void {
+  setActiveModal(activeModal: ActiveModal, targetThreadId?: string | null): void {
     this.setState((prev) => ({
       ...prev,
       activeModal,
+      modalTargetThreadId: activeModal === null ? null : (targetThreadId !== undefined ? targetThreadId : prev.modalTargetThreadId),
       ...(activeModal !== "thread-group" ? { groupModalRequest: null } : {}),
       ...(activeModal !== "new-thread" && activeModal !== "new-worktree" ? { newThreadGroup: null } : {}),
     }));
@@ -1632,6 +1647,224 @@ class WorkspaceStore {
       this.pushToast("Stop requested", "info");
     } catch (err) {
       this.pushToast(`Stop failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+    }
+  }
+
+  private patchThreadLocal(threadId: string, patch: Partial<ThreadShell>): void {
+    this.setState((prev) => {
+      const patchList = (list: ReadonlyArray<ThreadShell>) =>
+        list.map((t) => (t.id === threadId ? { ...t, ...patch } : t));
+      const existingProj = prev.projections[threadId];
+      const projections = existingProj
+        ? {
+            ...prev.projections,
+            [threadId]: { ...existingProj, thread: { ...existingProj.thread, ...patch } },
+          }
+        : prev.projections;
+      return {
+        ...prev,
+        threads: patchList(prev.threads),
+        archivedThreads: patchList(prev.archivedThreads),
+        projections,
+      };
+    });
+  }
+
+  async snoozeThread(threadId: string, snoozedUntil: string): Promise<void> {
+    const backend = this.backend;
+    if (!backend?.snoozeThread) return;
+    const prev = this.getThreadById(threadId);
+    const prevPatch = prev ? { snoozedUntil: prev.snoozedUntil ?? null, snoozedAt: prev.snoozedAt ?? null } : null;
+    this.patchThreadLocal(threadId, { snoozedUntil, snoozedAt: new Date().toISOString() });
+    try {
+      await backend.snoozeThread(threadId, snoozedUntil);
+      this.pushToast("Thread snoozed", "success");
+    } catch (err) {
+      if (prevPatch) this.patchThreadLocal(threadId, prevPatch);
+      this.pushToast(`Snooze failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+    }
+  }
+
+  async unsnoozeThread(threadId: string): Promise<void> {
+    const backend = this.backend;
+    if (!backend?.unsnoozeThread) return;
+    const prev = this.getThreadById(threadId);
+    const prevPatch = prev ? { snoozedUntil: prev.snoozedUntil ?? null, snoozedAt: prev.snoozedAt ?? null } : null;
+    this.patchThreadLocal(threadId, { snoozedUntil: null, snoozedAt: null });
+    try {
+      await backend.unsnoozeThread(threadId);
+      this.pushToast("Thread woken up", "success");
+    } catch (err) {
+      if (prevPatch) this.patchThreadLocal(threadId, prevPatch);
+      this.pushToast(`Unsnooze failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+    }
+  }
+
+  async setAutoSettle(threadId: string, enabled: boolean): Promise<void> {
+    const backend = this.backend;
+    if (!backend?.setAutoSettle) return;
+    const prev = this.getThreadById(threadId);
+    const prevVal = prev?.autoSettleDisabledAt ?? null;
+    this.patchThreadLocal(threadId, { autoSettleDisabledAt: enabled ? null : new Date().toISOString() });
+    try {
+      await backend.setAutoSettle(threadId, enabled);
+      this.pushToast(enabled ? "Auto-settle enabled" : "Auto-settle paused", "success");
+    } catch (err) {
+      this.patchThreadLocal(threadId, { autoSettleDisabledAt: prevVal });
+      this.pushToast(`Auto-settle update failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+    }
+  }
+
+  async setThreadTag(threadId: string, tag: string, tagged: boolean): Promise<void> {
+    const backend = this.backend;
+    const clean = tag.trim();
+    if (!backend?.setThreadTag || !clean) return;
+    const prev = this.getThreadById(threadId);
+    const prevTags = prev?.tags ?? [];
+    const nextSet = new Set(prevTags);
+    if (tagged) nextSet.add(clean);
+    else nextSet.delete(clean);
+    this.patchThreadLocal(threadId, { tags: [...nextSet] });
+    try {
+      await backend.setThreadTag(threadId, clean, tagged);
+    } catch (err) {
+      this.patchThreadLocal(threadId, { tags: prevTags });
+      this.pushToast(`Tag update failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+    }
+  }
+
+  async reorderQueuedRun(threadId: string, runId: string, beforeRunId: string | null): Promise<void> {
+    const backend = this.backend;
+    if (!backend?.reorderQueuedRun) return;
+    try {
+      await backend.reorderQueuedRun(threadId, runId, beforeRunId);
+    } catch (err) {
+      this.pushToast(`Reorder queue failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+    }
+  }
+
+  async stopSubagent(threadId: string, runId: string, subagentId: string): Promise<void> {
+    const backend = this.backend;
+    if (!backend?.stopSubagent) return;
+    try {
+      await backend.stopSubagent(threadId, runId, subagentId);
+      this.pushToast("Subagent stop requested", "info");
+    } catch (err) {
+      this.pushToast(`Stop subagent failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+    }
+  }
+
+  async forceStopThread(threadId: string, runId?: string): Promise<void> {
+    const backend = this.backend;
+    if (!backend?.forceStopThread) return;
+    try {
+      const result = await backend.forceStopThread(threadId, runId);
+      if (result.outcome === "killed") {
+        this.pushToast("Force stopped thread process", "success");
+      } else if (result.outcome === "shared") {
+        const count = result.sharedWithThreadIds.length;
+        this.pushToast(`Session shared with ${count} other thread${count === 1 ? "" : "s"}`, "warning");
+      } else if (result.outcome === "releasing") {
+        this.pushToast("Releasing unresponsive thread session…", "info");
+      } else {
+        this.pushToast("Released thread session", "success");
+      }
+    } catch (err) {
+      this.pushToast(`Force stop failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+    }
+  }
+
+  async loadOlderSettledThreads(projectId?: string): Promise<void> {
+    const backend = this.backend;
+    const info = this.state.olderSettled;
+    if (!backend?.getOlderSettledThreads || !info || this.state.loadingOlderSettled) return;
+    const loadedSettled = this.state.threads
+      .filter((t) => Boolean(t.settledAt) && (!projectId || t.projectId === projectId))
+      .sort((a, b) => (a.settledAt ?? "").localeCompare(b.settledAt ?? "") || a.id.localeCompare(b.id));
+    const oldest = loadedSettled[0];
+    const before =
+      oldest?.settledAt && oldest.settledAt <= info.before
+        ? { settledAt: oldest.settledAt, threadId: oldest.id }
+        : { settledAt: info.before };
+    this.setState({ loadingOlderSettled: true });
+    try {
+      const result = await backend.getOlderSettledThreads({
+        before,
+        ...(projectId ? { projectIds: [projectId] } : {}),
+        limit: 25,
+      });
+      if (this.backend !== backend) return;
+      this.setState((prev) => {
+        const seen = new Set([...prev.threads.map((t) => t.id), ...prev.archivedThreads.map((t) => t.id)]);
+        const added = result.threads.filter((t) => !seen.has(t.id));
+        const threads = added.length > 0 ? [...prev.threads, ...added] : prev.threads;
+        const currentInfo = prev.olderSettled;
+        let nextOlderSettled: OlderSettledThreadsInfo | null = null;
+        if (currentInfo) {
+          const nextCounts = projectId
+            ? currentInfo.counts
+                .map((c) => {
+                  if (c.projectId !== projectId) return c;
+                  const updated = result.counts.find((r) => r.projectId === projectId);
+                  return updated ?? { projectId, count: 0 };
+                })
+                .filter((c) => c.count > 0)
+            : result.counts.filter((c) => c.count > 0);
+          if (nextCounts.length > 0) {
+            const oldestAdded = !projectId
+              ? added
+                  .map((t) => t.settledAt)
+                  .filter((v): v is string => typeof v === "string")
+                  .sort()[0]
+              : undefined;
+            nextOlderSettled = {
+              ...currentInfo,
+              before: oldestAdded && oldestAdded < currentInfo.before ? oldestAdded : currentInfo.before,
+              counts: nextCounts,
+            };
+          }
+        }
+        return {
+          ...prev,
+          threads,
+          olderSettled: nextOlderSettled,
+          loadingOlderSettled: false,
+        };
+      });
+    } catch (err) {
+      if (this.backend !== backend) return;
+      this.setState({ loadingOlderSettled: false });
+      this.pushToast(`Could not load older settled threads: ${err instanceof Error ? err.message : String(err)}`, "error");
+    }
+  }
+
+  async moveThreadWorkspace(threadId: string, target: ThreadWorkspaceDestination): Promise<void> {
+    const backend = this.backend;
+    if (!backend?.moveThreadWorkspace) return;
+    try {
+      const moved = await backend.moveThreadWorkspace(threadId, target);
+      if (this.backend !== backend) return;
+      if (moved.projectId) {
+        this.patchThreadLocal(threadId, { projectId: moved.projectId, worktreePath: null });
+      }
+      this.pushToast("Moved thread workspace", "success");
+    } catch (err) {
+      this.pushToast(`Move workspace failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+    }
+  }
+
+  async createProjectFromThread(threadId: string): Promise<void> {
+    const backend = this.backend;
+    if (!backend?.createProjectFromThread) return;
+    try {
+      const created = await backend.createProjectFromThread(threadId);
+      if (this.backend !== backend) return;
+      if (created.projectId) {
+        this.patchThreadLocal(threadId, { projectId: created.projectId });
+      }
+      this.pushToast("Created project from thread", "success");
+    } catch (err) {
+      this.pushToast(`Create project failed: ${err instanceof Error ? err.message : String(err)}`, "error");
     }
   }
 

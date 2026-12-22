@@ -4,7 +4,7 @@ export type ParsedCommand =
   | { kind: "new"; title?: string; worktree: boolean }
   | { kind: "split"; action: "vsplit" | "close" | "zen" }
   | { kind: "inspector"; tab: InspectorTab | "close" }
-  | { kind: "thread"; action: "archive" | "settle" | "unsettle" | "pin" | "stop" | "rename" | "fork" | "delete" | "unread" | "group" | "ungroup"; arg?: string }
+  | { kind: "thread"; action: "archive" | "settle" | "unsettle" | "pin" | "stop" | "force-stop" | "rename" | "fork" | "delete" | "unread" | "group" | "ungroup" | "snooze" | "wake" | "tag" | "untag" | "move-workspace"; arg?: string }
   | { kind: "browser"; url?: string }
   | { kind: "grep"; query?: string }
   | { kind: "project"; action: "add"; path?: string }
@@ -52,7 +52,13 @@ const definitions: [string, string, string][] = [
   ["settle", "", "Mark thread settled"],
   ["unsettle", "", "Mark thread unsettled"],
   ["pin", "", "Toggle pin"],
+  ["snooze", "[1h|3h|tomorrow|1w]", "Snooze thread (default 1h)"],
+  ["wake unsnooze", "", "Wake snoozed thread"],
+  ["tag", "<name>", "Add tag to thread"],
+  ["untag", "<name>", "Remove tag from thread"],
+  ["move-project move", "", "Move thread to another project"],
   ["stop", "", "Stop thread"],
+  ["force-stop", "", "Force stop thread process"],
   ["rename", "<title>", "Rename thread"],
   ["group", "", "Add or move thread to a group"],
   ["ungroup", "", "Remove thread from its group"],
@@ -111,6 +117,16 @@ export function parseExCommand(raw: string): ParsedCommand {
       return { kind: "git", action: "commit", ...(arg && { message: arg }) };
     case "rename":
       return arg ? { kind: "thread", action: "rename", arg } : unknown;
+    case "snooze": {
+      if (!arg) return { kind: "thread", action: "snooze", arg: "1h" };
+      const preset = arg.toLowerCase();
+      return preset === "1h" || preset === "3h" || preset === "tomorrow" || preset === "1w"
+        ? { kind: "thread", action: "snooze", arg: preset }
+        : unknown;
+    }
+    case "tag":
+    case "untag":
+      return arg ? { kind: "thread", action: command, arg } : unknown;
     case "model":
       return arg ? { kind: "model", query: arg } : { kind: "model" };
     case "connect":
@@ -148,9 +164,13 @@ export function parseExCommand(raw: string): ParsedCommand {
     case "unsettle":
     case "pin":
     case "stop":
+    case "force-stop":
+    case "wake":
     case "group":
     case "ungroup":
       return { kind: "thread", action: command };
+    case "move-project":
+      return { kind: "thread", action: "move-workspace" };
     case "plan":
     case "default":
       return { kind: "mode", mode: command };

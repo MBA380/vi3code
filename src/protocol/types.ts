@@ -394,7 +394,37 @@ export interface ThreadShell {
   readonly activeOrderAt?: string | null;
   readonly lastVisitedAt?: string | null;
   readonly deletedAt?: string | null;
-  readonly tags?: ReadonlyArray<string>;
+  readonly snoozedUntil?: string | null;
+  readonly snoozedAt?: string | null;
+  readonly autoSettleDisabledAt?: string | null;
+  readonly tags?: readonly string[];
+}
+
+export interface OlderSettledCount {
+  readonly projectId: string;
+  readonly count: number;
+}
+
+export interface OlderSettledThreadsInfo {
+  readonly before: string;
+  readonly asOfSequence: number;
+  readonly counts: readonly OlderSettledCount[];
+}
+
+export interface PromptSuggestion {
+  readonly runId: string;
+  readonly text: string;
+}
+
+export type ThreadWorkspaceDestination =
+  | { readonly type: "project"; readonly projectId: string }
+  | { readonly type: "scratch" }
+  | { readonly type: "directory"; readonly path: string }
+  | { readonly type: "project-directory"; readonly path: string };
+
+export interface ForceStopThreadResult {
+  readonly outcome: "killed" | "released" | "releasing" | "shared";
+  readonly sharedWithThreadIds: readonly string[];
 }
 
 export type TurnItemStatus =
@@ -829,6 +859,7 @@ export interface ShellSnapshot {
   readonly projects: ReadonlyArray<ProjectShell>;
   readonly threads: ReadonlyArray<ThreadShell>;
   readonly archivedThreads: ReadonlyArray<ThreadShell>;
+  readonly olderSettled?: OlderSettledThreadsInfo | null;
 }
 
 export type ShellEvent =
@@ -1071,6 +1102,30 @@ export interface BackendAdapter extends DetailsBackend {
     },
   ): Promise<void>;
   stopThread(threadId: string, activeRunId?: string | null): Promise<void>;
+  snoozeThread?(threadId: string, snoozedUntil: string): Promise<void>;
+  unsnoozeThread?(threadId: string): Promise<void>;
+  setAutoSettle?(threadId: string, enabled: boolean): Promise<void>;
+  setThreadTag?(threadId: string, tag: string, tagged: boolean): Promise<void>;
+  reorderQueuedRun?(threadId: string, runId: string, beforeRunId: string | null): Promise<void>;
+  stopSubagent?(threadId: string, runId: string, subagentId: string): Promise<void>;
+  forceStopThread?(threadId: string, runId?: string): Promise<ForceStopThreadResult>;
+  getOlderSettledThreads?(input: {
+    readonly before: { readonly settledAt: string; readonly threadId?: string };
+    readonly projectIds?: readonly string[];
+    readonly limit: number;
+  }): Promise<{
+    readonly threads: readonly ThreadShell[];
+    readonly counts: readonly OlderSettledCount[];
+  }>;
+  subscribePromptSuggestion?(
+    threadId: string,
+    onSuggestion: (suggestion: PromptSuggestion | null) => void,
+  ): () => void;
+  moveThreadWorkspace?(
+    threadId: string,
+    target: ThreadWorkspaceDestination,
+  ): Promise<{ readonly projectId: string; readonly cwd: string }>;
+  createProjectFromThread?(threadId: string): Promise<{ readonly projectId: string }>;
   promoteQueuedMessage?(threadId: string, queuedRunId: string, targetRunId: string): Promise<void>;
   startQueuedRun?(threadId: string, runId: string): Promise<void>;
   editQueuedRun?(

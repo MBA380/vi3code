@@ -14,6 +14,7 @@ import {
 } from "./DetailWidgets";
 import React, { useMemo, useState } from "react";
 import {
+  BellOff,
   Bot,
   SlidersHorizontal,
   X,
@@ -22,6 +23,7 @@ import {
   ChevronDown,
   ChevronRight,
   Circle,
+  Clock,
   Copy,
   ExternalLink,
   FolderOpen,
@@ -49,6 +51,7 @@ import type {
   ThreadShell,
 } from "../protocol/types";
 import { isThreadRunning, workspaceStore } from "../state/store";
+import { formatSnoozeRemaining, isThreadSnoozed } from "./Sidebar";
 
 const ACTIVE_RUN_STATUSES = new Set<string>(["queued", "preparing", "starting", "running", "waiting"]);
 const isRunActive = (run: ThreadRunRecord) => ACTIVE_RUN_STATUSES.has(run.status);
@@ -973,6 +976,42 @@ export const ThreadContextRail: React.FC<ThreadContextRailProps> = ({
         )}
       </div>
       <div className="vi-details-body">
+        {isThreadSnoozed(thread) && (
+          <div className="flex items-center gap-2 px-2 py-1.5 mb-1.5 rounded-lg border border-[var(--amber)]/35 bg-[var(--amber)]/10 text-[11.5px]">
+            <Clock className="w-3.5 h-3.5 text-[var(--amber)] shrink-0" />
+            <span className="text-[var(--text-primary)] truncate flex-1">
+              Snoozed · {formatSnoozeRemaining(thread.snoozedUntil!)}
+            </span>
+            <button
+              type="button"
+              onClick={() => void workspaceStore.unsnoozeThread(thread.id)}
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--bg-panel)] border border-[var(--border)] text-[10.5px] font-mono text-[var(--text-primary)] hover:border-[var(--accent)] hover:text-[var(--accent)] cursor-pointer shrink-0"
+            >
+              <BellOff className="w-2.5 h-2.5" />
+              Wake
+            </button>
+          </div>
+        )}
+        <div className="flex flex-wrap items-center gap-1 px-1 mb-1.5">
+          {(thread.tags ?? []).map((tag) => (
+            <button
+              key={tag}
+              type="button"
+              onClick={() => workspaceStore.setActiveModal("thread-tags", thread.id)}
+              className="px-1.5 py-0.5 rounded bg-[var(--bg-panel)] border border-[var(--border)] text-[10.5px] font-mono text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--accent)] cursor-pointer"
+            >
+              #{tag}
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={() => workspaceStore.setActiveModal("thread-tags", thread.id)}
+            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-dashed border-[var(--border)] text-[10.5px] font-mono text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--accent)] cursor-pointer"
+          >
+            <Tag className="w-2.5 h-2.5" />
+            <span>+ Tag</span>
+          </button>
+        </div>
         {order.map((id) => (
           <div key={id} data-block={id} data-group={sectionGroup(id)}>
             {blocks[id]}

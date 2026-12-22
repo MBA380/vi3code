@@ -4,11 +4,14 @@ import { createPortal } from "react-dom";
 import {
   AlertCircle,
   Archive,
+  BellOff,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Clock,
   ExternalLink,
   FolderGit2,
+  FolderInput,
   FolderPlus,
   GitBranch,
   GitPullRequest,
@@ -27,16 +30,17 @@ import {
   SlidersHorizontal,
   SplitSquareHorizontal,
   SquarePen,
+  Tag,
   Ungroup,
 } from "lucide-react";
 import { orderKeyForTimestamp, orderKeysBetween } from "../protocol/orderKeys";
 import { getThreadGroupTint } from "../protocol/threadGroups";
-import type { ProjectShell, ThreadGroup, ThreadShell } from "../protocol/types";
+import type { OlderSettledThreadsInfo, ProjectShell, ThreadGroup, ThreadShell } from "../protocol/types";
 import { SIDEBAR_FILTERS, isThreadAttention, isThreadRunning, workspaceStore } from "../state/store";
 import type { SidebarFilter, SidebarViewMode } from "../vim/types";
 import { ThreadGroupBadgeIcon } from "./ThreadGroupModal";
 
-export type SidebarSection = "pinned" | "active" | "working" | "settled" | "archived" | "tree";
+export type SidebarSection = "pinned" | "active" | "working" | "snoozed" | "settled" | "archived" | "tree";
 
 export type SidebarRow =
   | { readonly kind: "project"; readonly project: ProjectShell; readonly count: number }
@@ -54,7 +58,7 @@ export type SidebarRow =
     }
   | {
       readonly kind: "shelf";
-      readonly shelf: "working" | "settled";
+      readonly shelf: "working" | "snoozed" | "settled";
       readonly label: string;
       readonly count: number;
       readonly open: boolean;
@@ -89,6 +93,36 @@ export function isListedSidebarThread(thread: ThreadShell): boolean {
 export function isSidebarWorkingThread(thread: ThreadShell): boolean {
   if (thread.pendingRuntimeRequest || thread.status === "waiting") return false;
   return isThreadRunning(thread);
+}
+
+export function isThreadSnoozed(thread: ThreadShell, nowMs = Date.now()): boolean {
+  if (!thread.snoozedUntil) return false;
+  const until = Date.parse(thread.snoozedUntil);
+  return Number.isFinite(until) && until > nowMs;
+}
+
+export function formatSnoozeRemaining(until: string, nowMs = Date.now()): string {
+  const target = Date.parse(until);
+  if (!Number.isFinite(target)) return "";
+  const diffMs = target - nowMs;
+  if (diffMs <= 0) return "now";
+  const mins = Math.max(1, Math.ceil(diffMs / 60_000));
+  if (mins < 60) return `${mins}m`;
+  const hrs = Math.round(mins / 60);
+  if (hrs < 24) return `${hrs}h`;
+  const days = Math.round(hrs / 24);
+  if (days < 14) return `${days}d`;
+  return `${Math.round(days / 7)}w`;
+}
+
+export function computeSnoozeUntil(preset: "1h" | "3h" | "tomorrow" | "1w", nowMs = Date.now()): string {
+  if (preset === "1h") return new Date(nowMs + 3_600_000).toISOString();
+  if (preset === "3h") return new Date(nowMs + 3 * 3_600_000).toISOString();
+  if (preset === "1w") return new Date(nowMs + 7 * 86_400_000).toISOString();
+  const d = new Date(nowMs);
+  d.setDate(d.getDate() + 1);
+  d.setHours(9, 0, 0, 0);
+  return d.toISOString();
 }
 
 function parseMs(iso?: string | null): number {
@@ -181,19 +215,23 @@ export function buildSidebarRows(
   threadGroupsEnabled = false,
   collapsedGroups: Readonly<Record<string, boolean>> = {},
   activeThreadId: string | null = null,
+  snoozedShelfOpen = false,
 ): { rows: SidebarRow[]; indexedThreads: ThreadShell[] } {
   const source = filter === "archived" ? archivedThreads : threads;
   const q = search.trim().toLowerCase();
   const projectMap = new Map(projects.map((p) => [p.id, p]));
+  const nowMs = Date.now();
 
   const listed = source.filter((t) => {
     if (!isListedSidebarThread(t)) return false;
     if (filter === "active" && t.settledAt) return false;
     if (filter === "running" && !isSidebarWorkingThread(t)) return false;
     if (filter === "attention" && !isThreadAttention(t)) return false;
+    if (filter === "snoozed" && !isThreadSnoozed(t, nowMs)) return false;
     if (q) {
       const projTitle = projectMap.get(t.projectId)?.title ?? "";
-      const hay = `${t.title} ${projTitle} ${t.branch ?? ""} ${t.modelSelection?.model ?? ""}`.toLowerCase();
+      const tagStr = (t.tags ?? []).join(" ");
+      const hay = `${t.title} ${projTitle} ${t.branch ?? ""} ${t.modelSelection?.model ?? ""} ${tagStr}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -266,8 +304,16 @@ export function buildSidebarRows(
   }
 
   // Dedicated filters and searches show matches at the top, even in a closed shelf.
-  if (filter === "archived" || filter === "running" || filter === "attention" || q) {
-    const sorted = [...listed].sort(filter === "archived" ? compareSettled : filter === "running" ? compareWorkingSend : compareActiveReturn);
+  if (filter === "archived" || filter === "running" || filter === "attention" || filter === "snoozed" || q) {
+    const sorted = [...listed].sort(
+      filter === "archived"
+        ? compareSettled
+        : filter === "running"
+          ? compareWorkingSend
+          : filter === "snoozed"
+            ? (a, b) => parseMs(a.snoozedUntil) - parseMs(b.snoozedUntil) || a.id.localeCompare(b.id)
+            : compareActiveReturn,
+    );
     const indexedThreads = sorted.slice(0, 9);
     const indexById = new Map(indexedThreads.map((t, idx) => [t.id, idx + 1]));
     return {
@@ -275,22 +321,34 @@ export function buildSidebarRows(
         kind: "thread" as const,
         thread: t,
         project: projectMap.get(t.projectId),
-        section: filter === "archived" ? "archived" : t.settledAt ? "settled" : isSidebarWorkingThread(t) ? "working" : "active",
+        section:
+          filter === "archived"
+            ? "archived"
+            : t.settledAt
+              ? "settled"
+              : isThreadSnoozed(t, nowMs)
+                ? "snoozed"
+                : isSidebarWorkingThread(t)
+                  ? "working"
+                  : "active",
         quickIndex: indexById.get(t.id) ?? null,
       })),
       indexedThreads,
     };
   }
 
-  // Default T3 Code Sidebar Partitioning: Pinned -> Active (Inbox) -> Working shelf -> Settled shelf
+  // Default T3 Code Sidebar Partitioning: Pinned -> Active (Inbox) -> Working shelf -> Snoozed shelf -> Settled shelf
   const pinned: ThreadShell[] = [];
   const active: ThreadShell[] = [];
   const working: ThreadShell[] = [];
+  const snoozed: ThreadShell[] = [];
   const settled: ThreadShell[] = [];
 
   for (const t of listed) {
     if (t.settledAt) {
       settled.push(t);
+    } else if (isThreadSnoozed(t, nowMs)) {
+      snoozed.push(t);
     } else if (t.pinnedAt) {
       pinned.push(t);
     } else if (prefs.sidebarWorkingShelfEnabled !== false && isSidebarWorkingThread(t)) {
@@ -303,6 +361,7 @@ export function buildSidebarRows(
   pinned.sort(comparePinned);
   active.sort(compareActiveReturn);
   working.sort(compareWorkingSend);
+  snoozed.sort((a, b) => parseMs(a.snoozedUntil) - parseMs(b.snoozedUntil) || a.id.localeCompare(b.id));
   settled.sort(compareSettled);
 
   const indexedThreads: ThreadShell[] = [];
@@ -408,6 +467,19 @@ export function buildSidebarRows(
     }
   }
 
+  if (snoozed.length > 0) {
+    rows.push({
+      kind: "shelf",
+      shelf: "snoozed",
+      label: "Snoozed",
+      count: snoozed.length,
+      open: snoozedShelfOpen,
+    });
+    if (snoozedShelfOpen) {
+      pushSectionThreads(snoozed, "snoozed");
+    }
+  }
+
   if (settled.length > 0 && filter !== "active") {
     rows.push({
       kind: "shelf",
@@ -485,7 +557,7 @@ function projectMonogram(project: ProjectShell | undefined): {
 }
 
 const filterLabels: Record<SidebarFilter, string> = {
-  all: "All threads", active: "Active", running: "Working", attention: "Needs attention", archived: "Archived",
+  all: "All threads", active: "Active", running: "Working", attention: "Needs attention", snoozed: "Snoozed", archived: "Archived",
 };
 
 interface SidebarProps {
@@ -505,6 +577,9 @@ interface SidebarProps {
   readonly rows: ReadonlyArray<SidebarRow>;
   readonly threadGroupsEnabled?: boolean;
   readonly groupTintEnabled?: boolean;
+  readonly olderSettled?: OlderSettledThreadsInfo | null;
+  readonly loadingOlderSettled?: boolean;
+  readonly onToggleSnoozedShelf?: () => void;
 }
 
 type SidebarContextMenuState =
@@ -552,7 +627,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   rows,
   threadGroupsEnabled = false,
   groupTintEnabled = false,
+  olderSettled = null,
+  loadingOlderSettled = false,
+  onToggleSnoozedShelf,
 }) => {
+  const remainingOlderSettled = (olderSettled?.counts ?? []).reduce((sum, c) => sum + c.count, 0);
   const asideRef = React.useRef<HTMLElement | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [contextMenu, setContextMenu] = useState<SidebarContextMenuState>(null);
@@ -900,7 +979,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
     const working = isSidebarWorkingThread(thread);
     const waiting = Boolean(thread.pendingRuntimeRequest || thread.status === "waiting");
     const attention = isThreadAttention(thread);
+    const snoozed = isThreadSnoozed(thread, nowMs);
     const settled = Boolean(thread.settledAt);
+    const tags = thread.tags ?? [];
     const mono = projectMonogram(row.project);
     const pr = thread.linkedPullRequest ?? thread.branchPullRequest;
     const ageMs = settled ? settledTimestampMs(thread) : activeReturnMs(thread);
@@ -1090,7 +1171,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <span className="truncate">{mono.title}</span>
 
           <div className="ml-auto flex items-center gap-1.5 shrink-0 font-mono text-[11px]">
-            {working ? (
+            {snoozed ? (
+              <span className="inline-flex items-center gap-1 text-[var(--amber)]">
+                <Clock className="w-3 h-3 shrink-0" />
+                <span>{formatSnoozeRemaining(thread.snoozedUntil!, nowMs)}</span>
+                <button
+                  type="button"
+                  title="Wake thread"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void workspaceStore.unsnoozeThread(thread.id);
+                  }}
+                  className="px-1 py-0 rounded bg-[var(--bg-status)] border border-[var(--border)] text-[10px] text-[var(--text-primary)] hover:border-[var(--accent)] hover:text-[var(--accent)] cursor-pointer"
+                >
+                  Wake
+                </button>
+              </span>
+            ) : working ? (
               <span className="inline-flex items-center gap-1 text-[var(--accent)]">
                 <LoaderCircle aria-label="Working" className="w-3 h-3 animate-spin shrink-0" />
                 <span><span className="hidden xl:inline">Working </span>{formatWorkingElapsed(thread, nowMs)}</span>
@@ -1129,6 +1226,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
         >
           {thread.title}
         </div>
+
+        {/* Optional Tags Row */}
+        {tags.length > 0 && (
+          <div className="mt-1 flex flex-wrap items-center gap-1">
+            {tags.slice(0, 3).map((tag) => (
+              <span
+                key={tag}
+                className="px-1.5 py-0 rounded bg-[var(--bg-status)] border border-[var(--border)] text-[var(--text-secondary)] text-[10px] font-mono truncate max-w-[110px]"
+              >
+                #{tag}
+              </span>
+            ))}
+            {tags.length > 3 && (
+              <span className="text-[10px] font-mono text-[var(--text-muted)]">
+                +{tags.length - 3}
+              </span>
+            )}
+          </div>
+        )}
 
         {/* Row 3: Host / Branch + Split / Provider / PR badges */}
         <div className="mt-1 flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] font-mono">
@@ -1475,7 +1591,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     e.stopPropagation();
                     workspaceStore.setActivePane("sidebar");
                     workspaceStore.setSidebarCursor(idx);
-                    workspaceStore.toggleSidebarShelf(row.shelf);
+                    if (row.shelf === "snoozed") onToggleSnoozedShelf?.();
+                    else workspaceStore.toggleSidebarShelf(row.shelf);
                   }}
                   className={`w-full flex items-center justify-between px-2 py-1.5 rounded-md text-[12px] font-medium transition-colors cursor-pointer ${
                     isSettledDrop
@@ -1485,7 +1602,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]/50"
                   }`}
                 >
-                  <span>{row.label}</span>
+                  <span className="inline-flex items-center gap-1.5">
+                    {row.shelf === "snoozed" && <BellOff className="w-3.5 h-3.5 shrink-0 opacity-75" />}
+                    <span>{row.label}</span>
+                  </span>
                   <span className="flex items-center gap-1.5 font-mono text-[11px]">
                     <span>{row.count}</span>
                     {row.open ? (
@@ -1505,6 +1625,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
             }
             return null;
           })}
+          {remainingOlderSettled > 0 &&
+            bottomRows.some((r) => r.kind === "shelf" && r.shelf === "settled" && r.open) && (
+              <button
+                type="button"
+                disabled={loadingOlderSettled}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void workspaceStore.loadOlderSettledThreads();
+                }}
+                className="w-full mt-1 px-2.5 py-1.5 rounded-md border border-dashed border-[var(--border)] text-[11px] font-mono text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-focus)] hover:bg-[var(--bg-hover)]/50 disabled:opacity-60 disabled:cursor-wait cursor-pointer transition-colors"
+              >
+                {loadingOlderSettled
+                  ? "Loading…"
+                  : `Load older settled (${remainingOlderSettled} more)`}
+              </button>
+            )}
         </div>
       )}
 
@@ -1582,10 +1718,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
         createPortal(
           <div
             role="menu"
-            className="fixed z-[130] w-52 rounded-xl border border-[var(--border)] bg-[var(--bg-panel)] text-[var(--text-primary)] shadow-2xl p-1 text-[12.5px]"
+            className="fixed z-[130] w-56 rounded-xl border border-[var(--border)] bg-[var(--bg-panel)] text-[var(--text-primary)] shadow-2xl p-1 text-[12.5px]"
             style={{
-              left: Math.min(contextMenu.x, Math.max(8, window.innerWidth - 216)),
-              top: Math.min(contextMenu.y, Math.max(8, window.innerHeight - 260)),
+              left: Math.min(contextMenu.x, Math.max(8, window.innerWidth - 232)),
+              top: Math.min(contextMenu.y, Math.max(8, window.innerHeight - 380)),
             }}
             onPointerDown={(e) => e.stopPropagation()}
           >
@@ -1674,6 +1810,103 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <CheckCircle2 size={13} className="text-[var(--text-muted)]" />
                   <span>{allSettled ? "Un-settle" : "Settle"}{suffix}</span>
                 </button>
+                {!multi && (
+                  <>
+                    <div className="my-1 border-t border-[var(--border)]" />
+                    {isThreadSnoozed(single) ? (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-hover)] cursor-pointer text-left"
+                        onClick={() => {
+                          setContextMenu(null);
+                          void workspaceStore.unsnoozeThread(single.id);
+                        }}
+                      >
+                        <BellOff size={13} className="text-[var(--amber)]" />
+                        <span>Wake thread</span>
+                      </button>
+                    ) : (
+                      <div className="px-2.5 py-1.5 flex items-center gap-1.5">
+                        <Clock size={13} className="text-[var(--text-muted)] shrink-0" />
+                        <span className="text-[11.5px] text-[var(--text-secondary)] mr-auto">Snooze</span>
+                        {(
+                          [
+                            ["1h", "1h", "1 hour"],
+                            ["3h", "3h", "3 hours"],
+                            ["tomorrow", "9am", "Tomorrow 9 AM"],
+                            ["1w", "1w", "1 week"],
+                          ] as const
+                        ).map(([preset, label, title]) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            title={`Snooze: ${title}`}
+                            className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border)] text-[10.5px] font-mono text-[var(--text-secondary)] hover:text-[var(--accent)] hover:border-[var(--accent)] cursor-pointer"
+                            onClick={() => {
+                              setContextMenu(null);
+                              void workspaceStore.snoozeThread(single.id, computeSnoozeUntil(preset));
+                            }}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-hover)] cursor-pointer text-left"
+                      onClick={() => {
+                        setContextMenu(null);
+                        void workspaceStore.setAutoSettle(single.id, Boolean(single.autoSettleDisabledAt));
+                      }}
+                    >
+                      <CheckCircle2
+                        size={13}
+                        className={single.autoSettleDisabledAt ? "text-[var(--text-muted)]" : "text-[var(--green)]"}
+                      />
+                      <span>Auto-settle: {single.autoSettleDisabledAt ? "Off" : "On"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-hover)] cursor-pointer text-left"
+                      onClick={() => {
+                        setContextMenu(null);
+                        workspaceStore.setActiveModal("thread-tags", single.id);
+                      }}
+                    >
+                      <Tag size={13} className="text-[var(--text-muted)]" />
+                      <span>Tags…</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-hover)] cursor-pointer text-left"
+                      onClick={() => {
+                        setContextMenu(null);
+                        workspaceStore.setActiveModal("move-workspace", single.id);
+                      }}
+                    >
+                      <FolderInput size={13} className="text-[var(--text-muted)]" />
+                      <span>Move to project…</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-hover)] cursor-pointer text-left"
+                      onClick={() => {
+                        setContextMenu(null);
+                        void workspaceStore.createProjectFromThread(single.id);
+                      }}
+                    >
+                      <FolderPlus size={13} className="text-[var(--text-muted)]" />
+                      <span>Create project from thread</span>
+                    </button>
+                    <div className="my-1 border-t border-[var(--border)]" />
+                  </>
+                )}
                 {!multi && (
                   <button
                     type="button"

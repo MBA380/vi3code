@@ -313,6 +313,116 @@ function SecretRequest({
   );
 }
 
+const ACTIVE_SUBAGENT_STATUSES = new Set([
+  "running",
+  "starting",
+  "working",
+  "in_progress",
+  "queued",
+]);
+
+function SubagentCard({
+  item,
+  threadId,
+  expanded,
+  onToggleExpand,
+  onOpenThread,
+}: {
+  item: Extract<TurnItem, { type: "subagent" }>;
+  threadId: string;
+  expanded: boolean;
+  onToggleExpand: () => void;
+  onOpenThread?: (id: string, split?: boolean) => void;
+}) {
+  const [stopping, setStopping] = React.useState(false);
+  const child = item.childThreadId;
+  const runId = item.runId;
+  const subagentId = item.subagentId;
+  const canStop =
+    ACTIVE_SUBAGENT_STATUSES.has(item.status) &&
+    Boolean(threadId && runId && subagentId);
+
+  return (
+    <>
+      <div className="flex gap-2 items-center w-full">
+        <button
+          type="button"
+          className="flex gap-2 items-center flex-1 min-w-0 text-left cursor-pointer"
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleExpand();
+          }}
+        >
+          {expanded ? <ChevronDown size={14} className="shrink-0" /> : <ChevronRight size={14} className="shrink-0" />}
+          <Bot size={14} className="shrink-0" />
+          <span className="truncate">{item.title || "Subagent"}</span>
+          <span className="bg-[var(--bg-elevated)] px-2 rounded-full shrink-0">
+            {item.driver || item.providerInstanceId || "agent"}
+          </span>
+          <span
+            className="ml-auto shrink-0"
+            style={{
+              color:
+                item.status === "completed"
+                  ? "var(--green)"
+                  : item.status === "failed"
+                    ? "var(--red)"
+                    : "var(--amber)",
+            }}
+          >
+            ● {item.status}
+          </span>
+        </button>
+        {canStop && runId && subagentId && (
+          <button
+            type="button"
+            title="Stop subagent"
+            aria-label="Stop subagent"
+            disabled={stopping}
+            onClick={(e) => {
+              e.stopPropagation();
+              setStopping(true);
+              void workspaceStore
+                .stopSubagent(threadId, runId, subagentId)
+                .finally(() => setStopping(false));
+            }}
+            className="inline-flex items-center gap-1 shrink-0 rounded border border-[var(--red)]/40 bg-[var(--red-soft)] px-2 py-0.5 text-[11px] text-[var(--red)] hover:opacity-90 cursor-pointer disabled:opacity-50"
+          >
+            <Square size={10} className="fill-current" />
+            {stopping ? "Stopping…" : "Stop"}
+          </button>
+        )}
+      </div>
+      <p className={expanded ? "whitespace-pre-wrap" : "truncate"}>
+        {item.prompt}
+      </p>
+      {item.progress && <p className="text-[var(--cyan)]">{item.progress}</p>}
+      {item.result && (
+        <p className={expanded ? "whitespace-pre-wrap" : "line-clamp-2"}>
+          {item.result}
+        </p>
+      )}
+      {child && (
+        <div className="flex gap-2">
+          {["Open Child Thread", "Open in Split"].map((label, i) => (
+            <button
+              type="button"
+              className={action}
+              key={label}
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenThread?.(child, !!i);
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+    </>
+  );
+}
+
 const statusPill =
   "rounded-full bg-[var(--bg-elevated)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]";
 
@@ -1113,59 +1223,14 @@ export const TurnItemCard: React.FC<TurnItemCardProps> = ({
     );
   }
   if (item.type === "subagent") {
-    const child = item.childThreadId;
     return card(
-      <>
-        <button
-          className="flex gap-2 items-center w-full"
-          onClick={onToggleExpand}
-        >
-          {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-          <Bot size={14} />
-          {item.title || "Subagent"}
-          <span className="bg-[var(--bg-elevated)] px-2 rounded-full">
-            {item.driver || item.providerInstanceId || "agent"}
-          </span>
-          <span
-            className="ml-auto"
-            style={{
-              color:
-                item.status === "completed"
-                  ? "var(--green)"
-                  : item.status === "failed"
-                    ? "var(--red)"
-                    : "var(--amber)",
-            }}
-          >
-            ● {item.status}
-          </span>
-        </button>
-        <p className={expanded ? "whitespace-pre-wrap" : "truncate"}>
-          {item.prompt}
-        </p>
-        {item.progress && <p className="text-[var(--cyan)]">{item.progress}</p>}
-        {item.result && (
-          <p className={expanded ? "whitespace-pre-wrap" : "line-clamp-2"}>
-            {item.result}
-          </p>
-        )}
-        {child && (
-          <div className="flex gap-2">
-            {["Open Child Thread", "Open in Split"].map((label, i) => (
-              <button
-                className={action}
-                key={label}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onOpenThread?.(child, !!i);
-                }}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        )}
-      </>,
+      <SubagentCard
+        item={item}
+        threadId={threadId}
+        expanded={expanded}
+        onToggleExpand={onToggleExpand}
+        onOpenThread={onOpenThread}
+      />,
     );
   }
   if (item.type === "dynamic_tool") {

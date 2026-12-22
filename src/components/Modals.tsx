@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   Check,
   ChevronUp,
+  FolderGit2,
   FolderPlus,
   GitBranch,
   Keyboard,
@@ -12,6 +13,7 @@ import {
   Search,
   Shield,
   Star,
+  Tag,
   X,
 } from "lucide-react";
 import type {
@@ -26,6 +28,7 @@ import type {
   ThreadGroup,
   ThreadSearchHit,
   ThreadShell,
+  ThreadWorkspaceDestination,
 } from "../protocol/types";
 import { ThreadGroupBadgeIcon } from "./ThreadGroupModal";
 import { detectDesktopBootstrap } from "../protocol/t3Connection";
@@ -1672,6 +1675,285 @@ export const GitBranchModal: React.FC<DialogProps & { readonly cwd: string }> = 
           </div>
         )}
       />
+    </ModalShell>
+  );
+};
+
+export const ThreadTagsModal: React.FC<{
+  readonly open: boolean;
+  readonly thread: ThreadShell | null;
+  readonly allThreads: ReadonlyArray<ThreadShell>;
+  readonly onClose: () => void;
+}> = ({ open, thread, allThreads, onClose }) => {
+  const [input, setInput] = useState("");
+  useEffect(() => {
+    setInput("");
+  }, [open, thread?.id]);
+  if (!open || !thread) return null;
+
+  const currentTags = thread.tags ?? [];
+  const currentSet = new Set(currentTags);
+  const suggestions = [...new Set(allThreads.flatMap((t) => t.tags ?? []))]
+    .filter((tag) => !currentSet.has(tag))
+    .sort((a, b) => a.localeCompare(b));
+
+  const addTag = (raw: string) => {
+    const clean = raw.trim().replace(/^#+/, "");
+    if (!clean) return;
+    void workspaceStore.setThreadTag(thread.id, clean, true);
+    setInput("");
+  };
+
+  return (
+    <ModalShell title="Thread tags" icon={<Tag size={15} className="text-[var(--accent)]" />} onClose={onClose}>
+      <div className="space-y-4 font-mono text-xs">
+        <p className="text-[var(--text-muted)] truncate">{thread.title}</p>
+
+        <form
+          className="flex gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            addTag(input);
+          }}
+        >
+          <input
+            autoFocus
+            type="text"
+            className={field}
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            placeholder="Add a tag (e.g. bug, follow-up)"
+          />
+          <button
+            type="submit"
+            disabled={!input.trim()}
+            className={`${pill} shrink-0 disabled:opacity-40`}
+          >
+            Add
+          </button>
+        </form>
+
+        <div className="space-y-1.5">
+          <div className="text-[11px] text-[var(--text-muted)]">Current tags</div>
+          {currentTags.length === 0 ? (
+            <p className="text-[var(--text-muted)]/75 text-[11px]">No tags yet.</p>
+          ) : (
+            <div className="flex flex-wrap gap-1.5">
+              {currentTags.map((tag) => (
+                <span
+                  key={tag}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[var(--accent-soft)] border border-[var(--accent)]/40 text-[var(--accent)] text-[11px]"
+                >
+                  <span>#{tag}</span>
+                  <button
+                    type="button"
+                    aria-label={`Remove tag ${tag}`}
+                    onClick={() => void workspaceStore.setThreadTag(thread.id, tag, false)}
+                    className="p-0.5 rounded hover:bg-[var(--bg-hover)] text-[var(--accent)]/80 hover:text-[var(--text-primary)] cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {suggestions.length > 0 && (
+          <div className="space-y-1.5 pt-2 border-t border-[var(--border)]">
+            <div className="text-[11px] text-[var(--text-muted)]">Quick add</div>
+            <div className="flex flex-wrap gap-1.5">
+              {suggestions.map((tag) => (
+                <button
+                  key={tag}
+                  type="button"
+                  onClick={() => addTag(tag)}
+                  className="px-2 py-1 rounded-md bg-[var(--bg-elevated)] border border-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--accent)] text-[11px] cursor-pointer transition-colors"
+                >
+                  + #{tag}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    </ModalShell>
+  );
+};
+
+export const MoveWorkspaceModal: React.FC<{
+  readonly open: boolean;
+  readonly thread: ThreadShell | null;
+  readonly projects: ReadonlyArray<ProjectShell>;
+  readonly onClose: () => void;
+}> = ({ open, thread, projects, onClose }) => {
+  const [cursor, setCursor] = useState(0);
+  const [customPath, setCustomPath] = useState("");
+  const [busy, setBusy] = useState(false);
+  const activeRef = useRef<HTMLButtonElement | null>(null);
+
+  const nonScratchProjects = projects.filter((p) => !isScratchProject(p));
+  type RowOption =
+    | { readonly kind: "project"; readonly project: ProjectShell; readonly target: ThreadWorkspaceDestination }
+    | { readonly kind: "scratch"; readonly target: ThreadWorkspaceDestination };
+  const options: RowOption[] = [
+    ...nonScratchProjects.map((project) => ({
+      kind: "project" as const,
+      project,
+      target: { type: "project", projectId: project.id } as const,
+    })),
+    { kind: "scratch" as const, target: { type: "scratch" } as const },
+  ];
+
+  useEffect(() => {
+    if (!open || !thread) return;
+    setCustomPath("");
+    setBusy(false);
+    const currentIdx = options.findIndex(
+      (opt) => opt.kind === "project" && opt.project.id === thread.projectId,
+    );
+    setCursor(currentIdx >= 0 ? currentIdx : 0);
+  }, [open, thread?.id]);
+
+  const clampedCursor = Math.min(cursor, Math.max(0, options.length - 1));
+  useEffect(() => {
+    if (!open) return;
+    activeRef.current?.scrollIntoView({ block: "nearest" });
+  }, [open, clampedCursor]);
+
+  if (!open || !thread) return null;
+
+  const move = async (target: ThreadWorkspaceDestination) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await workspaceStore.moveThreadWorkspace(thread.id, target);
+      onClose();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.nativeEvent.isComposing || e.target instanceof HTMLInputElement) return;
+    const step = pickerStep(e);
+    if (step && options.length > 0) {
+      e.preventDefault();
+      setCursor((clampedCursor + step + options.length) % options.length);
+    } else if (e.key === "Enter" && options[clampedCursor]) {
+      e.preventDefault();
+      void move(options[clampedCursor]!.target);
+    }
+  };
+
+  return (
+    <ModalShell
+      title="Move to project"
+      icon={<FolderGit2 size={15} className="text-[var(--accent)]" />}
+      onClose={onClose}
+    >
+      <div className="space-y-3 font-mono text-xs" onKeyDown={handleKeyDown}>
+        <p className="text-[var(--text-muted)] truncate">{thread.title}</p>
+
+        <div className="max-h-64 overflow-y-auto space-y-1">
+          {options.map((opt, idx) => {
+            const isCurrent =
+              opt.kind === "project"
+                ? opt.project.id === thread.projectId
+                : nonScratchProjects.every((p) => p.id !== thread.projectId);
+            const isActive = idx === clampedCursor;
+            return (
+              <button
+                key={opt.kind === "project" ? opt.project.id : "scratch"}
+                type="button"
+                ref={isActive ? activeRef : undefined}
+                disabled={busy}
+                onMouseEnter={() => setCursor(idx)}
+                onClick={() => void move(opt.target)}
+                className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left transition-colors cursor-pointer disabled:opacity-50 ${
+                  isActive
+                    ? "bg-[var(--bg-active)] ring-1 ring-[var(--border-focus)]"
+                    : "hover:bg-[var(--bg-hover)]"
+                }`}
+              >
+                {opt.kind === "project" ? (
+                  <ProjectBadge title={opt.project.title.trim()} />
+                ) : (
+                  <span className="w-6 h-6 rounded-md border border-dashed border-[var(--text-muted)]/60 shrink-0" />
+                )}
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[12.5px] font-medium text-[var(--text-primary)]">
+                    {opt.kind === "project" ? opt.project.title : "No project (Scratch)"}
+                  </span>
+                  {opt.kind === "project" && (
+                    <span className="block truncate text-[10.5px] text-[var(--text-muted)]">
+                      {opt.project.workspaceRoot}
+                    </span>
+                  )}
+                </span>
+                {isCurrent && (
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)] shrink-0">
+                    Current
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        <form
+          className="pt-2 border-t border-[var(--border)] flex gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const clean = customPath.trim();
+            if (!clean) return;
+            void move({ type: "directory", path: clean });
+          }}
+        >
+          <input
+            type="text"
+            className={field}
+            value={customPath}
+            onChange={(e) => setCustomPath(e.target.value)}
+            onKeyDown={(e) => {
+              const step = pickerStep(e);
+              if (step && options.length > 0) {
+                e.preventDefault();
+                setCursor((clampedCursor + step + options.length) % options.length);
+              }
+            }}
+            placeholder="Or move to directory path…"
+          />
+          <button
+            type="submit"
+            disabled={busy || !customPath.trim()}
+            className={`${pill} shrink-0 disabled:opacity-40`}
+          >
+            Move
+          </button>
+        </form>
+
+        <div className="pt-2 border-t border-[var(--border)] flex items-center justify-between gap-2">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                await workspaceStore.createProjectFromThread(thread.id);
+                onClose();
+              } finally {
+                setBusy(false);
+              }
+            }}
+            className={`${pill} inline-flex items-center gap-1.5`}
+          >
+            <FolderPlus size={13} />
+            <span>Create new project from this thread</span>
+          </button>
+          <span className="text-[10px] text-[var(--text-muted)]">↑ ↓ Enter</span>
+        </div>
+      </div>
     </ModalShell>
   );
 };

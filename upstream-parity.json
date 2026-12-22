@@ -13,6 +13,9 @@
       "attachments.delete",
       "orchestration.subscribeShell",
       "orchestration.getArchivedShellSnapshot",
+      "orchestration.getOlderSettledThreads",
+      "orchestration.forceStopThread",
+      "orchestration.subscribePromptSuggestion",
       "orchestration.subscribeThread",
       "orchestration.getThreadFamily",
       "orchestration.getThreadProjection",
@@ -37,6 +40,8 @@
       "projects.mutate",
       "projects.ensureScratch",
       "projects.createNew",
+      "projects.createFromThread",
+      "threads.moveWorkspace",
       "shell.openInEditor",
       "preview.list",
       "preview.open",
@@ -76,7 +81,6 @@
     ],
     "planned": {
       "Settled Pagination & Thread Search": [
-        "orchestration.getOlderSettledThreads",
         "orchestration.searchThread",
         "orchestration.searchThreadStream",
         "orchestration.getThreadTitles",
@@ -84,24 +88,18 @@
         "orchestration.getWorktreeThreadIds",
         "orchestration.getNativeChildWork"
       ],
-      "Force Stop & Prompt Suggestions": [
-        "orchestration.forceStopThread",
-        "orchestration.subscribePromptSuggestion"
-      ],
       "Per-Turn & Full Thread Diffs": [
         "orchestration.getFullThreadDiff",
         "orchestration.getTurnDiff",
         "review.getDiffFileContents"
       ],
       "Projects View, Move Workspace & Clone": [
-        "projects.createFromThread",
         "projects.listIgnoredFiles",
         "projects.writeFile",
         "projectClone.start",
         "projectClone.cancel",
         "projectClone.retry",
         "subscribeProjectClones",
-        "threads.moveWorkspace",
         "workspace.addTaskFolderRepository",
         "workspace.approveLayoutCommands",
         "workspace.layoutCommands",
@@ -166,11 +164,14 @@
       "queued-message.promote-to-steer",
       "queued-run.cancel",
       "queued-run.edit",
+      "queued-run.reorder",
       "queued-run.start",
       "run.interrupt",
       "runtime-request.respond",
+      "subagent.stop",
       "thread.active.reorder",
       "thread.archive",
+      "thread.auto-settle.set",
       "thread.create",
       "thread.delete",
       "thread.fork",
@@ -183,28 +184,21 @@
       "thread.pin.reorder",
       "thread.runtime-mode.set",
       "thread.settle",
+      "thread.snooze",
       "thread.stop",
+      "thread.tag.set",
       "thread.unarchive",
       "thread.unpin",
       "thread.unsettle",
+      "thread.unsnooze",
       "thread.user-input.dismiss",
       "thread.visit"
     ],
     "planned": {
-      "Snooze & Auto-Settle": [
-        "thread.snooze",
-        "thread.unsnooze",
-        "thread.auto-settle.set"
-      ],
       "Thread Tags, Tool Overrides & Workspace Move": [
-        "thread.tag.set",
         "thread.tool-overrides.set",
         "thread.workspace.move",
         "thread.project.adopt-folder"
-      ],
-      "Queue Reorder & Subagent Control": [
-        "queued-run.reorder",
-        "subagent.stop"
       ],
       "Pull Request & Issue Linking": [
         "thread.pull-request.link",

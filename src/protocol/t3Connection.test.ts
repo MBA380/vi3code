@@ -959,4 +959,272 @@ describe("T3LiveBackend", () => {
 
     store.getBackend()?.disconnect();
   });
+
+  it("decodes snooze, auto-settle, tags, and olderSettled in shell snapshots and patches", async () => {
+    const { store, chunk, shell } = await connectStore("#/thread/t1");
+    chunk(shell, {
+      kind: "snapshot",
+      snapshot: {
+        snapshotSequence: 12,
+        projects: [{ id: "p1", title: "app", workspaceRoot: "/repo" }],
+        threads: [
+          {
+            id: "t1",
+            projectId: "p1",
+            title: "Main",
+            status: "idle",
+            createdAt: "2026-01-01T00:00:00Z",
+            snoozedUntil: "2026-12-30T10:00:00Z",
+            snoozedAt: "2026-12-22T10:00:00Z",
+            autoSettleDisabledAt: "2026-12-21T08:00:00Z",
+            tags: ["bug", 123, "urgent"],
+          },
+        ],
+        archivedThreads: [],
+        olderSettled: {
+          before: "2026-12-01T00:00:00Z",
+          asOfSequence: 12,
+          counts: [
+            { projectId: "p1", count: 4 },
+            { projectId: "bad" },
+          ],
+        },
+      },
+    });
+
+    expect(store.getState().olderSettled).toEqual({
+      before: "2026-12-01T00:00:00Z",
+      asOfSequence: 12,
+      counts: [{ projectId: "p1", count: 4 }],
+    });
+    expect(store.getThreadById("t1")).toMatchObject({
+      snoozedUntil: "2026-12-30T10:00:00Z",
+      snoozedAt: "2026-12-22T10:00:00Z",
+      autoSettleDisabledAt: "2026-12-21T08:00:00Z",
+      tags: ["bug", "urgent"],
+    });
+
+    // Partial patch without snooze/tag fields must preserve existing values
+    chunk(shell, {
+      kind: "thread.patched",
+      location: "active",
+      threadId: "t1",
+      patch: { status: "running" },
+    });
+    expect(store.getThreadById("t1")).toMatchObject({
+      status: "running",
+      snoozedUntil: "2026-12-30T10:00:00Z",
+      autoSettleDisabledAt: "2026-12-21T08:00:00Z",
+      tags: ["bug", "urgent"],
+    });
+
+    // thread.upserted replaces with decoded fields and explicit null clears snooze
+    chunk(shell, {
+      kind: "thread.upserted",
+      location: "active",
+      thread: {
+        id: "t1",
+        projectId: "p1",
+        title: "Main",
+        status: "idle",
+        createdAt: "2026-01-01T00:00:00Z",
+        snoozedUntil: null,
+        snoozedAt: null,
+        autoSettleDisabledAt: null,
+        tags: ["done"],
+      },
+    });
+    expect(store.getThreadById("t1")).toMatchObject({
+      snoozedUntil: null,
+      snoozedAt: null,
+      autoSettleDisabledAt: null,
+      tags: ["done"],
+    });
+
+    // disconnect resets olderSettled
+    store.disconnect();
+    expect(store.getState().olderSettled).toBeNull();
+    expect(store.getState().loadingOlderSettled).toBe(false);
+  });
+
+  it("dispatches snooze, unsnooze, auto-settle, tag, queue reorder, and subagent stop commands", async () => {
+    const { backend, ws } = await connect();
+    const cmds = () => requestsFor(ws, "orchestration.dispatchCommand");
+
+    const p1 = backend.snoozeThread("t1", "2026-12-25T09:00:00Z");
+    expect(cmds().at(-1)?.payload).toMatchObject({
+      type: "thread.snooze",
+      commandId: expect.any(String),
+      threadId: "t1",
+      snoozedUntil: "2026-12-25T09:00:00Z",
+    });
+    complete(ws, cmds().at(-1)!.id, {});
+    await p1;
+
+    const p2 = backend.unsnoozeThread("t1");
+    expect(cmds().at(-1)?.payload).toMatchObject({
+      type: "thread.unsnooze",
+      commandId: expect.any(String),
+      threadId: "t1",
+      reason: "user",
+    });
+    complete(ws, cmds().at(-1)!.id, {});
+    await p2;
+
+    const p3 = backend.setAutoSettle("t1", false);
+    expect(cmds().at(-1)?.payload).toMatchObject({
+      type: "thread.auto-settle.set",
+      commandId: expect.any(String),
+      threadId: "t1",
+      enabled: false,
+    });
+    complete(ws, cmds().at(-1)!.id, {});
+    await p3;
+
+    const p4 = backend.setThreadTag("t1", "  priority  ", true);
+    expect(cmds().at(-1)?.payload).toMatchObject({
+      type: "thread.tag.set",
+      commandId: expect.any(String),
+      threadId: "t1",
+      tag: "priority",
+      tagged: true,
+    });
+    complete(ws, cmds().at(-1)!.id, {});
+    await p4;
+
+    const p5 = backend.reorderQueuedRun("t1", "run-2", "run-1");
+    expect(cmds().at(-1)?.payload).toMatchObject({
+      type: "queued-run.reorder",
+      commandId: expect.any(String),
+      threadId: "t1",
+      runId: "run-2",
+      beforeRunId: "run-1",
+    });
+    complete(ws, cmds().at(-1)!.id, {});
+    await p5;
+
+    const p6 = backend.reorderQueuedRun("t1", "run-2", null);
+    expect(cmds().at(-1)?.payload).toMatchObject({
+      type: "queued-run.reorder",
+      commandId: expect.any(String),
+      threadId: "t1",
+      runId: "run-2",
+      beforeRunId: null,
+    });
+    complete(ws, cmds().at(-1)!.id, {});
+    await p6;
+
+    const p7 = backend.stopSubagent("t1", "run-1", "sub-9");
+    expect(cmds().at(-1)?.payload).toMatchObject({
+      type: "subagent.stop",
+      commandId: expect.any(String),
+      threadId: "t1",
+      runId: "run-1",
+      subagentId: "sub-9",
+    });
+    complete(ws, cmds().at(-1)!.id, {});
+    await p7;
+
+    backend.disconnect();
+  });
+
+  it("calls forceStopThread, getOlderSettledThreads, subscribePromptSuggestion, moveWorkspace, and createFromThread", async () => {
+    const { backend, ws } = await connect();
+
+    // 1. orchestration.forceStopThread (with and without runId)
+    const fs1 = backend.forceStopThread("t1", "run-7");
+    const fsReq1 = requestsFor(ws, "orchestration.forceStopThread").at(-1)!;
+    expect(fsReq1.payload).toEqual({ threadId: "t1", runId: "run-7" });
+    complete(ws, fsReq1.id, { outcome: "shared", sharedWithThreadIds: ["t2", 42, "t3"] });
+    await expect(fs1).resolves.toEqual({ outcome: "shared", sharedWithThreadIds: ["t2", "t3"] });
+
+    const fs2 = backend.forceStopThread("t1");
+    const fsReq2 = requestsFor(ws, "orchestration.forceStopThread").at(-1)!;
+    expect(fsReq2.payload).toEqual({ threadId: "t1" });
+    complete(ws, fsReq2.id, { outcome: "killed", sharedWithThreadIds: [] });
+    await expect(fs2).resolves.toEqual({ outcome: "killed", sharedWithThreadIds: [] });
+
+    // 2. orchestration.getOlderSettledThreads
+    const osReqPromise = backend.getOlderSettledThreads({
+      before: { settledAt: "2026-12-01T00:00:00Z", threadId: "t-prev" },
+      projectIds: ["p1"],
+      limit: 25,
+    });
+    const osReq = requestsFor(ws, "orchestration.getOlderSettledThreads").at(-1)!;
+    expect(osReq.payload).toEqual({
+      before: { settledAt: "2026-12-01T00:00:00Z", threadId: "t-prev" },
+      projectIds: ["p1"],
+      limit: 25,
+    });
+    complete(ws, osReq.id, {
+      threads: [
+        {
+          id: "t-old",
+          projectId: "p1",
+          title: "Old settled",
+          status: "idle",
+          createdAt: "2026-11-01T00:00:00Z",
+          settledAt: "2026-11-20T00:00:00Z",
+          tags: ["legacy", 99],
+          modelSelection: { model: "m", options: [{ id: "effort", value: "low" }] },
+        },
+      ],
+      counts: [{ projectId: "p1", count: 2 }],
+    });
+    await expect(osReqPromise).resolves.toEqual({
+      threads: [
+        expect.objectContaining({
+          id: "t-old",
+          projectId: "p1",
+          tags: ["legacy"],
+          modelSelection: { model: "m", options: { effort: "low" } },
+        }),
+      ],
+      counts: [{ projectId: "p1", count: 2 }],
+    });
+
+    // 3. orchestration.subscribePromptSuggestion
+    const suggestions: unknown[] = [];
+    const unsub = backend.subscribePromptSuggestion("t1", (s) => suggestions.push(s));
+    const psReq = requestsFor(ws, "orchestration.subscribePromptSuggestion").at(-1)!;
+    expect(psReq.payload).toEqual({ threadId: "t1" });
+    ws.receive({
+      _tag: "Chunk",
+      requestId: psReq.id,
+      values: [
+        { suggestion: { runId: "r1", text: "Add tests" } },
+        { suggestion: null },
+        { runId: "r2", text: "Refactor parser" },
+        { kind: "cleared" },
+      ],
+    });
+    expect(suggestions).toEqual([
+      { runId: "r1", text: "Add tests" },
+      null,
+      { runId: "r2", text: "Refactor parser" },
+      null,
+    ]);
+    unsub();
+
+    // 4. threads.moveWorkspace
+    const mw = backend.moveThreadWorkspace("t1", { type: "project", projectId: "p2" });
+    const mwReq = requestsFor(ws, "threads.moveWorkspace").at(-1)!;
+    expect(mwReq.payload).toEqual({ threadId: "t1", target: { type: "project", projectId: "p2" } });
+    complete(ws, mwReq.id, { projectId: "p2", cwd: "/repo-2" });
+    await expect(mw).resolves.toEqual({ projectId: "p2", cwd: "/repo-2" });
+
+    // 5. projects.createFromThread
+    const cp = backend.createProjectFromThread("t1");
+    const cpReq = requestsFor(ws, "projects.createFromThread").at(-1)!;
+    expect(cpReq.payload).toEqual({ threadId: "t1" });
+    complete(ws, cpReq.id, { projectId: "p-created" });
+    await expect(cp).resolves.toEqual({ projectId: "p-created" });
+
+    const cpBad = backend.createProjectFromThread("t1");
+    const cpBadReq = requestsFor(ws, "projects.createFromThread").at(-1)!;
+    complete(ws, cpBadReq.id, {});
+    await expect(cpBad).rejects.toThrow("projectId");
+
+    backend.disconnect();
+  });
 });

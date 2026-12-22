@@ -24,11 +24,15 @@ import {
   type DesktopEnvironmentBootstrap,
   type DiffFileStat,
   type DiffPreviewData,
+  type ForceStopThreadResult,
   type LaunchThreadOptions,
   type ModelSelection,
+  type OlderSettledCount,
+  type OlderSettledThreadsInfo,
   type PreviewSessionInfo,
   type DesktopPreviewNavStatus,
   type PreviewStreamEvent,
+  type PromptSuggestion,
   type TerminalMetadataEvent,
   type ProjectFileEntry,
   type ProjectScript,
@@ -44,6 +48,7 @@ import {
   type ThreadSearchHit,
   type ThreadShell,
   type ThreadStreamEvent,
+  type ThreadWorkspaceDestination,
   type TurnItem,
   type TurnItemAttachment,
   type VcsStatusInfo,
@@ -273,12 +278,74 @@ function normalizeModelOptions(raw: unknown): Record<string, string | boolean> |
   return options.size ? Object.fromEntries(options) : undefined;
 }
 
+function normalizeOlderSettledCounts(raw: unknown): OlderSettledCount[] {
+  if (!Array.isArray(raw)) return [];
+  const counts: OlderSettledCount[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const rec = entry as Record<string, unknown>;
+    if (typeof rec.projectId !== "string" || typeof rec.count !== "number" || !Number.isFinite(rec.count)) continue;
+    counts.push({ projectId: rec.projectId, count: rec.count });
+  }
+  return counts;
+}
+
+function normalizeOlderSettled(raw: unknown): OlderSettledThreadsInfo | null {
+  if (!raw || typeof raw !== "object") return null;
+  const rec = raw as Record<string, unknown>;
+  if (typeof rec.before !== "string") return null;
+  return {
+    before: rec.before,
+    asOfSequence: typeof rec.asOfSequence === "number" && Number.isFinite(rec.asOfSequence) ? rec.asOfSequence : 0,
+    counts: normalizeOlderSettledCounts(rec.counts),
+  };
+}
+
 function normalizeThread<T extends Partial<ThreadShell>>(thread: T): T {
+  const extra: Record<string, unknown> = {};
+  let changed = false;
+
+  if ("snoozedUntil" in thread) {
+    const v = thread.snoozedUntil;
+    const next = typeof v === "string" ? v : v === null ? null : undefined;
+    if (next !== v) {
+      extra.snoozedUntil = next;
+      changed = true;
+    }
+  }
+  if ("snoozedAt" in thread) {
+    const v = thread.snoozedAt;
+    const next = typeof v === "string" ? v : v === null ? null : undefined;
+    if (next !== v) {
+      extra.snoozedAt = next;
+      changed = true;
+    }
+  }
+  if ("autoSettleDisabledAt" in thread) {
+    const v = thread.autoSettleDisabledAt;
+    const next = typeof v === "string" ? v : v === null ? null : undefined;
+    if (next !== v) {
+      extra.autoSettleDisabledAt = next;
+      changed = true;
+    }
+  }
+  if ("tags" in thread) {
+    const rawTags = thread.tags;
+    if (Array.isArray(rawTags)) {
+      extra.tags = rawTags.filter((tag): tag is string => typeof tag === "string");
+      changed = true;
+    } else if (rawTags !== undefined) {
+      extra.tags = [];
+      changed = true;
+    }
+  }
+
   const sel = thread.modelSelection;
-  if (!sel) return thread;
+  if (!sel) return changed ? ({ ...thread, ...extra } as T) : thread;
   const instanceId = sel.instanceId ?? sel.provider ?? thread.providerInstanceId;
   return {
     ...thread,
+    ...extra,
     modelSelection: {
       ...sel,
       ...(instanceId ? { instanceId } : {}),
@@ -718,6 +785,7 @@ export class T3LiveBackend implements BackendAdapter {
               archivedThreads: Array.isArray(snap.archivedThreads)
                 ? (snap.archivedThreads as ThreadShell[]).map(normalizeThread)
                 : [],
+              olderSettled: normalizeOlderSettled(snap.olderSettled),
             },
           });
           void loadArchive();
@@ -725,7 +793,7 @@ export class T3LiveBackend implements BackendAdapter {
           onEvent({ kind: "project.updated", project: item.project as ProjectShell });
         } else if (kind === "project.removed" && typeof item.projectId === "string") {
           onEvent({ kind: "project.removed", projectId: item.projectId });
-        } else if (kind === "thread.updated" && item.thread) {
+        } else if ((kind === "thread.updated" || kind === "thread.upserted") && item.thread) {
           const thread = normalizeThread(item.thread as ThreadShell);
           const location = item.location === "archive" ? "archive" : "active";
           pendingMoves?.set(thread.id, location === "archive" ? thread : null);
@@ -1081,6 +1149,155 @@ export class T3LiveBackend implements BackendAdapter {
         threadId,
       });
     }
+  }
+
+  async snoozeThread(threadId: string, snoozedUntil: string): Promise<void> {
+    await this.requireSocket().call("orchestration.dispatchCommand", {
+      type: "thread.snooze",
+      commandId: randomId("cmd"),
+      threadId,
+      snoozedUntil,
+    });
+  }
+
+  async unsnoozeThread(threadId: string): Promise<void> {
+    await this.requireSocket().call("orchestration.dispatchCommand", {
+      type: "thread.unsnooze",
+      commandId: randomId("cmd"),
+      threadId,
+      reason: "user",
+    });
+  }
+
+  async setAutoSettle(threadId: string, enabled: boolean): Promise<void> {
+    await this.requireSocket().call("orchestration.dispatchCommand", {
+      type: "thread.auto-settle.set",
+      commandId: randomId("cmd"),
+      threadId,
+      enabled,
+    });
+  }
+
+  async setThreadTag(threadId: string, tag: string, tagged: boolean): Promise<void> {
+    await this.requireSocket().call("orchestration.dispatchCommand", {
+      type: "thread.tag.set",
+      commandId: randomId("cmd"),
+      threadId,
+      tag: tag.trim(),
+      tagged,
+    });
+  }
+
+  async reorderQueuedRun(threadId: string, runId: string, beforeRunId: string | null): Promise<void> {
+    await this.requireSocket().call("orchestration.dispatchCommand", {
+      type: "queued-run.reorder",
+      commandId: randomId("cmd"),
+      threadId,
+      runId,
+      beforeRunId,
+    });
+  }
+
+  async stopSubagent(threadId: string, runId: string, subagentId: string): Promise<void> {
+    await this.requireSocket().call("orchestration.dispatchCommand", {
+      type: "subagent.stop",
+      commandId: randomId("cmd"),
+      threadId,
+      runId,
+      subagentId,
+    });
+  }
+
+  async forceStopThread(threadId: string, runId?: string): Promise<ForceStopThreadResult> {
+    const res = (await this.requireSocket().call("orchestration.forceStopThread", {
+      threadId,
+      ...(runId ? { runId } : {}),
+    })) as { outcome?: string; sharedWithThreadIds?: unknown };
+    const outcome: ForceStopThreadResult["outcome"] =
+      res?.outcome === "killed" ||
+      res?.outcome === "released" ||
+      res?.outcome === "releasing" ||
+      res?.outcome === "shared"
+        ? res.outcome
+        : "released";
+    const sharedWithThreadIds = Array.isArray(res?.sharedWithThreadIds)
+      ? res.sharedWithThreadIds.filter((id): id is string => typeof id === "string")
+      : [];
+    return { outcome, sharedWithThreadIds };
+  }
+
+  async getOlderSettledThreads(input: {
+    readonly before: { readonly settledAt: string; readonly threadId?: string };
+    readonly projectIds?: readonly string[];
+    readonly limit: number;
+  }): Promise<{
+    readonly threads: readonly ThreadShell[];
+    readonly counts: readonly OlderSettledCount[];
+  }> {
+    const res = (await this.requireSocket().call("orchestration.getOlderSettledThreads", {
+      before: input.before,
+      ...(input.projectIds ? { projectIds: input.projectIds } : {}),
+      limit: input.limit,
+    })) as { threads?: unknown; counts?: unknown };
+    const threads = Array.isArray(res?.threads)
+      ? (res.threads as ThreadShell[]).filter((t) => t && typeof t.id === "string").map(normalizeThread)
+      : [];
+    return {
+      threads,
+      counts: normalizeOlderSettledCounts(res?.counts),
+    };
+  }
+
+  subscribePromptSuggestion(
+    threadId: string,
+    onSuggestion: (suggestion: PromptSuggestion | null) => void,
+  ): () => void {
+    return this.subscribeWithRetry("orchestration.subscribePromptSuggestion", { threadId }, (item) => {
+      if (!item || typeof item !== "object") return;
+      if ("suggestion" in item) {
+        const raw = item.suggestion;
+        if (raw && typeof raw === "object") {
+          const rec = raw as Record<string, unknown>;
+          if (typeof rec.runId === "string" && typeof rec.text === "string") {
+            onSuggestion({ runId: rec.runId, text: rec.text });
+            return;
+          }
+        }
+        onSuggestion(null);
+        return;
+      }
+      if (typeof item.runId === "string" && typeof item.text === "string") {
+        onSuggestion({ runId: item.runId, text: item.text });
+        return;
+      }
+      if (item.runId === null || item.text === null || item.kind === "cleared") {
+        onSuggestion(null);
+      }
+    });
+  }
+
+  async moveThreadWorkspace(
+    threadId: string,
+    target: ThreadWorkspaceDestination,
+  ): Promise<{ readonly projectId: string; readonly cwd: string }> {
+    const res = (await this.requireSocket().call("threads.moveWorkspace", {
+      threadId,
+      target,
+    })) as { projectId?: unknown; cwd?: unknown };
+    return {
+      projectId: typeof res?.projectId === "string" ? res.projectId : "",
+      cwd: typeof res?.cwd === "string" ? res.cwd : "",
+    };
+  }
+
+  async createProjectFromThread(threadId: string): Promise<{ readonly projectId: string }> {
+    const res = (await this.requireSocket().call("projects.createFromThread", {
+      threadId,
+    })) as { projectId?: unknown };
+    if (typeof res?.projectId !== "string" || !res.projectId) {
+      throw new Error("Server did not return a projectId");
+    }
+    return { projectId: res.projectId };
   }
 
   async promoteQueuedMessage(threadId: string, queuedRunId: string, targetRunId: string): Promise<void> {

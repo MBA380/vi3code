@@ -15,11 +15,13 @@ import {
   GitBranchModal,
   HelpModal,
   ModelPickerModal,
+  MoveWorkspaceModal,
   NewThreadModal,
   RenameThreadModal,
   ThreadSearchModal,
+  ThreadTagsModal,
 } from "./Modals";
-import { Sidebar, buildSidebarRows } from "./Sidebar";
+import { Sidebar, buildSidebarRows, computeSnoozeUntil, isThreadSnoozed } from "./Sidebar";
 import { Settings } from "./Settings";
 import { ThreadGroupModal } from "./ThreadGroupModal";
 import { useDevicePreferences, loadPreferences } from "../state/preferences";
@@ -84,6 +86,7 @@ export const App: React.FC = () => {
   const [keyState, setKeyState] = useState<KeyEngineState>(INITIAL_KEY_ENGINE_STATE);
   const [commandText, setCommandText] = useState("");
   const [renameThreadId, setRenameThreadId] = useState<string | null>(null);
+  const [snoozedShelfOpen, setSnoozedShelfOpen] = useState(false);
   const primaryFind = useRef<FindHandle>(null);
   const secondaryFind = useRef<FindHandle>(null);
   const primaryComposerRef = useRef<HTMLTextAreaElement | null>(null);
@@ -127,6 +130,7 @@ export const App: React.FC = () => {
         threadGroupsEnabled,
         state.collapsedGroups,
         state.primaryThreadId,
+        snoozedShelfOpen,
       ),
     [
       state.projects,
@@ -143,6 +147,7 @@ export const App: React.FC = () => {
       threadGroupsEnabled,
       state.collapsedGroups,
       state.primaryThreadId,
+      snoozedShelfOpen,
     ],
   );
 
@@ -157,6 +162,9 @@ export const App: React.FC = () => {
   }, [state.primaryThreadId, state.threadFamilies, state.threads, state.archivedThreads]);
   const focusedThreadId = workspaceStore.getFocusedThreadId();
   const focusedThread = workspaceStore.getThreadById(focusedThreadId);
+  const modalTargetThread =
+    (state.modalTargetThreadId ? workspaceStore.getThreadById(state.modalTargetThreadId) : null) ??
+    focusedThread;
   const usageKey = "vi3code:usage:" + (state.serverConfig?.environmentId ??
     (state.connection.status === "connected" ? state.connection.httpBaseUrl ?? state.connection.label : "offline"));
   const focusedCwd = workspaceStore.getThreadCwd(focusedThreadId);
@@ -283,6 +291,22 @@ export const App: React.FC = () => {
             void workspaceStore.updateThread(activeTid, { type: "pin", pinned: !t?.pinnedAt });
           } else if (parsed.action === "stop") {
             void workspaceStore.stopThread(activeTid);
+          } else if (parsed.action === "force-stop") {
+            void workspaceStore.forceStopThread(activeTid);
+          } else if (parsed.action === "snooze") {
+            const preset =
+              parsed.arg === "3h" || parsed.arg === "tomorrow" || parsed.arg === "1w"
+                ? parsed.arg
+                : "1h";
+            void workspaceStore.snoozeThread(activeTid, computeSnoozeUntil(preset));
+          } else if (parsed.action === "wake") {
+            void workspaceStore.unsnoozeThread(activeTid);
+          } else if (parsed.action === "tag" && parsed.arg) {
+            void workspaceStore.setThreadTag(activeTid, parsed.arg, true);
+          } else if (parsed.action === "untag" && parsed.arg) {
+            void workspaceStore.setThreadTag(activeTid, parsed.arg, false);
+          } else if (parsed.action === "move-workspace") {
+            workspaceStore.setActiveModal("move-workspace", activeTid);
           } else if (parsed.action === "fork") {
             void workspaceStore.forkThread(activeTid);
           } else if (parsed.action === "delete") {
@@ -592,10 +616,16 @@ export const App: React.FC = () => {
                 action.type === "fold.close" ? true : action.type === "fold.open" ? false : undefined,
               );
             } else if (row?.kind === "shelf") {
-              workspaceStore.toggleSidebarShelf(
-                row.shelf,
-                action.type === "fold.open" ? true : action.type === "fold.close" ? false : undefined,
-              );
+              if (row.shelf === "snoozed") {
+                setSnoozedShelfOpen((prev) =>
+                  action.type === "fold.open" ? true : action.type === "fold.close" ? false : !prev,
+                );
+              } else {
+                workspaceStore.toggleSidebarShelf(
+                  row.shelf,
+                  action.type === "fold.open" ? true : action.type === "fold.close" ? false : undefined,
+                );
+              }
             } else if (row?.kind === "thread" && action.type === "fold.open") {
               workspaceStore.openThread(row.thread.id, { focus: true });
             }
@@ -646,7 +676,8 @@ export const App: React.FC = () => {
           } else if (row?.kind === "group") {
             workspaceStore.toggleGroupCollapsed(row.groupKey);
           } else if (row?.kind === "shelf") {
-            workspaceStore.toggleSidebarShelf(row.shelf);
+            if (row.shelf === "snoozed") setSnoozedShelfOpen((prev) => !prev);
+            else workspaceStore.toggleSidebarShelf(row.shelf);
           } else if (row?.kind === "thread") {
             workspaceStore.openThread(row.thread.id, { split: action.split, focus: true });
           }
@@ -674,6 +705,17 @@ export const App: React.FC = () => {
           if (t) {
             void workspaceStore.updateThread(t.id, { type: "settle", settled: !t.settledAt });
             workspaceStore.pushToast(t.settledAt ? "Thread unsettled" : "Thread settled", "success");
+          }
+          break;
+        }
+        case "thread.snoozeToggle": {
+          const t = targetThreadFromContext();
+          if (t) {
+            if (isThreadSnoozed(t)) {
+              void workspaceStore.unsnoozeThread(t.id);
+            } else {
+              void workspaceStore.snoozeThread(t.id, computeSnoozeUntil("1h"));
+            }
           }
           break;
         }
@@ -816,7 +858,11 @@ export const App: React.FC = () => {
           workspaceStore.openGrepInInspector();
           break;
         case "modal.open":
-          workspaceStore.setActiveModal(action.modal);
+          if (action.modal === "thread-tags" || action.modal === "move-workspace") {
+            workspaceStore.setActiveModal(action.modal, targetThreadFromContext()?.id ?? null);
+          } else {
+            workspaceStore.setActiveModal(action.modal);
+          }
           break;
         case "thread.toggleInteractionMode":
           if (focusedThread) {
@@ -1019,6 +1065,9 @@ export const App: React.FC = () => {
             rows={sidebarRows}
             threadGroupsEnabled={threadGroupsEnabled}
             groupTintEnabled={groupTintEnabled}
+            olderSettled={state.olderSettled}
+            loadingOlderSettled={state.loadingOlderSettled}
+            onToggleSnoozedShelf={() => setSnoozedShelfOpen((prev) => !prev)}
           />
         )}
 
@@ -1216,6 +1265,20 @@ export const App: React.FC = () => {
 
         <ThreadSearchModal
           open={state.activeModal === "thread-search"}
+          onClose={() => workspaceStore.setActiveModal(null)}
+        />
+
+        <ThreadTagsModal
+          open={state.activeModal === "thread-tags"}
+          thread={modalTargetThread}
+          allThreads={state.threads}
+          onClose={() => workspaceStore.setActiveModal(null)}
+        />
+
+        <MoveWorkspaceModal
+          open={state.activeModal === "move-workspace"}
+          thread={modalTargetThread}
+          projects={state.projects}
           onClose={() => workspaceStore.setActiveModal(null)}
         />
 
