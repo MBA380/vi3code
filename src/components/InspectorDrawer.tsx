@@ -3,7 +3,8 @@ import type { Terminal as XTerm } from "@xterm/xterm";
 import { Globe, FileDiff, FolderTree, RefreshCw, Terminal as TerminalIcon, X } from "lucide-react";
 import type { TerminalSummaryInfo, DiffPreviewData, BranchCommitInfo, VcsStatusInfo } from "../protocol/types";
 import { workspaceStore } from "../state/store";
-import type { InspectorTab } from "../vim/types";
+import { indexDiff, inputDirection, nextMatch } from "../vim/navigation";
+import type { InspectorTab, VimAction } from "../vim/types";
 
 const LazyBrowserPane = React.lazy(() =>
   import("./BrowserPane").then((m) => ({ default: m.BrowserPane })),
@@ -12,7 +13,20 @@ const LazyBrowserPane = React.lazy(() =>
 const DIFF_LINE_CAP = 2000;
 const FILE_LINE_CAP = 1500;
 
+export interface InspectorNavigation {
+  handle(action: VimAction): boolean;
+}
+
+function listMotion(action: VimAction, current: number, max: number) {
+  if (action.type === "cursor.move") return Math.max(0, Math.min(max, current + action.delta));
+  if (action.type === "cursor.top") return 0;
+  if (action.type === "cursor.bottom") return max;
+  if (action.type === "cursor.line") return Math.min(max, action.index);
+  return null;
+}
+
 interface InspectorDrawerProps {
+  readonly navigationRef: React.RefObject<InspectorNavigation | null>;
   readonly overlay?: boolean;
   readonly open: boolean;
   readonly active: boolean;
@@ -28,6 +42,7 @@ interface InspectorDrawerProps {
 }
 
 export const InspectorDrawer: React.FC<InspectorDrawerProps> = React.memo(({
+  navigationRef,
   overlay = false,
   open,
   active,
@@ -374,11 +389,11 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = React.memo(({
       {tab === "diff" && (
         <DiffPanel
           key={key + cwd}
-          {...{ cwd, threadId, cursor, revision, setLoading }}
+          {...{ cwd, threadId, cursor, revision, setLoading, navigationRef }}
           refresh={() => setRevision((r) => r + 1)}
         />
       )}
-      {tab === "files" && <FilesPanel key={key + cwd} {...{ cwd, cursor, fileToOpen, filesMode, grepQuery }} />}
+      {tab === "files" && <FilesPanel key={key + cwd} {...{ cwd, cursor, fileToOpen, filesMode, grepQuery, navigationRef }} />}
       {browserMounted && (
         <div className={tab === "browser" ? "flex-1 min-h-0 flex flex-col overflow-hidden" : "hidden"}>
           <Suspense
@@ -507,13 +522,14 @@ function report(error: unknown) {
 }
 
 function DiffPanel({
+  navigationRef,
   cwd,
   threadId,
   cursor,
   revision,
   setLoading,
   refresh,
-}: Pick<InspectorDrawerProps, "cwd" | "threadId" | "cursor"> & {
+}: Pick<InspectorDrawerProps, "navigationRef" | "cwd" | "threadId" | "cursor"> & {
   revision: number;
   setLoading: (v: boolean) => void;
   refresh: () => void;
@@ -634,13 +650,7 @@ function DiffPanel({
   const diffFiles = useMemo(() => (Array.isArray(diff?.files) ? diff.files : []), [diff]);
   const diffText = typeof diff?.diff === "string" ? diff.diff : "";
   const diffLines = useMemo(() => (diffText ? diffText.split("\n") : []), [diffText]);
-  const fileIndexBySuffix = useMemo(() => {
-    const map = new Map<string, number>();
-    diffFiles.forEach((f, idx) => {
-      map.set(" b/" + f.path, idx);
-    });
-    return map;
-  }, [diffFiles]);
+  const patch = useMemo(() => indexDiff(diffLines, diffFiles), [diffLines, diffFiles]);
   const maxDiffIdx = Math.max(0, (diffFiles.length || 1) - 1);
   const clampedDiffCursor = Math.min(cursor, maxDiffIdx);
   useEffect(() => {
@@ -651,12 +661,44 @@ function DiffPanel({
       workspaceStore.setInspectorCursor(maxDiffIdx);
     }
   }, [diffFiles.length, cursor, maxDiffIdx]);
-  useEffect(() => {
-    if (diff) jump(clampedDiffCursor);
-  }, [diff, clampedDiffCursor]);
+  const [hunk, setHunk] = useState<number | null>(null);
+  useEffect(() => setHunk(null), [diff]);
+  React.useLayoutEffect(() => {
+    if (!diff) return;
+    if (hunk === null) {
+      if ((patch.fileStarts.get(clampedDiffCursor) ?? 0) >= DIFF_LINE_CAP && !showAllDiffLines) setShowAllDiffLines(true);
+      else jump(clampedDiffCursor);
+    }
+    else {
+      stats.current?.children[clampedDiffCursor]?.scrollIntoView({ block: "nearest" });
+      viewer.current?.querySelector(`[data-hunk="${hunk}"]`)?.scrollIntoView({ block: "start" });
+    }
+  }, [diff, patch, clampedDiffCursor, hunk, showAllDiffLines]);
+  React.useImperativeHandle(navigationRef, () => ({
+    handle(action) {
+      const index = listMotion(action, clampedDiffCursor, maxDiffIdx);
+      if (index !== null || action.type === "fold.toggle") {
+        setHunk(null);
+        const target = index ?? clampedDiffCursor;
+        workspaceStore.setInspectorCursor(target);
+        if (target === clampedDiffCursor) jump(target);
+        return true;
+      }
+      if (action.type !== "cursor.jumpSection" || action.kind !== "hunk") return false;
+      const anchor = hunk ?? patch.fileStarts.get(clampedDiffCursor) ?? -1;
+      const target = nextMatch(patch.hunks, anchor, action.direction, action.count);
+      if (target < 0) workspaceStore.pushToast("No diff hunks");
+      else {
+        if (target >= DIFF_LINE_CAP) setShowAllDiffLines(true);
+        setHunk(target);
+        workspaceStore.setInspectorCursor(Math.min(maxDiffIdx, patch.hunkFiles.get(target)!));
+        if (target === hunk) viewer.current?.querySelector(`[data-hunk="${target}"]`)?.scrollIntoView({ block: "start" });
+      }
+      return true;
+    },
+  }));
   const diffCapped = !showAllDiffLines && diffLines.length > DIFF_LINE_CAP;
   const visibleDiffLines = diffCapped ? diffLines.slice(0, DIFF_LINE_CAP) : diffLines;
-  let header = -1;
   return (
     <div className="flex-1 min-h-0 flex flex-col font-mono text-[11px]">
       <div className="p-2 border-b border-[var(--border)] space-y-1">
@@ -751,6 +793,7 @@ function DiffPanel({
             aria-pressed={cursor === i}
             className={pill + " flex w-full gap-2"}
             onClick={() => {
+              setHunk(null);
               workspaceStore.setInspectorCursor(i);
               jump(i);
             }}
@@ -772,23 +815,15 @@ function DiffPanel({
               ? (
                 <>
                   {visibleDiffLines.map((line, i) => {
-                    if (line.startsWith("diff --git")) {
-                      const fallback = ++header;
-                      const firstSep = line.indexOf(" b/");
-                      let found = firstSep >= 0 ? fileIndexBySuffix.get(line.slice(firstSep)) : undefined;
-                      if (found === undefined) {
-                        const lastSep = line.lastIndexOf(" b/");
-                        if (lastSep >= 0 && lastSep !== firstSep) {
-                          found = fileIndexBySuffix.get(line.slice(lastSep));
-                        }
-                      }
-                      const index = found === undefined ? fallback : found;
+                    const index = patch.headers.get(i);
+                    if (index !== undefined) {
                       return (
                         <button
                           key={i}
                           data-stat={index}
                           className="block font-bold text-[var(--accent)] hover:underline"
                           onClick={() => {
+                            setHunk(null);
                             workspaceStore.setInspectorCursor(index);
                             jump(index);
                           }}
@@ -800,9 +835,10 @@ function DiffPanel({
                     return (
                       <div
                         key={i}
+                        data-hunk={line.startsWith("@@") ? i : undefined}
                         className={
                           line.startsWith("@@")
-                            ? "text-[var(--purple)]"
+                            ? "text-[var(--purple)]" + (i === hunk ? " bg-[var(--accent-soft)]" : "")
                             : line.startsWith("+")
                               ? "text-[var(--green)] bg-[var(--green-soft)]"
                               : line.startsWith("-")
@@ -837,12 +873,13 @@ function DiffPanel({
 
 type FileRow = { path: string; line?: number; text?: string; directory?: boolean };
 function FilesPanel({
+  navigationRef,
   cwd,
   cursor,
   fileToOpen,
   filesMode,
   grepQuery,
-}: Pick<InspectorDrawerProps, "cwd" | "cursor" | "fileToOpen" | "filesMode" | "grepQuery">) {
+}: Pick<InspectorDrawerProps, "navigationRef" | "cwd" | "cursor" | "fileToOpen" | "filesMode" | "grepQuery">) {
   const backend = workspaceStore.getBackend();
   const grep = filesMode === "grep";
   const [filter, setFilter] = useState("");
@@ -854,6 +891,8 @@ function FilesPanel({
   const [showAllFileLines, setShowAllFileLines] = useState(false);
   const match = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
+  const filterInput = useRef<HTMLInputElement>(null);
+  const restoreFolder = useRef<string | null>(null);
   const code = useRef<HTMLDivElement>(null);
   const maxFileIdx = Math.max(0, rows.length - 1);
   const clampedCursor = Math.min(cursor, maxFileIdx);
@@ -861,6 +900,42 @@ function FilesPanel({
   const path = selected && !selected.directory ? selected.path : null;
   const line = selected?.line;
   const lastCursor = useRef(clampedCursor);
+  function openRow(index: number) {
+    const row = rows[index];
+    if (!row) return;
+    setLinked(null);
+    if (row.directory) {
+      setFilter("");
+      setFolder(row.path);
+    } else {
+      workspaceStore.setInspectorCursor(index);
+      if (match.current) match.current.scrollIntoView({ block: "center" });
+      else code.current?.scrollTo(0, 0);
+    }
+  }
+  function parentFolder() {
+    if (grep) return;
+    if (filter) setFilter("");
+    else if (folder) {
+      restoreFolder.current = folder;
+      setFolder(folder.split("/").slice(0, -1).join("/"));
+    }
+  }
+  React.useImperativeHandle(navigationRef, () => ({
+    handle(action) {
+      const index = listMotion(action, clampedCursor, maxFileIdx);
+      if (index !== null) {
+        setLinked(null);
+        workspaceStore.setInspectorCursor(index);
+      } else if (action.type === "fold.open" || action.type === "fold.toggle") openRow(clampedCursor);
+      else if (action.type === "fold.close") parentFolder();
+      else if (action.type === "mode.insert" || action.type === "mode.search") {
+        filterInput.current?.focus();
+        filterInput.current?.select();
+      } else return false;
+      return true;
+    },
+  }));
   useEffect(() => {
     if (rows.length > 0 && cursor > maxFileIdx) {
       workspaceStore.setInspectorCursor(maxFileIdx);
@@ -895,7 +970,14 @@ function FilesPanel({
                 path: prefix + f.path,
                 directory: f.kind === "directory",
               }));
-          if (alive) setRows(results);
+          if (alive) {
+            setRows(results);
+            if (restoreFolder.current) {
+              const index = results.findIndex(r => r.path === restoreFolder.current);
+              restoreFolder.current = null;
+              if (index >= 0) workspaceStore.setInspectorCursor(index);
+            }
+          }
         } catch (err) {
           if (alive) report(err);
         }
@@ -949,7 +1031,20 @@ function FilesPanel({
         ))}
         <input
           key={filesMode}
+          ref={filterInput}
           {...inputProps}
+          onKeyDown={e => {
+            if (e.nativeEvent.isComposing) return;
+            const direction = inputDirection(e);
+            if (direction) {
+              e.preventDefault();
+              workspaceStore.setInspectorCursor(Math.max(0, Math.min(maxFileIdx, clampedCursor + direction)));
+            } else if (e.key === "Enter") {
+              e.preventDefault();
+              e.currentTarget.blur();
+              openRow(clampedCursor);
+            } else inputProps.onKeyDown(e);
+          }}
           autoFocus={grep}
           value={query}
           placeholder={grep ? "Search file contents…" : "Filter workspace files…"}
@@ -958,7 +1053,7 @@ function FilesPanel({
           }
         />
         {!grep && !filter && folder && (
-          <button className={pill} onClick={() => setFolder(folder.split("/").slice(0, -1).join("/"))}>
+          <button className={pill} onClick={parentFolder}>
             ↑ {folder}
           </button>
         )}
@@ -969,13 +1064,7 @@ function FilesPanel({
             key={i}
             className={pill + " block text-left w-full truncate"}
             aria-pressed={!linked && clampedCursor === i}
-            onClick={() => {
-              setLinked(null);
-              if (row.directory) {
-                setFilter("");
-                setFolder(row.path);
-              } else workspaceStore.setInspectorCursor(i);
-            }}
+            onClick={() => openRow(i)}
           >
             {row.directory ? "▸ " : ""}
             {row.path}

@@ -1577,6 +1577,24 @@ class WorkspaceStore {
     this.setState({ sidebarCursor: Math.max(0, cursor) });
   }
 
+  setSidebarExpanded(expand: boolean): void {
+    const { sidebarViewMode, projects, threads } = this.state;
+    if (sidebarViewMode === "tree") {
+      this.setState({ collapsedProjects: expand ? {} : Object.fromEntries(projects.map(p => [p.id, true])) });
+    } else {
+      const collapsedGroups: Record<string, boolean> = {};
+      if (!expand) {
+        for (const t of threads) {
+          if (!t.group) continue;
+          for (const section of ["pinned", "active", "working", "snoozed", "settled"]) {
+            collapsedGroups[section + ":" + t.group.id] = true;
+          }
+        }
+      }
+      this.setState({ collapsedGroups, workingShelfOpen: expand, settledShelfOpen: expand });
+    }
+  }
+
   toggleProjectCollapsed(projectId: string, force?: boolean): void {
     this.setState((prev) => ({
       ...prev,

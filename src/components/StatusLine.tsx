@@ -1,6 +1,7 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { GitBranch, HelpCircle, Plug, Sparkles } from "lucide-react";
 import type { ConnectionState, ThreadShell } from "../protocol/types";
+import { inputDirection } from "../vim/navigation";
 import { filterExCommands } from "../vim/commands";
 import type { KeyEngineState, PaneId, ThemeId, VimMode } from "../vim/types";
 
@@ -17,7 +18,8 @@ interface StatusLineProps {
   readonly onCommandChange: (val: string) => void;
   readonly onCommandSubmit: (val: string) => void;
   readonly onSearchChange: (val: string) => void;
-  readonly onSearchSubmit: () => void;
+  readonly onSearchMove: (direction: 1 | -1) => void;
+  readonly onSearchSubmit: (split: boolean, keepFilter: boolean) => void;
   readonly onCancelInput: () => void;
   readonly onOpenConnection: () => void;
   readonly onOpenHelp: () => void;
@@ -43,6 +45,7 @@ export const StatusLine: React.FC<StatusLineProps> = React.memo(({
   onCommandChange,
   onCommandSubmit,
   onSearchChange,
+  onSearchMove,
   onSearchSubmit,
   onCancelInput,
   onOpenConnection,
@@ -56,14 +59,23 @@ export const StatusLine: React.FC<StatusLineProps> = React.memo(({
     }
   }, [mode]);
 
-  const suggestions = mode === "COMMAND" ? filterExCommands(commandText).slice(0, 6) : [];
+  const suggestions = mode === "COMMAND" && !/\s/.test(commandText) ? filterExCommands(commandText) : [];
+  const [choice, setChoice] = useState(-1);
+  const strip = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    setChoice(-1);
+    strip.current?.scrollTo(0, 0);
+  }, [commandText, mode]);
+  useEffect(() => {
+    if (choice >= 0) strip.current?.children[choice]?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [choice]);
 
   return (
     <footer className="relative h-7 whitespace-nowrap bg-[var(--bg-status)] border-t border-[var(--border)] flex items-center text-[11px] font-mono select-none shrink-0 z-30">
       {/* Ex-command autocomplete strip */}
       {mode === "COMMAND" && suggestions.length > 0 && (
-        <div className="absolute bottom-7 left-0 right-0 bg-[var(--bg-sidebar)] border-t border-[var(--border)] px-3 py-1.5 flex items-center gap-4 overflow-x-auto shadow-lg">
-          {suggestions.map((cmd) => (
+        <div ref={strip} className="absolute bottom-7 left-0 right-0 bg-[var(--bg-sidebar)] border-t border-[var(--border)] px-3 py-1.5 flex items-center gap-4 overflow-x-auto shadow-lg">
+          {suggestions.map((cmd, index) => (
             <button
               key={cmd.name}
               type="button"
@@ -71,7 +83,8 @@ export const StatusLine: React.FC<StatusLineProps> = React.memo(({
                 e.preventDefault();
                 onCommandChange(cmd.name + " ");
               }}
-              className="inline-flex items-center gap-1.5 shrink-0 hover:text-[var(--text-primary)] cursor-pointer"
+              aria-current={choice === index}
+              className="inline-flex items-center gap-1.5 shrink-0 px-1.5 rounded aria-current:bg-[var(--accent-soft)] hover:text-[var(--text-primary)] cursor-pointer"
             >
               <span className="text-[var(--purple)] font-semibold">{cmd.usage}</span>
               <span className="text-[var(--text-muted)] text-[10px]">{cmd.description}</span>
@@ -102,17 +115,31 @@ export const StatusLine: React.FC<StatusLineProps> = React.memo(({
             onChange={(e) =>
               mode === "COMMAND" ? onCommandChange(e.target.value) : onSearchChange(e.target.value)
             }
+            onBlur={() => {
+              // A mouse click outside the bar should never strand normal-mode keys.
+              if (mode === "SEARCH") onSearchSubmit(false, true);
+              else onCancelInput();
+            }}
             onKeyDown={(e) => {
-              if (e.key === "Escape" || (e.ctrlKey && e.key === "[")) {
+              if (e.nativeEvent.isComposing) return;
+              const direction = inputDirection(e);
+              if (direction && mode === "SEARCH") {
+                e.preventDefault();
+                onSearchMove(direction);
+              } else if (direction && suggestions.length) {
+                e.preventDefault();
+                setChoice(i => i < 0 ? (direction === 1 ? 0 : suggestions.length - 1) : (i + direction + suggestions.length) % suggestions.length);
+              } else if (e.key === "Escape" || (e.ctrlKey && e.key === "[")) {
                 e.preventDefault();
                 onCancelInput();
               } else if (e.key === "Enter") {
                 e.preventDefault();
-                if (mode === "COMMAND") onCommandSubmit(commandText);
-                else onSearchSubmit();
-              } else if (e.key === "Tab" && mode === "COMMAND" && suggestions[0]) {
+                if (mode === "COMMAND") onCommandSubmit(suggestions[choice]?.name ?? commandText);
+                else onSearchSubmit(e.ctrlKey || e.shiftKey || e.metaKey, false);
+              } else if (e.key === "Tab" && !e.ctrlKey && !e.metaKey) {
                 e.preventDefault();
-                onCommandChange(suggestions[0].name + " ");
+                if (mode === "SEARCH") onSearchSubmit(false, true);
+                else if (suggestions.length) onCommandChange((suggestions[choice] ?? suggestions[0]).name + " ");
               }
             }}
             placeholder={
@@ -120,8 +147,12 @@ export const StatusLine: React.FC<StatusLineProps> = React.memo(({
                 ? "vsplit | diff | browser | grep | term | wt | git | theme gruvbox | help"
                 : "filter threads..."
             }
-            className="flex-1 bg-transparent text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none text-[11px]"
+            aria-label={mode === "COMMAND" ? "Command" : "Filter threads"}
+            className="flex-1 min-w-0 bg-transparent text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none text-[11px]"
           />
+          <span className="hidden md:inline text-[var(--text-muted)]">
+            {mode === "COMMAND" ? "↑ ↓ select · Tab complete · Enter run" : "↑ ↓ select · Enter open · Shift+Enter split · Tab keep filter · Esc cancel"}
+          </span>
         </div>
       ) : (
         <>
@@ -151,7 +182,7 @@ export const StatusLine: React.FC<StatusLineProps> = React.memo(({
             {mode === "INSERT"
               ? "Shift+Enter newline · Alt+v voice · Esc normal"
               : activePane === "sidebar"
-                ? "j/k move · Enter open · v split · Tab filter · / find"
+                ? "h/l tree · Enter open · v split · Tab filter · / find"
                 : activePane === "inspector"
                   ? "Tab / Shift+Tab switch · q close"
                   : "i compose · Space commands · g1–9 threads · ? help"}

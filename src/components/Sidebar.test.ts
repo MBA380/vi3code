@@ -1,3 +1,4 @@
+import { parentIndex, sidebarKey } from "../vim/navigation";
 import { describe, expect, it } from "vitest";
 import type { ProjectShell, ThreadShell } from "../protocol/types";
 import { buildSidebarRows, isListedSidebarThread } from "./Sidebar";
@@ -190,6 +191,14 @@ describe("sidebar navigation", () => {
   const beta = makeThread({ id: "b", title: "Beta", projectId: projectB.id });
   const settled = makeThread({ id: "old", title: "Old note", settledAt: "2026-12-20T12:00:00Z" });
 
+  it("walks to the actual project header and retains identity after sorting", () => {
+    const rows = buildSidebarRows([projectB, projectA], [alpha, beta], [], "all", "", {}, "tree").rows;
+    expect(parentIndex(rows, 3)).toBe(2);
+    expect(parentIndex(rows, 2)).toBe(-1);
+    expect(sidebarKey(rows[3])).toBe("thread:a");
+    expect(sidebarKey(rows[2])).toBe("project:proj-a");
+  });
+
   it("numbers only visible rows in tree order, skipping collapsed projects", () => {
     const result = buildSidebarRows([projectB, projectA], [alpha, beta], [], "all", "", { "proj-a": true }, "tree");
     expect(result.indexedThreads).toEqual([beta]);
@@ -242,6 +251,16 @@ describe("Thread groups (Labs → Thread groups)", () => {
   const t1 = makeThread({ id: "t1", title: "Latest grouped", updatedAt: "2026-12-20T12:00:00Z", group: groupA });
   const t2 = makeThread({ id: "t2", title: "Solo middle", updatedAt: "2026-12-20T11:00:00Z" });
   const t3 = makeThread({ id: "t3", title: "Older grouped", updatedAt: "2026-12-20T10:00:00Z", group: groupA });
+
+  it("walks from a grouped thread to its group then shelf without adopting adjacent siblings", () => {
+    const rows = buildSidebarRows([projectA], [t1, t2, t3].map(t => ({ ...t, settledAt: t.updatedAt })),
+      [], "all", "", {}, "activity", true, true, {}, undefined, true).rows;
+    expect(rows.map(r => r.kind)).toEqual(["shelf", "group", "thread", "thread", "thread"]);
+    expect(parentIndex(rows, 2)).toBe(1);
+    expect(parentIndex(rows, 1)).toBe(0);
+    expect(parentIndex(rows, 4)).toBe(0);
+    expect(parentIndex(rows, 0)).toBe(-1);
+  });
 
   it("keeps threads flat when threadGroupsEnabled is false", () => {
     const res = buildSidebarRows([projectA], [t1, t2, t3], [], "all", "", {}, "activity", true, false, {}, undefined, false);

@@ -49,9 +49,15 @@ import { TranscriptFind, type FindHandle } from "./TranscriptFind";
 import { ThreadContextRail } from "./ThreadContextRail";
 import { TurnItemCard } from "./TurnItemCard";
 import { ImageLightbox, type LightboxImage } from "./RichMarkdown";
-import { buildTranscriptRows, formatWorkDuration, type WorkGroup } from "./transcriptRows";
+import { buildTranscriptRows, formatWorkDuration, type TranscriptRow, type WorkGroup } from "./transcriptRows";
+
+export interface TranscriptNavigation {
+  rows: readonly TranscriptRow[];
+  execution: ReturnType<typeof deriveThreadExecution>;
+}
 
 interface ThreadPaneProps {
+  readonly navigationRef: React.RefObject<TranscriptNavigation | null>;
   readonly paneId: "primary" | "secondary";
   readonly thread: ThreadShell | null;
   readonly project?: ProjectShell | null;
@@ -150,6 +156,7 @@ const WorkGroupRow = React.memo(function WorkGroupRow({
   const expandable = group.items.length > 0;
   return (
     <div
+      data-nav-row={rowIndex}
       data-item-id={id}
       data-live-workgroup={group.isRunning ? "true" : undefined}
       style={settled ? SETTLED_ROW_STYLE : undefined}
@@ -255,6 +262,7 @@ const TranscriptItemRow = React.memo(function TranscriptItemRow({
   const handleImplementPlan = useCallback(() => onImplementPlanItem(item), [onImplementPlanItem, item]);
   return (
     <div
+      data-nav-row={rowIndex}
       className={compact ? "pl-1 -mt-1" : undefined}
       style={settled ? SETTLED_ROW_STYLE : undefined}
     >
@@ -297,6 +305,7 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
   familyCandidates = [],
   secondaryThreadId = null,
   findRef,
+  navigationRef,
   composerInputRef,
 }) => {
   const sectionRef = useRef<HTMLElement | null>(null);
@@ -390,6 +399,8 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
       ),
     [items, expandedItems, pendingRequestIds, preferences.timestampFormat, activeRunContext],
   );
+  // Keyboard actions must resolve exactly the rendered rows, including live work and the queue.
+  React.useImperativeHandle(navigationRef, () => ({ rows, execution }), [rows, execution]);
   const hasActiveInterruptRequest = useMemo(
     () =>
       execution.pendingStopRequest ||
@@ -469,6 +480,17 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
     setShowLatest(false);
   }, [rows.length, execution.queuedMessages.length, items.length, running, thread?.id, scrollToBottom]);
   const previousIndex = useRef(selectedIndex);
+  const previousRow = useRef(selectedRowId);
+  // Keep the same prompt selected when a stream inserts rows ahead of the queue
+  // or a fold above the selection changes size.
+  React.useLayoutEffect(() => {
+    const id = previousRow.current;
+    previousRow.current = selectedRowId;
+    if (!id || id === selectedRowId || selectedIndex === LATEST_ROW || previousIndex.current !== selectedIndex) return;
+    const queueIndex = execution.queuedMessages.findIndex(q => "queued:" + q.runId === id);
+    const index = queueIndex >= 0 ? rows.length + queueIndex : rows.findIndex(row => row.id === id);
+    if (index >= 0) workspaceStore.setItemCursor(paneId, index);
+  }, [paneId, selectedIndex, selectedRowId, rows, execution.queuedMessages]);
   React.useLayoutEffect(() => {
     const scroller = scrollContainerRef.current;
     const moved = previousIndex.current !== selectedIndex;
@@ -1993,6 +2015,7 @@ const QueuedBubble = React.memo(function QueuedBubble({
   return (
     <div
       data-item-id={`queued:${qm.runId}`}
+      data-nav-row={rowIndex}
       data-queued-run-id={qm.runId}
       data-selected={selected ? "true" : undefined}
       onClick={() => {

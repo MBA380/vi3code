@@ -73,7 +73,19 @@ describe("normal mode", () => {
     "Ctrl+w c": { type: "workspace.closeSplit" },
     "Ctrl+w q": { type: "workspace.closeSplit" },
     "Ctrl+w o": { type: "workspace.toggleZen" },
-    "Ctrl+w w": { type: "focus.pane", direction: "right" },
+    "Ctrl+w Ctrl+w": { type: "focus.pane", direction: "down" },
+    "Ctrl+w w": { type: "focus.pane", direction: "down" },
+    "Ctrl+w W": { type: "focus.pane", direction: "up" },
+    "2 3 G": { type: "cursor.line", index: 22 },
+    "4 g g": { type: "cursor.line", index: 3 },
+    "2 [ u": { type: "cursor.jumpSection", kind: "prompt", direction: -1, count: 2 },
+    "] q": { type: "cursor.jumpSection", kind: "queue", direction: 1 },
+    "z z": { type: "cursor.align", position: "center" },
+    "z t": { type: "cursor.align", position: "start" },
+    "z b": { type: "cursor.align", position: "end" },
+    H: { type: "cursor.viewport", position: "start" },
+    M: { type: "cursor.viewport", position: "center" },
+    L: { type: "cursor.viewport", position: "end" },
     "g Ctrl+h": { type: "focus.pane", direction: "left" },
     "Ctrl+j": { type: "focus.pane", direction: "down" },
     "Ctrl+k": { type: "focus.pane", direction: "up" },
@@ -129,13 +141,23 @@ describe("pane bindings", () => {
     });
   }
 
+  it("shows contextual jump hints and clears unmatched prefixes", () => {
+    expect(press("]", "sidebar").state.hints.map(h => h.key)).toEqual(["a", "p", "m"]);
+    expect(press("[", "inspector").state.hints.map(h => h.key)).toEqual(["a", "c"]);
+    expect(press("] q", "sidebar").action).toBeNull();
+    expect(press("] p", "primary").action).toBeNull();
+  });
+
   bindings("sidebar", {
+    "2 ] p": { type: "cursor.jumpSection", kind: "heading", direction: 1, count: 2 },
+    "[ m": { type: "cursor.jumpSection", kind: "message", direction: -1 },
     n: { type: "thread.new" }, W: { type: "thread.new", worktree: true },
     v: { type: "sidebar.openSelected", split: true }, f: { type: "sidebar.cycleFilter" },
     Tab: { type: "sidebar.cycleFilter", direction: 1 },
     "Shift+Tab": { type: "sidebar.cycleFilter", direction: -1 },
     "d d": { type: "thread.archive" }, Enter: { type: "sidebar.openSelected" },
     l: { type: "fold.open" }, h: { type: "fold.close" },
+    ArrowLeft: { type: "fold.close" }, ArrowRight: { type: "fold.open" },
     p: { type: "thread.pinToggle" }, s: { type: "thread.settleToggle" },
     Z: { type: "thread.snoozeToggle" },
     t: { type: "modal.open", modal: "thread-tags" },
@@ -153,7 +175,7 @@ describe("pane bindings", () => {
       A: { type: "thread.approve" }, D: { type: "thread.decline" },
       "y y": { type: "thread.yank" }, Y: { type: "thread.yank" },
       "Ctrl+f": { type: "search.transcript" }, N: { type: "search.next", direction: -1 },
-      Enter: { type: "fold.toggle" }, l: { type: "fold.toggle" }, h: { type: "fold.close" },
+      Enter: { type: "fold.toggle" }, l: { type: "fold.open" }, h: { type: "fold.close" },
       n: { type: "search.next", direction: 1 },
     });
   }

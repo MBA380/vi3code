@@ -1,3 +1,4 @@
+import { inputDirection } from "../vim/navigation";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
@@ -277,7 +278,7 @@ export const FuzzyFinder: React.FC<FuzzyFinderProps> = ({
     return { displayRows: display, actionItems: actions };
   }, [projects, threads, projectMap, query, settledExpanded, threadGroupsEnabled, uniqueCommands]);
 
-  const clampedCursor = Math.min(cursor, Math.max(0, actionItems.length - 1));
+  const clampedCursor = Math.max(0, Math.min(cursor, actionItems.length - 1));
 
   // Keep keyboard-selected item visible inside the scrollable results list
   useEffect(() => {
@@ -324,30 +325,26 @@ export const FuzzyFinder: React.FC<FuzzyFinderProps> = ({
               setCursor(0);
             }}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
+              const direction = inputDirection(e);
               if (e.key === "Escape" || (e.ctrlKey && e.key === "[")) {
                 e.preventDefault();
                 onClose();
               } else if (e.key === "Tab" && !query.trim()) {
                 e.preventDefault();
                 setSettledExpanded((v) => !v);
-              } else if (e.key === "ArrowDown" || (e.ctrlKey && (e.key === "j" || e.key === "n"))) {
+              } else if (direction) {
                 e.preventDefault();
-                setCursor((c) => Math.min(actionItems.length - 1, c + 1));
-              } else if (e.key === "ArrowUp" || (e.ctrlKey && (e.key === "k" || e.key === "p"))) {
-                e.preventDefault();
-                setCursor((c) => Math.max(0, c - 1));
+                setCursor(Math.max(0, Math.min(actionItems.length - 1, clampedCursor + direction)));
               } else if (e.key === "PageDown" || (e.ctrlKey && e.key === "d")) {
                 e.preventDefault();
-                setCursor((c) => Math.min(actionItems.length - 1, c + 6));
+                setCursor(Math.max(0, Math.min(actionItems.length - 1, clampedCursor + 6)));
               } else if (e.key === "PageUp" || (e.ctrlKey && e.key === "u")) {
                 e.preventDefault();
-                setCursor((c) => Math.max(0, c - 6));
-              } else if (e.ctrlKey && e.key === "v") {
-                e.preventDefault();
-                activate(selected, true);
+                setCursor(Math.max(0, clampedCursor - 6));
               } else if (e.key === "Enter") {
                 e.preventDefault();
-                activate(selected, e.shiftKey);
+                activate(selected, e.shiftKey || e.ctrlKey || e.metaKey);
               }
             }}
             placeholder="Fuzzy find threads, worktrees, or :commands..."
@@ -388,7 +385,7 @@ export const FuzzyFinder: React.FC<FuzzyFinderProps> = ({
                     data-fuzzy-idx={actionIndex}
                     data-fuzzy-settled-toggle="true"
                     type="button"
-                    onMouseEnter={() => setCursor(actionIndex)}
+                    onMouseMove={() => setCursor(actionIndex)}
                     onClick={() => setSettledExpanded((v) => !v)}
                     className={`w-full mt-1 text-left px-3 py-2 rounded-lg flex items-center justify-between text-xs font-mono transition-colors cursor-pointer border-t border-[var(--border)]/60 ${
                       isSelected
@@ -411,7 +408,7 @@ export const FuzzyFinder: React.FC<FuzzyFinderProps> = ({
                   key={item.id}
                   data-fuzzy-idx={actionIndex}
                   type="button"
-                  onMouseEnter={() => setCursor(actionIndex)}
+                  onMouseMove={() => setCursor(actionIndex)}
                   onClick={() => activate(item, false)}
                   className={`w-full text-left px-3 py-2 rounded-lg flex items-center gap-2.5 transition-colors cursor-pointer ${
                     isSelected
@@ -468,7 +465,7 @@ export const FuzzyFinder: React.FC<FuzzyFinderProps> = ({
 
         <div className="px-3 py-1.5 border-t border-[var(--border)] bg-[var(--bg-status)] flex items-center justify-between font-mono text-[10px] text-[var(--text-muted)]">
           <span>
-            Ctrl+j/k or ↑/↓ navigate · Enter open · Ctrl+v split
+            Ctrl+j/k or ↑/↓ navigate · Enter open · Shift+Enter split
             {!query.trim() ? " · Tab settled" : ""}
           </span>
           <span>

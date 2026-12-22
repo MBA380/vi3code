@@ -48,7 +48,8 @@ const windows: Binding[] = [
   ["c", "Close split", { type: "workspace.closeSplit" }],
   ["q", "Close split", { type: "workspace.closeSplit" }],
   ["o", "Toggle Zen", { type: "workspace.toggleZen" }],
-  ["w", "Cycle pane", { type: "focus.pane", direction: "right" }],
+  ["w", "Next pane", { type: "focus.pane", direction: "down" }],
+  ["W", "Previous pane", { type: "focus.pane", direction: "up" }],
 ];
 const go: Binding[] = [
   ["g", "Top", { type: "cursor.top" }],
@@ -58,19 +59,34 @@ const go: Binding[] = [
   ["t", "Terminal", { type: "inspector.toggle", tab: "terminal" }],
 ];
 const folds: Binding[] = [
+  ["t", "Align at top", { type: "cursor.align", position: "start" }],
+  ["z", "Center selection", { type: "cursor.align", position: "center" }],
+  ["b", "Align at bottom", { type: "cursor.align", position: "end" }],
   ["a", "Toggle fold", { type: "fold.toggle" }],
   ["o", "Open fold", { type: "fold.open" }],
   ["c", "Close fold", { type: "fold.close" }],
   ["R", "Open all", { type: "fold.openAll" }],
   ["M", "Close all", { type: "fold.closeAll" }],
 ];
-function jumps(direction: 1 | -1): Binding[] {
+function jumps(direction: 1 | -1, pane?: PaneId): Binding[] {
+  const attention: Binding = ["a", "Attention", { type: "workspace.nextAttention", direction }];
+  if (pane === "sidebar") return [
+    attention,
+    ["p", "Project, group or shelf", { type: "cursor.jumpSection", kind: "heading", direction }],
+    ["m", "Thread", { type: "cursor.jumpSection", kind: "message", direction }],
+  ];
+  if (pane === "inspector") return [
+    attention,
+    ["c", "Diff hunk", { type: "cursor.jumpSection", kind: "hunk", direction }],
+  ];
   return [
-    ["a", "Attention", { type: "workspace.nextAttention", direction }],
+    attention,
+    ["u", "Your prompt", { type: "cursor.jumpSection", kind: "prompt", direction }],
+    ["q", "Queued prompt", { type: "cursor.jumpSection", kind: "queue", direction }],
     ["m", "Message", { type: "cursor.jumpSection", kind: "message", direction }],
     ["t", "Tool", { type: "cursor.jumpSection", kind: "tool", direction }],
     ["e", "Error", { type: "cursor.jumpSection", kind: "error", direction }],
-    ["c", "Hunk", { type: "cursor.jumpSection", kind: "hunk", direction }],
+    ["c", "File change / diff hunk", { type: "cursor.jumpSection", kind: "hunk", direction }],
   ];
 }
 const common: Binding[] = [
@@ -84,8 +100,8 @@ const common: Binding[] = [
 ];
 const sidebar: Binding[] = [
   ["Enter", "Open selected", { type: "sidebar.openSelected" }],
-  ["l", "Open fold", { type: "fold.open" }],
-  ["h", "Close fold", { type: "fold.close" }],
+  ["l", "Expand / enter child / open", { type: "fold.open" }],
+  ["h", "Collapse / go to parent", { type: "fold.close" }],
   ["v", "Open in split", { type: "sidebar.openSelected", split: true }],
   ["n", "New thread", { type: "thread.new" }],
   ["W", "New worktree", { type: "thread.new", worktree: true }],
@@ -107,13 +123,16 @@ const sidebar: Binding[] = [
   ["Shift+Tab", "Previous filter", { type: "sidebar.cycleFilter", direction: -1 }],
 ];
 const reading: Binding[] = [
-  ["Enter", "Toggle fold", { type: "fold.toggle" }],
   ["n", "Next match", { type: "search.next", direction: 1 }],
 ];
 const transcript: Binding[] = [
+  ["H", "First visible row", { type: "cursor.viewport", position: "start" }],
+  ["M", "Middle visible row", { type: "cursor.viewport", position: "center" }],
+  ["L", "Last visible row", { type: "cursor.viewport", position: "end" }],
   ["Ctrl+f", "Find in conversation", { type: "search.transcript" }],
   ...reading,
-  ["l", "Toggle fold", { type: "fold.toggle" }],
+  ["Enter", "Toggle fold / edit queued prompt", { type: "fold.toggle" }],
+  ["l", "Expand / enter child", { type: "fold.open" }],
   ["h", "Close fold", { type: "fold.close" }],
   ["i", "Compose", { type: "mode.insert", position: "end" }],
   ["a", "Append", { type: "mode.insert", position: "end" }],
@@ -127,7 +146,10 @@ const transcript: Binding[] = [
 ];
 const inspector: Binding[] = [
   ...reading,
-  ["i", "Focus terminal", { type: "mode.insert", position: "end" }],
+  ["Enter", "Open folder / focus terminal", { type: "fold.toggle" }],
+  ["h", "Parent folder", { type: "fold.close" }],
+  ["l", "Enter folder / select file", { type: "fold.open" }],
+  ["i", "Focus filter, terminal or address", { type: "mode.insert", position: "end" }],
   ["a", "Focus terminal", { type: "mode.insert", position: "end" }],
   ["Tab", "Next tab", { type: "inspector.nextTab" }],
   ["Shift+Tab", "Previous tab", { type: "inspector.prevTab" }],
@@ -146,10 +168,19 @@ for (const [key, bindings] of [["z", folds], ["]", jumps(1)], ["[", jumps(-1)]] 
   prefixes.set(key, { bindings, hints: hints(bindings) });
 }
 
+function prefixFor(key: string, pane: PaneId) {
+  if ((key === "[" || key === "]") && (pane === "sidebar" || pane === "inspector")) {
+    const bindings = jumps(key === "[" ? -1 : 1, pane);
+    return { bindings, hints: hints(bindings) };
+  }
+  return prefixes.get(key);
+}
+
 export const ALL_KEYBINDINGS_REFERENCE = [
   { category: "Normal", bindings: [
     { key: "Esc / Ctrl+[", label: "Cancel" },
     { key: "Alt+v", label: "Toggle voice dictation" },
+    { key: "[count] G / gg", label: "Go to row number" },
     { key: "[count] j / ↓", label: "Move down" },
     { key: "[count] k / ↑", label: "Move up" },
     { key: "[count] Shift+J / K", label: "Scroll down / up · hold to accelerate" },
@@ -157,7 +188,19 @@ export const ALL_KEYBINDINGS_REFERENCE = [
     ...hints(common), ...hints(focus).map(h => ({ ...h, key: "Ctrl+" + h.key })),
   ] },
   ...Array.from(prefixes, ([category, prefix]) => ({ category, bindings: prefix.hints })),
-  { category: "Sidebar", bindings: [...hints(sidebar), { key: "dd", label: "Archive" }] },
+  { category: "Search & commands", bindings: [
+    { key: "Ctrl+j/k or Ctrl+n/p", label: "Next / previous result" },
+    { key: "Enter / Shift+Enter", label: "Open thread / split" },
+    { key: "Tab in /", label: "Keep sidebar filter" },
+    { key: "Tab in :", label: "Complete command" },
+    { key: "/ in ?", label: "Filter shortcuts" },
+  ] },
+  { category: "Sidebar", bindings: [
+    ...hints(sidebar),
+    { key: "]p / [p", label: "Next / previous project, group or shelf" },
+    { key: "]m / [m", label: "Next / previous thread" },
+    { key: "dd", label: "Archive" },
+  ] },
   { category: "Transcript", bindings: [...hints(transcript), { key: "yy", label: "Yank" }] },
   { category: "Inspector", bindings: [
     ...hints(inspector),
@@ -201,28 +244,35 @@ export function processNormalKey(
     if (navigation) return finish(navigation);
   }
   const pane = activePane === "sidebar" ? sidebar : activePane === "inspector" ? inspector : transcript;
+  const count = Math.min(Number(countBuffer || "1"), Number.MAX_SAFE_INTEGER);
+  if (countBuffer && ((!pendingKeys && stroke === "G") || (pendingKeys === "g" && stroke === "g"))) {
+    return finish({ type: "cursor.line", index: count - 1 });
+  }
   if (pendingKeys) {
+    if (pendingKeys === "Ctrl+w" && stroke === "Ctrl+w") return finish(lookup(windows, "w"));
     if (pendingKeys === "g" && index && !event.ctrlKey) {
       return finish({ type: "workspace.selectThreadIndex", index: Number(key) });
     }
     if (pendingKeys === "d" && stroke === "d" && pane === sidebar) return finish({ type: "thread.archive" });
     if (pendingKeys === "y" && stroke === "y" && pane === transcript) return finish({ type: "thread.yank" });
-    return finish(lookup(prefixes.get(pendingKeys)?.bindings ?? [], stroke));
+    const action = lookup(prefixFor(pendingKeys, activePane)?.bindings ?? [], stroke);
+    return finish(countBuffer && action?.type === "cursor.jumpSection" ? { ...action, count } : action);
   }
   if (!event.ctrlKey && (index || (key === "0" && countBuffer))) {
     return wait({ ...state, countBuffer: countBuffer + key });
   }
-  const prefix = prefixes.get(stroke);
+  const prefix = prefixFor(stroke, activePane);
   if (prefix || (pane === sidebar && stroke === "d") || (pane === transcript && stroke === "y")) {
     return wait({ ...state, pendingKeys: stroke, leaderActive: stroke === "Space", hints: prefix?.hints ?? [] });
   }
   if (["j", "k", "ArrowDown", "ArrowUp"].includes(stroke)) {
-    const count = Math.min(Number(countBuffer || "1"), Number.MAX_SAFE_INTEGER);
     return finish({ type: "cursor.move", delta: stroke === "j" || stroke === "ArrowDown" ? count : -count });
   }
   if (stroke === "J" || stroke === "K") {
-    const count = Math.min(Number(countBuffer || "1"), Number.MAX_SAFE_INTEGER);
     return finish({ type: "cursor.scroll", delta: stroke === "J" ? count : -count });
+  }
+  if ((stroke === "ArrowLeft" || stroke === "ArrowRight") && pane !== inspector) {
+    return finish(lookup(pane, stroke === "ArrowLeft" ? "h" : "l"));
   }
   return finish(lookup(common, stroke) ?? lookup(pane, stroke));
 }

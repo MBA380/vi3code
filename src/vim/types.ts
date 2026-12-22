@@ -16,9 +16,11 @@ export type VimAction =
   | { type: "cursor.move"; delta: number }
   | { type: "cursor.scroll"; delta: number }
   | { type: "cursor.top" }
+  | { type: "cursor.line"; index: number }
+  | { type: "cursor.viewport" | "cursor.align"; position: "start" | "center" | "end" }
   | { type: "cursor.bottom" }
   | { type: "cursor.halfPage"; direction: 1 | -1 }
-  | { type: "cursor.jumpSection"; kind: "message" | "tool" | "error" | "hunk"; direction: 1 | -1 }
+  | { type: "cursor.jumpSection"; kind: "message" | "tool" | "error" | "hunk" | "prompt" | "queue" | "heading"; direction: 1 | -1; count?: number }
   | { type: "fold.toggle" }
   | { type: "fold.open" }
   | { type: "fold.close" }

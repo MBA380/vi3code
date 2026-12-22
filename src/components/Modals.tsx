@@ -1,3 +1,4 @@
+import { inputDirection } from "../vim/navigation";
 import React, { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
@@ -61,7 +62,7 @@ const ModalDialog: React.FC<ModalDialogProps> = ({ title, onClose, children, cla
       const panel = panelRef.current;
       if (panel && !panel.contains(document.activeElement)) {
         const field = panel.querySelector<HTMLElement>("input:not([disabled],[type=hidden]), textarea:not([disabled])");
-        (field ?? panel).focus({ preventScroll: true });
+        (helpBody ? panel : field ?? panel).focus({ preventScroll: true });
       }
     });
     return () => {
@@ -72,13 +73,38 @@ const ModalDialog: React.FC<ModalDialogProps> = ({ title, onClose, children, cla
   }, []);
 
   React.useLayoutEffect(() => {
+    let pendingTop = false;
     const onKeyDown = (event: KeyboardEvent) => {
       const help = helpBody && !event.ctrlKey && !event.metaKey && !event.altKey;
       const { key } = event;
-      if (key === "Escape" || (help && (key === "q" || key === "?"))) {
+      if (event.isComposing) return;
+      const top = pendingTop && key === "g";
+      pendingTop = !!help && key === "g";
+      if (helpBody && event.target instanceof HTMLInputElement) {
+        if (key === "Enter" || key === "Escape" || (event.ctrlKey && key === "[")) {
+          event.preventDefault();
+          event.stopPropagation();
+          panelRef.current?.focus({ preventScroll: true });
+        }
+        return;
+      }
+      if (help && key === "/") {
+        event.preventDefault();
+        const input = helpBody.current?.querySelector("input");
+        input?.focus();
+        input?.select();
+      } else if (key === "Escape" || (event.ctrlKey && key === "[") || (help && (key === "q" || key === "?"))) {
         event.preventDefault();
         event.stopPropagation();
         onClose();
+      } else if (helpBody?.current && (top || key === "G" || key === "Home" || key === "End" ||
+          key === "PageDown" || key === "PageUp" || (event.ctrlKey && (key === "d" || key === "u")))) {
+        event.preventDefault();
+        event.stopPropagation();
+        const el = helpBody.current;
+        if (key === "G" || key === "End") el.scrollTop = el.scrollHeight;
+        else if (top || key === "Home") el.scrollTop = 0;
+        else el.scrollTop += el.clientHeight * (event.ctrlKey ? 0.5 : 0.9) * (key === "u" || key === "PageUp" ? -1 : 1);
       } else if (help && helpBody.current && ["j", "k", "ArrowDown", "ArrowUp"].includes(key)) {
         event.preventDefault();
         event.stopPropagation();
@@ -167,13 +193,6 @@ function KeyCaps({ keys }: { keys: string }) {
   );
 }
 
-function pickerStep(event: React.KeyboardEvent) {
-  const ctrl = event.ctrlKey && !event.altKey;
-  if (event.key === "ArrowDown" || (ctrl && ["j", "n"].includes(event.key))) return 1;
-  if (event.key === "ArrowUp" || (ctrl && ["k", "p"].includes(event.key))) return -1;
-  return 0;
-}
-
 interface NewThreadProps extends DialogProps {
   readonly defaultWorktree: boolean;
   readonly projects: ReadonlyArray<ProjectShell>;
@@ -229,7 +248,7 @@ function ProjectPicker({ defaultWorktree, projects, group, onClose }: Omit<NewTh
 
   function handleKey(event: React.KeyboardEvent) {
     if (event.nativeEvent.isComposing) return;
-    const step = pickerStep(event);
+    const step = inputDirection(event);
     if (event.ctrlKey && event.altKey && event.key.toLowerCase() === "n") {
       launch(null);
     } else if (event.ctrlKey && /^[1-9]$/.test(event.key)) {
@@ -735,7 +754,7 @@ export const ModelPickerModal: React.FC<{
                     if (visibleEntries[clampedCursor]) toggleFavorite(visibleEntries[clampedCursor]!);
                     return;
                   }
-                  const step = pickerStep(e);
+                  const step = inputDirection(e);
                   if (step) {
                     e.preventDefault();
                     setCursor(Math.max(0, Math.min(visibleEntries.length - 1, clampedCursor + step)));
@@ -877,7 +896,7 @@ export const ModelPickerModal: React.FC<{
             }
             const plain = !e.ctrlKey && !e.altKey && !e.metaKey;
             const step =
-              pickerStep(e) || (plain && e.key === "j" ? 1 : plain && e.key === "k" ? -1 : 0);
+              inputDirection(e) || (plain && e.key === "j" ? 1 : plain && e.key === "k" ? -1 : 0);
             if (step) {
               e.preventDefault();
               setOptionCursor(Math.max(0, Math.min(flatOptionRows.length - 1, clampedOptionCursor + step)));
@@ -1298,7 +1317,17 @@ export const HelpModal: React.FC<{ readonly open: boolean; readonly onClose: () 
   open,
   onClose,
 }) => {
+  const [query, setQuery] = useState("");
   if (!open) return null;
+  const words = query.trim().toLowerCase().split(/\s+/);
+  const sections = ALL_KEYBINDINGS_REFERENCE.map(({ category, bindings }) => ({
+    category,
+    bindings: bindings.filter(({ key, label }) => {
+      const text = (category + key + " " + category + " " + key + " " + label).toLowerCase();
+      return words.every(word => text.includes(word));
+    }),
+  })).filter(section => section.bindings.length);
+
 
   return (
     <ModalShell
@@ -1308,8 +1337,22 @@ export const HelpModal: React.FC<{ readonly open: boolean; readonly onClose: () 
       wide
       helpKeys
     >
+      <div className="sticky -top-4 z-10 -mt-4 py-3 mb-2 flex items-center gap-3 bg-[var(--bg-sidebar)]">
+        <input
+          aria-label="Filter shortcuts"
+          placeholder="/  Filter shortcuts by key or action"
+          className="flex-1 min-w-0 rounded-md border border-[var(--border)] bg-[var(--bg-elevated)] px-3 py-2 text-xs outline-none focus:border-[var(--border-focus)]"
+          value={query}
+          onChange={e => {
+            setQuery(e.target.value);
+            e.currentTarget.parentElement?.parentElement?.scrollTo(0, 0);
+          }}
+        />
+        <span className="hidden sm:inline text-xs text-[var(--text-muted)]">j/k scroll · gg/G jump · q close</span>
+      </div>
+      {!sections.length && <p className="py-6 text-center text-sm text-[var(--text-muted)]">No matching shortcuts</p>}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs font-mono">
-        {ALL_KEYBINDINGS_REFERENCE.map((section) => (
+        {sections.map((section) => (
           <div
             key={section.category}
             className="rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)]/60 p-3"
@@ -1320,8 +1363,8 @@ export const HelpModal: React.FC<{ readonly open: boolean; readonly onClose: () 
             <div className="space-y-1.5">
               {section.bindings.map((b) => (
                 <div key={`${b.key}-${b.label}`} className="flex items-center justify-between gap-2">
-                  <kbd className="px-1.5 py-0.5 rounded bg-[var(--bg-status)] border border-[var(--border)] text-[var(--amber)] text-[10.5px] shrink-0">
-                    {b.key}
+                  <kbd className="px-1.5 py-0.5 rounded bg-[var(--bg-status)] border border-[var(--border)] text-[var(--amber)] text-[10.5px]">
+                    {["g", "z", "[", "]", "Ctrl+w", "Space"].includes(section.category) ? section.category + " " : ""}{b.key}
                   </kbd>
                   <span className="text-[var(--text-secondary)] text-right text-[11px]">{b.label}</span>
                 </div>
@@ -1484,12 +1527,8 @@ function SearchList<T>({
         value={query}
         onChange={(e) => setQuery(e.target.value)}
         onKeyDown={(e) => {
-          const delta =
-            e.key === "ArrowDown" || (e.ctrlKey && e.key === "j")
-              ? 1
-              : e.key === "ArrowUp" || (e.ctrlKey && e.key === "k")
-                ? -1
-                : 0;
+          if (e.nativeEvent.isComposing) return;
+          const delta = inputDirection(e);
           if (delta) {
             e.preventDefault();
             setCursor((c) => Math.max(0, Math.min(rows.length - 1, c + delta)));
@@ -1780,7 +1819,7 @@ export const MoveWorkspaceModal: React.FC<{
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.nativeEvent.isComposing || e.target instanceof HTMLInputElement) return;
-    const step = pickerStep(e);
+    const step = inputDirection(e);
     if (step && options.length > 0) {
       e.preventDefault();
       setCursor((clampedCursor + step + options.length) % options.length);
@@ -1860,7 +1899,7 @@ export const MoveWorkspaceModal: React.FC<{
             value={customPath}
             onChange={(e) => setCustomPath(e.target.value)}
             onKeyDown={(e) => {
-              const step = pickerStep(e);
+              const step = inputDirection(e);
               if (step && options.length > 0) {
                 e.preventDefault();
                 setCursor((clampedCursor + step + options.length) % options.length);

@@ -4,7 +4,7 @@ import { createHoldScroll } from "../vim/holdScroll";
 import { parseExCommand } from "../vim/commands";
 import { INITIAL_KEY_ENGINE_STATE, processNormalKey } from "../vim/keyEngine";
 import type { KeyEngineState, PaneId, VimAction } from "../vim/types";
-import { LATEST_ROW, deriveThreadExecution, isThreadAttention, useWorkspaceState, workspaceStore } from "../state/store";
+import { LATEST_ROW, isThreadAttention, useWorkspaceState, workspaceStore } from "../state/store";
 import { prewarmPreviewConfig } from "../protocol/previewConfig";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { Sidebar, buildSidebarRows, computeSnoozeUntil, isThreadSnoozed } from "./Sidebar";
@@ -12,9 +12,11 @@ import { useDevicePreferences, loadPreferences } from "../state/preferences";
 import { UsageIndicator } from "./UsageIndicator";
 import { StatusLine } from "./StatusLine";
 import type { FindHandle } from "./TranscriptFind";
-import { ThreadPane } from "./ThreadPane";
+import { ThreadPane, type TranscriptNavigation } from "./ThreadPane";
 import { WhichKeyOverlay } from "./WhichKeyOverlay";
-import { buildTranscriptRows, summarizeWorkGroupForYank } from "./transcriptRows";
+import { moveRow, nextMatch, parentIndex, rowElement, sidebarKey, transcriptJump, viewportRow } from "../vim/navigation";
+import type { InspectorNavigation } from "./InspectorDrawer";
+import { summarizeWorkGroupForYank } from "./transcriptRows";
 
 const LazyInspectorDrawer = React.lazy(() =>
   import("./InspectorDrawer").then((m) => ({ default: m.InspectorDrawer })),
@@ -125,6 +127,10 @@ export const App: React.FC = () => {
     if (inspectorOpen) setInspectorEverOpened(true);
   }, [inspectorOpen]);
   const toggleSnoozedShelf = useCallback(() => setSnoozedShelfOpen((prev) => !prev), []);
+  const primaryNavigation = useRef<TranscriptNavigation>(null);
+  const secondaryNavigation = useRef<TranscriptNavigation>(null);
+  const inspectorNavigation = useRef<InspectorNavigation>(null);
+  const searchOrigin = useRef<{ pane: PaneId; open: boolean; cursor: number; query: string } | null>(null);
   const primaryFind = useRef<FindHandle>(null);
   const secondaryFind = useRef<FindHandle>(null);
   const primaryComposerRef = useRef<HTMLTextAreaElement | null>(null);
@@ -210,9 +216,30 @@ export const App: React.FC = () => {
   const renameThread = renameThreadId === null ? focusedThread : workspaceStore.getThreadById(renameThreadId);
 
   const sidebarCursor = Math.min(state.sidebarCursor, Math.max(0, sidebarRows.length - 1));
+  const sidebarScope = JSON.stringify([state.sidebarViewMode, state.sidebarFilter, state.sidebarSearch]);
+  const lastSidebar = useRef({ rows: sidebarRows, scope: sidebarScope, cursor: sidebarCursor });
+  React.useLayoutEffect(() => {
+    const last = lastSidebar.current;
+    lastSidebar.current = { rows: sidebarRows, scope: sidebarScope, cursor: sidebarCursor };
+    if (activePane !== "sidebar" || workspaceStore.getState() !== state) return;
+    let index = sidebarCursor;
+    if (state.vimMode === "SEARCH" && sidebarRows[index]?.kind !== "thread") {
+      index = Math.max(0, sidebarRows.findIndex(row => row.kind === "thread"));
+    } else if (last.scope === sidebarScope && last.rows !== sidebarRows && last.cursor === state.sidebarCursor) {
+      const row = last.rows[last.cursor];
+      if (row) {
+        const key = sidebarKey(row);
+        const moved = sidebarRows.findIndex(r => sidebarKey(r) === key);
+        if (moved >= 0) index = moved;
+      }
+    }
+    if (index !== state.sidebarCursor) workspaceStore.setSidebarCursor(index);
+  }, [activePane, sidebarCursor, sidebarRows, sidebarScope, state]);
+
   const targetThreadFromContext = useCallback(() => {
     const row = state.activePane === "sidebar" ? sidebarRows[sidebarCursor] : null;
-    return row?.kind === "thread" ? row.thread : focusedThread;
+    if (state.activePane !== "sidebar") return focusedThread;
+    return row?.kind === "thread" ? row.thread : null;
   }, [state.activePane, sidebarRows, sidebarCursor, focusedThread]);
 
   const renameFromContext = useCallback((title?: string) => {
@@ -247,7 +274,7 @@ export const App: React.FC = () => {
       const parsed = parseExCommand(raw);
       if (parsed.kind === "thread" && parsed.action === "rename") return renameFromContext(parsed.arg);
       if (/^:?rename$/i.test(raw.trim())) return renameFromContext();
-      const activeTid = workspaceStore.getFocusedThreadId();
+      const activeTid = parsed.kind === "thread" ? targetThreadFromContext()?.id ?? null : workspaceStore.getFocusedThreadId();
       const cwd = workspaceStore.getThreadCwd(activeTid);
       const backend = workspaceStore.getBackend();
 
@@ -422,7 +449,7 @@ export const App: React.FC = () => {
           break;
       }
     },
-    [state.projects, state.inspectorOpen, state.theme, renameFromContext],
+    [state.projects, state.inspectorOpen, state.theme, renameFromContext, targetThreadFromContext],
   );
 
   // Scope motion to the original view, independently of renders from streaming text.
@@ -454,7 +481,6 @@ export const App: React.FC = () => {
     sidebarCursor,
     targetThreadFromContext,
     renameFromContext,
-    timestampFormat: prefs.timestampFormat,
   });
   vimCtxRef.current = {
     visiblePaneOrder,
@@ -463,7 +489,6 @@ export const App: React.FC = () => {
     sidebarCursor,
     targetThreadFromContext,
     renameFromContext,
-    timestampFormat: prefs.timestampFormat,
   };
 
   const dispatchVimAction = useCallback(
@@ -483,49 +508,31 @@ export const App: React.FC = () => {
           ? pane
           : activeTid && activeTid === current.secondaryThreadId ? "secondary" : "primary";
       const find = paneKey === "primary" ? primaryFind : secondaryFind;
-      const activeProjection = activeTid ? current.projections[activeTid] ?? null : null;
-      const activeExecution = deriveThreadExecution(activeThread, activeProjection);
-      const activePendingRequestIds = new Set<string>([
-        ...activeExecution.pendingApprovals.map((a) => a.requestId),
-        ...activeExecution.pendingUserInputs.map((u) => u.requestId),
-      ]);
-      const activeItems = activeProjection?.items ?? [];
-      const activeRunning = activeExecution.isWorking;
-      const activeRunStartedAt =
-        activeExecution.activeRun?.workStartedAt ??
-        activeExecution.activeRun?.startedAt ??
-        activeExecution.activeRun?.requestedAt ??
-        activeThread?.activityRunStartedAt ??
-        activeThread?.latestRunStartedAt ??
-        activeThread?.latestRunRequestedAt ??
-        null;
-      const activeRunWaiting =
-        activeThread?.status === "waiting" ||
-        activeExecution.pendingApprovals.length > 0 ||
-        activeExecution.pendingUserInputs.length > 0;
-      const activeRows = buildTranscriptRows(
-        activeItems,
-        current.expandedItems,
-        undefined,
-        activePendingRequestIds,
-        ctx.timestampFormat,
-        activeRunning ? { running: true, waiting: activeRunWaiting, startedAt: activeRunStartedAt } : undefined,
-      );
-      const activeQueued = activeExecution.queuedMessages;
+      const navigation = (paneKey === "primary" ? primaryNavigation : secondaryNavigation).current;
+      const activeRows = navigation?.rows ?? [];
+      const activeQueued = navigation?.execution.queuedMessages ?? [];
       const totalActiveRows = activeRows.length + activeQueued.length;
+      const selected = Math.min(Math.max(0, totalActiveRows - 1), current.itemCursorByPane[paneKey]);
+      const scroller = () => document.querySelector<HTMLElement>(`[data-scroll-pane="${pane}"]`);
+
+      if (pane === "inspector" && inspectorNavigation.current?.handle(action)) return;
 
       switch (action.type) {
         case "focus.pane": {
-          const idx = ctx.visiblePaneOrder.indexOf(pane);
-          if (action.direction === "left" && idx > 0) {
-            workspaceStore.setActivePane(ctx.visiblePaneOrder[idx - 1]!);
-          } else if (action.direction === "right" && idx >= 0 && idx < ctx.visiblePaneOrder.length - 1) {
-            workspaceStore.setActivePane(ctx.visiblePaneOrder[idx + 1]!);
-          } else if (action.direction === "down" || action.direction === "up") {
-            const step = action.direction === "up" ? -1 : 1;
-            const nextIdx = (idx + step + ctx.visiblePaneOrder.length) % ctx.visiblePaneOrder.length;
-            workspaceStore.setActivePane(ctx.visiblePaneOrder[nextIdx]!);
+          const order = ctx.visiblePaneOrder;
+          const index = order.indexOf(pane);
+          const step = action.direction === "left" || action.direction === "up" ? -1 : 1;
+          const cycle = action.direction === "up" || action.direction === "down";
+          let next = order[cycle ? (index + step + order.length) % order.length : index + step];
+          if (!next && pane === "primary" && action.direction === "left" && !current.sidebarOpen) {
+            workspaceStore.toggleSidebar();
+            next = "sidebar";
           }
+          if (next === "sidebar") {
+            const match = ctx.sidebarRows.findIndex(row => row.kind === "thread" && row.thread.id === activeTid);
+            if (match >= 0) workspaceStore.setSidebarCursor(match);
+          }
+          if (next) workspaceStore.setActivePane(next);
           break;
         }
         case "focus.paneById":
@@ -554,23 +561,37 @@ export const App: React.FC = () => {
           const currIdx = attentionThreads.findIndex((t) => t.id === activeTid);
           const nextIdx =
             currIdx < 0
-              ? 0
+              ? (action.direction === 1 ? 0 : attentionThreads.length - 1)
               : (currIdx + action.direction + attentionThreads.length) % attentionThreads.length;
           workspaceStore.openThread(attentionThreads[nextIdx]!.id, { focus: true });
           break;
         }
+        case "cursor.line": {
+          if (pane === "sidebar") workspaceStore.setSidebarCursor(Math.min(action.index, Math.max(0, ctx.sidebarRows.length - 1)));
+          else if (pane !== "inspector" && totalActiveRows) workspaceStore.setItemCursor(paneKey, Math.min(action.index, totalActiveRows - 1));
+          break;
+        }
+        case "cursor.viewport": {
+          const el = scroller();
+          if (el && totalActiveRows) {
+            const index = viewportRow(el, totalActiveRows, action.position);
+            if (index >= 0) workspaceStore.setItemCursor(paneKey, index);
+          }
+          break;
+        }
+        case "cursor.align": {
+          const el = scroller();
+          if (el && pane !== "inspector") {
+            rowElement(el, pane === "sidebar" ? ctx.sidebarCursor : selected)?.scrollIntoView({ block: action.position });
+          }
+          break;
+        }
         case "cursor.move": {
           if (pane === "sidebar") {
-            const max = Math.max(0, ctx.sidebarRows.length - 1);
-            workspaceStore.setSidebarCursor(Math.min(max, Math.max(0, ctx.sidebarCursor + action.delta)));
-          } else if (pane === "inspector") {
-            workspaceStore.setInspectorCursor(Math.max(0, current.inspectorCursor + action.delta));
-            const el = document.querySelector<HTMLElement>('[data-scroll-pane="inspector"]');
-            el?.scrollBy({ top: action.delta * 48, behavior: "smooth" });
-          } else {
-            const max = Math.max(0, totalActiveRows - 1);
-            const curr = Math.min(max, current.itemCursorByPane[paneKey]);
-            const next = Math.min(max, Math.max(0, curr + action.delta));
+            workspaceStore.setSidebarCursor(moveRow(scroller(), ctx.sidebarRows.length, ctx.sidebarCursor, action.delta));
+          } else if (pane !== "inspector") {
+            const curr = selected;
+            const next = moveRow(scroller(), totalActiveRows, curr, action.delta);
             if (next === curr) {
               const el = document.querySelector<HTMLElement>(`[data-scroll-pane="${paneKey}"]`);
               if (el) {
@@ -615,7 +636,10 @@ export const App: React.FC = () => {
           break;
         case "cursor.halfPage": {
           if (pane === "sidebar") {
-            workspaceStore.setSidebarCursor(Math.min(Math.max(0, ctx.sidebarRows.length - 1), ctx.sidebarCursor + action.direction * 4));
+            const el = scroller();
+            const size = el && rowElement(el, ctx.sidebarCursor)?.offsetHeight;
+            const steps = el && size ? Math.max(1, Math.round(el.clientHeight / (2 * size))) : 4;
+            workspaceStore.setSidebarCursor(moveRow(el, ctx.sidebarRows.length, ctx.sidebarCursor, action.direction * steps));
             break;
           }
           const scrollTarget = document.querySelector<HTMLElement>(
@@ -627,38 +651,23 @@ export const App: React.FC = () => {
           break;
         }
         case "cursor.jumpSection": {
-          if (pane === "primary" || pane === "secondary") {
-            const matches = activeRows
-              .map((row, idx) => ({ row, idx }))
-              .filter(({ row }) => {
-                if (action.kind === "message") {
-                  return row.kind === "item" && (row.item.type === "user_message" || row.item.type === "assistant_message");
-                }
-                if (action.kind === "tool") {
-                  return (
-                    row.kind === "workgroup" ||
-                    (row.kind === "item" &&
-                      (row.item.type === "command_execution" || row.item.type === "file_change" || row.item.type === "dynamic_tool"))
-                  );
-                }
-                if (action.kind === "error") {
-                  return (
-                    row.kind === "item" &&
-                    (row.item.type === "error" ||
-                      row.item.type === "approval_request" ||
-                      row.item.type === "user_input_request" ||
-                      row.item.type === "secret_request")
-                  );
-                }
-                return true;
-              });
-            if (matches.length === 0) break;
-            const curr = Math.min(Math.max(0, activeRows.length - 1), current.itemCursorByPane[paneKey]);
-            const found =
-              action.direction > 0
-                ? matches.find((m) => m.idx > curr) ?? matches[0]
-                : [...matches].reverse().find((m) => m.idx < curr) ?? matches[matches.length - 1];
-            if (found) workspaceStore.setItemCursor(paneKey, found.idx);
+          if (pane === "sidebar") {
+            const headers = action.kind === "heading";
+            const indices = ctx.sidebarRows.flatMap((row, i) => (row.kind !== "thread") === headers ? [i] : []);
+            const index = nextMatch(indices, ctx.sidebarCursor, action.direction, action.count);
+            if (index >= 0) workspaceStore.setSidebarCursor(index);
+            else workspaceStore.pushToast(headers ? "No headings in this view" : "No threads in this view");
+          } else if (pane === "primary" || pane === "secondary") {
+            const index = transcriptJump(activeRows, activeQueued.length, selected, action);
+            if (index >= 0) {
+              workspaceStore.setItemCursor(paneKey, index);
+              if (index === selected) {
+                const el = scroller();
+                if (el) rowElement(el, index)?.scrollIntoView({ block: "nearest" });
+              }
+            } else {
+              workspaceStore.pushToast(action.kind === "queue" ? "No queued prompts" : "No matching items");
+            }
           }
           break;
         }
@@ -667,7 +676,20 @@ export const App: React.FC = () => {
         case "fold.close": {
           if (pane === "sidebar") {
             const row = ctx.sidebarRows[ctx.sidebarCursor];
-            if (row?.kind === "project") {
+            if (!row) break;
+            const open = row.kind === "project" ? !current.collapsedProjects[row.project.id] || !!current.sidebarSearch.trim()
+              : row.kind === "shelf" ? row.open : row.kind === "group" ? !row.collapsed : false;
+            if (action.type === "fold.close" && !open) {
+              const parent = parentIndex(ctx.sidebarRows, ctx.sidebarCursor);
+              if (parent >= 0) workspaceStore.setSidebarCursor(parent);
+              break;
+            }
+            if (action.type === "fold.open" && open) {
+              const child = ctx.sidebarCursor + 1;
+              if (parentIndex(ctx.sidebarRows, child) === ctx.sidebarCursor) workspaceStore.setSidebarCursor(child);
+              break;
+            }
+            if (row.kind === "project") {
               workspaceStore.toggleProjectCollapsed(
                 row.project.id,
                 action.type === "fold.close" ? true : action.type === "fold.open" ? false : undefined,
@@ -694,7 +716,7 @@ export const App: React.FC = () => {
           } else if (pane === "inspector" && current.inspectorTab === "terminal" && action.type === "fold.toggle") {
             workspaceStore.requestFocusTerminal();
           } else if (pane === "primary" || pane === "secondary") {
-            const clampedIdx = Math.min(Math.max(0, totalActiveRows - 1), current.itemCursorByPane[paneKey]);
+            const clampedIdx = selected;
             if (clampedIdx >= activeRows.length) {
               const qm = activeQueued[clampedIdx - activeRows.length];
               if (qm && activeTid && (action.type === "fold.toggle" || action.type === "fold.open")) {
@@ -705,6 +727,11 @@ export const App: React.FC = () => {
             const row = activeRows[clampedIdx];
             if (!row) break;
             if (row.kind === "workgroup") {
+              const child = activeRows[clampedIdx + 1];
+              if (action.type === "fold.open" && row.expanded && child?.kind === "item" && child.parentGroupId === row.id) {
+                workspaceStore.setItemCursor(paneKey, clampedIdx + 1);
+                break;
+              }
               // Keep the cursor on the header when expanding the last group.
               workspaceStore.setItemCursor(paneKey, clampedIdx);
               workspaceStore.toggleItemExpanded(
@@ -726,11 +753,21 @@ export const App: React.FC = () => {
           break;
         }
         case "fold.openAll":
-          if (activeTid) workspaceStore.setAllItemsExpanded(activeTid, true);
+        case "fold.closeAll": {
+          const expand = action.type === "fold.openAll";
+          if (pane === "sidebar") {
+            if (current.sidebarViewMode === "activity") setSnoozedShelfOpen(expand);
+            workspaceStore.setSidebarExpanded(expand);
+          } else if (activeTid && pane !== "inspector") {
+            const row = activeRows[selected];
+            if (!expand && row?.kind === "item" && row.parentGroupId && current.itemCursorByPane[paneKey] !== LATEST_ROW) {
+              const parent = activeRows.filter(r => r.kind !== "item" || !r.nested).findIndex(r => r.id === row.parentGroupId);
+              if (parent >= 0) workspaceStore.setItemCursor(paneKey, parent);
+            }
+            workspaceStore.setAllItemsExpanded(activeTid, expand);
+          }
           break;
-        case "fold.closeAll":
-          if (activeTid) workspaceStore.setAllItemsExpanded(activeTid, false);
-          break;
+        }
         case "sidebar.openSelected": {
           const row = ctx.sidebarRows[ctx.sidebarCursor];
           if (row?.kind === "project") {
@@ -831,7 +868,7 @@ export const App: React.FC = () => {
           if (activeTid) void workspaceStore.stopThread(activeTid);
           break;
         case "thread.yank": {
-          const clampedIdx = Math.min(Math.max(0, totalActiveRows - 1), current.itemCursorByPane[paneKey]);
+          const clampedIdx = selected;
           if (clampedIdx >= activeRows.length) {
             const qm = activeQueued[clampedIdx - activeRows.length];
             if (qm) void workspaceStore.copyMessage(qm.text);
@@ -857,7 +894,8 @@ export const App: React.FC = () => {
         case "thread.approve":
         case "thread.decline": {
           if (!activeTid) break;
-          const livePendingId = activeExecution.pendingApprovals.find(
+          const activeItems = current.projections[activeTid]?.items ?? [];
+          const livePendingId = navigation?.execution.pendingApprovals.find(
             (a) => a.responseCapability === "live",
           )?.requestId;
           const fallbackItem = activeItems.find(
@@ -895,7 +933,8 @@ export const App: React.FC = () => {
           break;
         }
         case "mode.normal":
-          find.current?.close();
+          if (pane === "sidebar" && current.sidebarSearch) workspaceStore.setSidebarSearch("");
+          else find.current?.close();
           workspaceStore.setVimMode("NORMAL");
           break;
         case "mode.command":
@@ -903,6 +942,7 @@ export const App: React.FC = () => {
           workspaceStore.setVimMode("COMMAND");
           break;
         case "mode.search":
+          searchOrigin.current = { pane, open: current.sidebarOpen, cursor: ctx.sidebarCursor, query: current.sidebarSearch };
           workspaceStore.setActivePane("sidebar");
           if (!current.sidebarOpen) workspaceStore.toggleSidebar();
           workspaceStore.setVimMode("SEARCH");
@@ -921,7 +961,8 @@ export const App: React.FC = () => {
           break;
         case "modal.open":
           if (action.modal === "thread-tags" || action.modal === "move-workspace") {
-            workspaceStore.setActiveModal(action.modal, ctx.targetThreadFromContext()?.id ?? null);
+            const target = ctx.targetThreadFromContext();
+            if (target) workspaceStore.setActiveModal(action.modal, target.id);
           } else {
             workspaceStore.setActiveModal(action.modal);
           }
@@ -961,6 +1002,7 @@ export const App: React.FC = () => {
   // Global Vim key listener
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) return;
       if (event.repeat && scroll.isPressed(event.key)) {
         event.preventDefault();
         return;
@@ -1018,7 +1060,7 @@ export const App: React.FC = () => {
       if (event.altKey && !event.ctrlKey && !event.metaKey && event.key?.toLowerCase() === "v") {
         event.preventDefault();
         event.stopPropagation();
-        workspaceStore.toggleVoice();
+        if (!event.repeat) workspaceStore.toggleVoice();
         setKeyState(INITIAL_KEY_ENGINE_STATE);
         return;
       }
@@ -1033,12 +1075,13 @@ export const App: React.FC = () => {
         return;
       }
 
+      if ((event.key === "Escape" || (event.ctrlKey && event.key === "[")) && (keyState.pendingKeys || keyState.countBuffer)) {
+        event.preventDefault();
+        setKeyState(INITIAL_KEY_ENGINE_STATE);
+        return;
+      }
+
       if (overlay && (sidebarOpen || inspectorOpen) && state.vimMode === "NORMAL" && event.key === "Escape") {
-        if (keyState.pendingKeys || keyState.countBuffer) {
-          event.preventDefault();
-          setKeyState(INITIAL_KEY_ENGINE_STATE);
-          return;
-        }
         event.preventDefault();
         (document.activeElement as HTMLElement | null)?.blur?.();
         closeOverlay();
@@ -1071,6 +1114,13 @@ export const App: React.FC = () => {
         return;
       }
 
+      // A held key must never archive multiple threads, answer a second
+      // request, or turn an unfinished prefix into a destructive command.
+      if (event.repeat && !event.metaKey && !event.altKey &&
+          (event.ctrlKey ? event.key === "c" : ["d", "x", "D", "A", "S", "Z", "s", "p", "F", "Enter", " "].includes(event.key))) {
+        event.preventDefault();
+        return;
+      }
       const result = processNormalKey(
         keyState,
         {
@@ -1103,9 +1153,36 @@ export const App: React.FC = () => {
     executeExCommandRef.current(val);
   }, []);
   const handleSearchChange = useCallback((val: string) => workspaceStore.setSidebarSearch(val), []);
-  const handleSearchSubmit = useCallback(() => workspaceStore.setVimMode("NORMAL"), []);
+  const handleSearchMove = useCallback((direction: 1 | -1) => {
+    const { sidebarRows, sidebarCursor } = vimCtxRef.current;
+    const matches = sidebarRows.flatMap((row, index) => row.kind === "thread" ? [index] : []);
+    const index = nextMatch(matches, sidebarCursor, direction);
+    if (index >= 0) workspaceStore.setSidebarCursor(index);
+  }, []);
+  const handleSearchSubmit = useCallback((split: boolean, keepFilter: boolean) => {
+    if (workspaceStore.getState().vimMode !== "SEARCH") return;
+    const { sidebarRows, sidebarCursor } = vimCtxRef.current;
+    const row = sidebarRows[sidebarCursor];
+    if (!keepFilter && row?.kind !== "thread") return;
+    const origin = searchOrigin.current;
+    searchOrigin.current = null;
+    workspaceStore.setVimMode("NORMAL");
+    if (!keepFilter && row?.kind === "thread") {
+      workspaceStore.setSidebarSearch("");
+      if (!origin?.open && workspaceStore.getState().sidebarOpen) workspaceStore.toggleSidebar();
+      if (!split && origin?.pane === "secondary") workspaceStore.setActivePane("secondary");
+      workspaceStore.openThread(row.thread.id, { split, focus: true });
+    }
+  }, []);
   const handleCancelInput = useCallback(() => {
-    if (workspaceStore.getState().vimMode === "SEARCH") workspaceStore.setSidebarSearch("");
+    const origin = searchOrigin.current;
+    if (workspaceStore.getState().vimMode === "SEARCH" && origin) {
+      searchOrigin.current = null;
+      workspaceStore.setSidebarSearch(origin.query);
+      workspaceStore.setSidebarCursor(origin.cursor);
+      if (!origin.open && workspaceStore.getState().sidebarOpen) workspaceStore.toggleSidebar();
+      workspaceStore.setActivePane(origin.pane);
+    }
     setCommandText("");
     workspaceStore.setVimMode("NORMAL");
   }, []);
@@ -1166,6 +1243,7 @@ export const App: React.FC = () => {
             availableEditors={state.serverConfig?.availableEditors}
             familyCandidates={primaryFamilyCandidates}
             secondaryThreadId={state.secondaryThreadId}
+            navigationRef={primaryNavigation}
             findRef={primaryFind}
             composerInputRef={primaryComposerRef}
           />
@@ -1182,6 +1260,7 @@ export const App: React.FC = () => {
               expandedItems={state.expandedItems}
               isSplit={true}
               isRightmostHeader={!state.inspectorOpen || overlay}
+              navigationRef={secondaryNavigation}
               findRef={secondaryFind}
               composerInputRef={secondaryComposerRef}
             />
@@ -1191,6 +1270,7 @@ export const App: React.FC = () => {
         {inspectorEverOpened && (
           <Suspense fallback={null}>
             <LazyInspectorDrawer
+              navigationRef={inspectorNavigation}
               overlay={overlay}
               open={state.inspectorOpen}
               active={state.activePane === "inspector"}
@@ -1258,6 +1338,7 @@ export const App: React.FC = () => {
         onCommandChange={setCommandText}
         onCommandSubmit={handleCommandSubmit}
         onSearchChange={handleSearchChange}
+        onSearchMove={handleSearchMove}
         onSearchSubmit={handleSearchSubmit}
         onCancelInput={handleCancelInput}
         onOpenConnection={handleOpenConnection}

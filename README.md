@@ -159,11 +159,18 @@ Open `http://127.0.0.1:5173` in any browser:
 
 ## Vim Keybindings Reference
 
+Press `?` and then `/` to filter shortcuts by key or action. Press `Enter` to read the matches with `j` and `k`, then `q` to close help.
+
+- **Switch threads** with `/` and part of the title. Move through results with `Ctrl+j/k`, `Ctrl+n/p` or the arrow keys. `Enter` opens the selection, `Shift+Enter` or `Ctrl+Enter` opens a split, `Tab` keeps the filter, and `Esc` cancels. The fuzzy switcher (`Space Space`) uses the same open and split shortcuts and supports pasting with `Ctrl+v`.
+- **Read long chats** with `Shift+J/K` or half-page scrolls. If your selection scrolls offscreen, `j/k` resumes at the visible edge. Use `2[u` to go back two prompts and `zz` to center the selection.
+- **Choose a command** with `:` and a prefix. Use arrows or `Ctrl+j/k` to select, `Tab` to complete the name for arguments, or `Enter` to run it.
+
 ### Pane & Window Management
 | Keys | Action |
 | --- | --- |
 | `Ctrl+h` / `Ctrl+j` / `Ctrl+k` / `Ctrl+l` | Focus pane left / down / up / right |
 | `Ctrl+w h/j/k/l` | Focus pane left / down / up / right |
+| `Ctrl+w w` / `Ctrl+w W` | Cycle forward / backward through visible panes, wrapping at either end |
 | `Ctrl+w v` or `Space v` | Split workspace vertically (2 parallel worktree threads) |
 | `Ctrl+w c` or `Ctrl+w q` | Close active split or inspector |
 | `Ctrl+w o` | Toggle Zen mode (maximize primary pane) |
@@ -176,20 +183,28 @@ Open `http://127.0.0.1:5173` in any browser:
 | `[count] j` / `[count] k` | Move cursor down / up (e.g. `5j`, `12k`) |
 | `Shift+J` / `Shift+K` | Scroll down / up without moving the cursor. Tap for one step, use a count for several, or hold for continuous scrolling. Adjust **Settings → Scroll acceleration** to Steady, Gentle (default), or Fast. |
 | `gg` / `G` | Jump to the top or return to the latest message and follow new output |
+| `12G` / `12gg` | Select row 12 in the current list or conversation |
+| `H` / `M` / `L` | Select the first, middle or last visible chat row |
+| `zt` / `zz` / `zb` | Align the selected chat or sidebar row at the top, center or bottom |
 | `Ctrl+f` | Find text in the current conversation. Expand folded sections first to include them. |
 | `Enter` / `Shift+Enter` in Find | Next or previous match. Press `Esc` to close and use `n` / `N` to repeat the search. |
 | `Ctrl+d` / `Ctrl+u` | Half-page scroll down / up |
+| `]u` / `[u` | Next / previous prompt you sent |
+| `]q` / `[q` | Next / previous queued prompt. Press `Enter` to edit it. |
+| `]c` / `[c` | Next / previous file change in chat or hunk in Diff |
 | `]m` / `[m` | Next / previous user or assistant message |
 | `]t` / `[t` | Next / previous collapsed workgroup or tool card |
 | `]e` / `[e` | Next / previous error or approval request |
 | `Enter` / `za` | Toggle fold on focused workgroup, reasoning, command, or shelf |
 | `zo` / `zc` | Open / close fold (nested `zc` collapses parent workgroup) |
-| `zR` / `zM` | Expand all / collapse all cards in thread |
+| `zR` / `zM` | Expand all / collapse all in the focused chat or sidebar |
 
 ### Pane-Specific Actions
 | Context | Keys | Action |
 | --- | --- | --- |
-| **Sidebar** | `Enter` / `l` | Open thread (or toggle `Working` / `Settled` shelf / project) |
+| **Sidebar** | `Enter` | Open a thread or toggle a project, group or shelf |
+| **Sidebar** | `h` / `l` or `←` / `→` | Collapse or go to parent / expand, enter first child or open thread |
+| **Sidebar** | `]p` / `[p` · `]m` / `[m` | Jump between headings · jump between threads, skipping headings |
 | **Sidebar** | `v` | Open selected thread in vertical split |
 | **Sidebar** | `Tab` / `Shift+Tab` | Cycle sidebar filters forward / backward |
 | **Sidebar** | `n` / `W` | Open New Thread project picker (Local / Worktree) |
@@ -202,6 +217,9 @@ Open `http://127.0.0.1:5173` in any browser:
 | **Thread** | `A` / `D` | Approve / Decline pending approval card |
 | **Thread** | `S` | Stop / interrupt active agent run |
 | **Inspector** | `gd` / `gf` / `gb` / `gt` | Open Diff / Files / Browser / Terminal (auto-focuses terminal) |
+| **Files** | `/` or `i` | Focus the file filter or grep query |
+| **Files** | `h` / `l` or `Enter` | Go up one folder / open selection |
+| **Files & Diff** | `j/k` · `gg/G` · `Shift+J/K` | Select a file · first/last file · scroll the preview |
 | **Inspector** | `Tab` / `Shift+Tab` / `q` | Next tab / Previous tab / Close inspector |
 | **Terminal** | `i` / `a` / `Enter` | Focus terminal and start typing (`INSERT` mode) |
 | **Terminal** | `Shift+Esc` or `Ctrl+\ Ctrl+n` | Unfocus terminal back to Inspector `NORMAL` mode |
