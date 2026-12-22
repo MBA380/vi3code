@@ -1,0 +1,110 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  checkForUpdate,
+  compareSemver,
+  extractReleaseSummary,
+  parseReleasePayload,
+} from "./updateChecker";
+
+describe("compareSemver", () => {
+  it("compares standard semantic versions with or without v prefix", () => {
+    expect(compareSemver("0.2.0", "0.1.0")).toBe(1);
+    expect(compareSemver("v1.0.0", "0.9.9")).toBe(1);
+    expect(compareSemver("0.1.0", "v0.1.0")).toBe(0);
+    expect(compareSemver("0.1.0", "0.1.1")).toBe(-1);
+  });
+
+  it("ranks stable releases higher than matching prereleases", () => {
+    expect(compareSemver("0.2.0", "0.2.0-beta.1")).toBe(1);
+    expect(compareSemver("0.2.0-beta.1", "0.2.0")).toBe(-1);
+    expect(compareSemver("0.2.0-beta.2", "0.2.0-beta.1")).toBe(1);
+  });
+});
+
+describe("extractReleaseSummary", () => {
+  it("skips headings like What's Changed and strips markdown formatting", () => {
+    const body = `## What's Changed\n- **New:** Added [update notifications](https://example.com) with \`vi3code\`\n`;
+    expect(extractReleaseSummary(body)).toBe("New: Added update notifications with vi3code");
+  });
+});
+
+describe("parseReleasePayload", () => {
+  it("detects when a newer GitHub release is available", () => {
+    const result = parseReleasePayload(
+      {
+        tag_name: "v0.2.0",
+        name: "vi3code v0.2.0",
+        html_url: "https://github.com/MBA380/vi3code/releases/tag/v0.2.0",
+        published_at: "2026-12-23T00:00:00Z",
+        body: "## What's Changed\n- Faster rendering",
+        draft: false,
+        prerelease: false,
+      },
+      "0.1.0",
+    );
+
+    expect(result.status).toBe("available");
+    if (result.status === "available") {
+      expect(result.update.latestVersion).toBe("0.2.0");
+      expect(result.update.tagName).toBe("v0.2.0");
+      expect(result.update.notes).toBe("Faster rendering");
+    }
+  });
+
+  it("reports up-to-date when current version matches or exceeds latest", () => {
+    const result = parseReleasePayload(
+      { tag_name: "v0.1.0", draft: false, prerelease: false },
+      "0.1.0",
+    );
+    expect(result).toEqual({
+      status: "up-to-date",
+      currentVersion: "0.1.0",
+      latestVersion: "0.1.0",
+    });
+  });
+
+  it("ignores draft and prerelease entries", () => {
+    expect(
+      parseReleasePayload({ tag_name: "v0.9.0", draft: true }, "0.1.0").status,
+    ).toBe("up-to-date");
+    expect(
+      parseReleasePayload({ tag_name: "v0.9.0-rc.1", prerelease: true }, "0.1.0").status,
+    ).toBe("up-to-date");
+  });
+});
+
+describe("checkForUpdate", () => {
+  it("treats 404 (no releases published yet) as up-to-date", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 404 }));
+    const result = await checkForUpdate({
+      force: true,
+      currentVersion: "0.1.0",
+      fetchImpl: fetchMock,
+    });
+    expect(result).toEqual({
+      status: "up-to-date",
+      currentVersion: "0.1.0",
+      latestVersion: null,
+    });
+  });
+
+  it("returns available update when GitHub API returns a newer release", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          tag_name: "v0.3.0",
+          name: "vi3code v0.3.0",
+          html_url: "https://github.com/MBA380/vi3code/releases/tag/v0.3.0",
+          body: "- Update banner support",
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    const result = await checkForUpdate({
+      force: true,
+      currentVersion: "0.1.0",
+      fetchImpl: fetchMock,
+    });
+    expect(result.status).toBe("available");
+  });
+});

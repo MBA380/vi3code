@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
+  ArrowUpCircle,
   ChevronRight,
   Gauge,
   Keyboard,
@@ -8,6 +9,11 @@ import {
   Settings2,
   X,
 } from "lucide-react";
+import {
+  getAppVersion,
+  isUpdateCheckEnabled,
+  setUpdateCheckEnabled,
+} from "../protocol/updateChecker";
 import { workspaceStore, type WorkspaceState } from "../state/store";
 import {
   loadPreferences,
@@ -20,7 +26,7 @@ import {
 import { readScrollAcceleration, SCROLL_SETTING, type ScrollAcceleration } from "../vim/holdScroll";
 import type { ThemeId } from "../vim/types";
 
-export function Settings({ state }: { state: WorkspaceState }) {
+export function Settings({ state, onCheckForUpdate }: { state: WorkspaceState; onCheckForUpdate?: () => Promise<void> }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const frame = useRef<HTMLIFrameElement>(null);
   const prefs = useDevicePreferences();
@@ -28,6 +34,8 @@ export function Settings({ state }: { state: WorkspaceState }) {
   const [acceleration, setAcceleration] = useState(readScrollAcceleration);
   const [audio, setAudio] = useState(rawAudioChoice);
   const [saving, setSaving] = useState(false);
+  const [autoUpdateCheck, setAutoUpdateCheck] = useState(isUpdateCheckEnabled);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
   const desktop =
     import.meta.env.VI3_SETTINGS &&
     window.desktopBridge &&
@@ -281,6 +289,37 @@ export function Settings({ state }: { state: WorkspaceState }) {
             <Keyboard size={16} />
             Keyboard shortcuts<kbd>?</kbd>
           </button>
+          <h3>Updates (v{getAppVersion()})</h3>
+          <label>
+            <span>
+              Check for updates automatically
+              <small>
+                Notify when a newer GitHub release of vi3code is available.
+              </small>
+            </span>
+            <input
+              type="checkbox"
+              checked={autoUpdateCheck}
+              onChange={(e) => {
+                setUpdateCheckEnabled(e.target.checked);
+                setAutoUpdateCheck(e.target.checked);
+              }}
+            />
+          </label>
+          {onCheckForUpdate && (
+            <button
+              className="vi-settings-link"
+              disabled={checkingUpdate}
+              onClick={() => {
+                setCheckingUpdate(true);
+                void onCheckForUpdate().finally(() => setCheckingUpdate(false));
+              }}
+            >
+              <ArrowUpCircle size={16} />
+              {checkingUpdate ? "Checking for updates..." : "Check for updates"}
+              <kbd>:update</kbd>
+            </button>
+          )}
           {!desktop && (
             <p className="mt-4 text-xs text-[var(--text-muted)]">
               The full T3 settings panel requires a desktop connection and a

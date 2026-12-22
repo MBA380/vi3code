@@ -19,6 +19,7 @@ export type ParsedCommand =
   | { kind: "voice" }
   | { kind: "connect"; url?: string }
   | { kind: "demo" }
+  | { kind: "update" }
   | { kind: "help" }
   | { kind: "unknown"; raw: string };
 
@@ -74,6 +75,7 @@ const definitions: [string, string, string][] = [
   ["voice", "", "Toggle voice input"],
   ["connect", "[url]", "Connect to a server"],
   ["demo", "", "Enter demo mode"],
+  ["update check-update", "", "Check for vi3code updates"],
   ["help h", "", "Show help"],
 ];
 
@@ -180,6 +182,7 @@ export function parseExCommand(raw: string): ParsedCommand {
     case "usage":
     case "usage-report":
     case "voice":
+    case "update":
     case "help":
       return { kind: command };
     default:

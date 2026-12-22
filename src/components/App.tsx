@@ -11,6 +11,15 @@ import { Sidebar, buildSidebarRows, computeSnoozeUntil, isThreadSnoozed } from "
 import { useDevicePreferences, loadPreferences } from "../state/preferences";
 import { UsageIndicator } from "./UsageIndicator";
 import { StatusLine } from "./StatusLine";
+import { UpdateNotification } from "./UpdateNotification";
+import {
+  checkForUpdate,
+  clearDismissedUpdateVersion,
+  dismissUpdateVersion,
+  getDismissedUpdateVersion,
+  isUpdateCheckEnabled,
+  type UpdateInfo,
+} from "../protocol/updateChecker";
 import type { FindHandle } from "./TranscriptFind";
 import { ThreadPane, type TranscriptNavigation } from "./ThreadPane";
 import { WhichKeyOverlay } from "./WhichKeyOverlay";
@@ -122,6 +131,8 @@ export const App: React.FC = () => {
   const [commandText, setCommandText] = useState("");
   const [renameThreadId, setRenameThreadId] = useState<string | null>(null);
   const [snoozedShelfOpen, setSnoozedShelfOpen] = useState(false);
+  const [availableUpdate, setAvailableUpdate] = useState<UpdateInfo | null>(null);
+  const [updateBannerVisible, setUpdateBannerVisible] = useState(false);
   const [inspectorEverOpened, setInspectorEverOpened] = useState(inspectorOpen);
   useEffect(() => {
     if (inspectorOpen) setInspectorEverOpened(true);
@@ -148,6 +159,56 @@ export const App: React.FC = () => {
 
   const prefs = useDevicePreferences();
   useEffect(()=> { void loadPreferences().catch(()=>workspaceStore.pushToast("Could not load device settings","warning")); },[]);
+  useEffect(() => {
+    if (!isUpdateCheckEnabled()) return;
+    const controller = new AbortController();
+    void checkForUpdate({ signal: controller.signal }).then((result) => {
+      if (controller.signal.aborted || result.status !== "available") return;
+      setAvailableUpdate(result.update);
+      if (getDismissedUpdateVersion() !== result.update.latestVersion) {
+        setUpdateBannerVisible(true);
+      }
+    });
+    return () => controller.abort();
+  }, []);
+
+  const handleManualUpdateCheck = useCallback(async () => {
+    const result = await checkForUpdate({ force: true });
+    if (result.status === "available") {
+      clearDismissedUpdateVersion();
+      setAvailableUpdate(result.update);
+      setUpdateBannerVisible(true);
+      workspaceStore.pushToast(`Update available: ${result.update.tagName}`, "info");
+    } else if (result.status === "up-to-date") {
+      setAvailableUpdate(null);
+      setUpdateBannerVisible(false);
+      workspaceStore.pushToast(`vi3code v${result.currentVersion} is up to date`, "success");
+    } else {
+      workspaceStore.pushToast(`Update check failed: ${result.message}`, "warning");
+    }
+  }, []);
+
+  const handleOpenReleaseUrl = useCallback((url: string) => {
+    if (window.desktopBridge?.openExternal) {
+      void window.desktopBridge.openExternal(url);
+    } else {
+      window.open(url, "_blank", "noopener,noreferrer");
+    }
+  }, []);
+
+  const handleDismissUpdate = useCallback((version: string) => {
+    dismissUpdateVersion(version);
+    setUpdateBannerVisible(false);
+  }, []);
+
+  const handleStatusLineUpdateClick = useCallback(() => {
+    if (!availableUpdate) return;
+    if (updateBannerVisible) {
+      handleOpenReleaseUrl(availableUpdate.url);
+    } else {
+      setUpdateBannerVisible(true);
+    }
+  }, [availableUpdate, updateBannerVisible, handleOpenReleaseUrl]);
   useEffect(() => {
     workspaceStore.setSidebarGrouping(prefs.boringSidebarEnabled === true);
   }, [prefs.boringSidebarEnabled]);
@@ -439,6 +500,9 @@ export const App: React.FC = () => {
         case "voice":
           workspaceStore.toggleVoice();
           break;
+        case "update":
+          void handleManualUpdateCheck();
+          break;
         case "help":
           workspaceStore.setActiveModal("help");
           break;
@@ -449,7 +513,7 @@ export const App: React.FC = () => {
           break;
       }
     },
-    [state.projects, state.inspectorOpen, state.theme, renameFromContext, targetThreadFromContext],
+    [state.projects, state.inspectorOpen, state.theme, renameFromContext, targetThreadFromContext, handleManualUpdateCheck],
   );
 
   // Scope motion to the original view, independently of renders from streaming text.
@@ -1310,6 +1374,15 @@ export const App: React.FC = () => {
         </div>
       )}
 
+      {/* Update notification banner */}
+      {availableUpdate && updateBannerVisible && (
+        <UpdateNotification
+          update={availableUpdate}
+          onOpenRelease={handleOpenReleaseUrl}
+          onDismiss={handleDismissUpdate}
+        />
+      )}
+
       {/* Which-Key floating guide */}
       <WhichKeyOverlay keyState={keyState} onKey={key => {
         const result = processNormalKey(keyState, {
@@ -1343,6 +1416,8 @@ export const App: React.FC = () => {
         onCancelInput={handleCancelInput}
         onOpenConnection={handleOpenConnection}
         onOpenHelp={handleOpenHelp}
+        availableUpdate={availableUpdate}
+        onOpenUpdate={handleStatusLineUpdateClick}
       />
 
       {/* Overlays & Modals */}
@@ -1400,7 +1475,7 @@ export const App: React.FC = () => {
             />
           )}
           {state.activeModal === "details" && <LazyThreadDetailsMenu />}
-          {(state.activeModal === "settings" || state.activeModal === "automations") && <LazySettings state={state} />}
+          {(state.activeModal === "settings" || state.activeModal === "automations") && <LazySettings state={state} onCheckForUpdate={handleManualUpdateCheck} />}
           {state.activeModal === "connection" && (
             <LazyConnectionModal
               open

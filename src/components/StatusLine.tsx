@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
-import { GitBranch, HelpCircle, Plug, Sparkles } from "lucide-react";
+import { ArrowUpCircle, GitBranch, HelpCircle, Plug, Sparkles } from "lucide-react";
+import type { UpdateInfo } from "../protocol/updateChecker";
 import type { ConnectionState, ThreadShell } from "../protocol/types";
 import { inputDirection } from "../vim/navigation";
 import { filterExCommands } from "../vim/commands";
@@ -23,6 +24,8 @@ interface StatusLineProps {
   readonly onCancelInput: () => void;
   readonly onOpenConnection: () => void;
   readonly onOpenHelp: () => void;
+  readonly availableUpdate?: UpdateInfo | null;
+  readonly onOpenUpdate?: () => void;
 }
 
 const MODE_STYLE: Record<VimMode, string> = {
@@ -50,6 +53,8 @@ export const StatusLine: React.FC<StatusLineProps> = React.memo(({
   onCancelInput,
   onOpenConnection,
   onOpenHelp,
+  availableUpdate,
+  onOpenUpdate,
 }) => {
   const inputRef = useRef<HTMLInputElement | null>(null);
 
@@ -195,6 +200,18 @@ export const StatusLine: React.FC<StatusLineProps> = React.memo(({
                 {keyState.countBuffer}
                 {keyState.pendingKeys}
               </span>
+            )}
+
+            {availableUpdate && onOpenUpdate && (
+              <button
+                type="button"
+                onClick={onOpenUpdate}
+                title={`vi3code ${availableUpdate.tagName} available (click to view release)`}
+                className="h-full px-2 inline-flex items-center gap-1 text-[var(--accent)] hover:bg-[var(--accent-soft)] border-l border-[var(--border)] font-semibold cursor-pointer"
+              >
+                <ArrowUpCircle className="w-3 h-3 shrink-0" />
+                <span>{availableUpdate.tagName}</span>
+              </button>
             )}
 
             <span className="hidden lg:inline-flex h-full px-2 items-center text-[var(--text-muted)] border-l border-[var(--border)] text-[10px]">
