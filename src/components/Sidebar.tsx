@@ -38,7 +38,7 @@ import { getThreadGroupTint } from "../protocol/threadGroups";
 import type { OlderSettledThreadsInfo, ProjectShell, ThreadGroup, ThreadShell } from "../protocol/types";
 import { SIDEBAR_FILTERS, isThreadAttention, isThreadRunning, workspaceStore } from "../state/store";
 import type { SidebarFilter, SidebarViewMode } from "../vim/types";
-import { ThreadGroupBadgeIcon } from "./ThreadGroupModal";
+import { ThreadGroupBadgeIcon } from "./ThreadGroupBadgeIcon";
 
 export type SidebarSection = "pinned" | "active" | "working" | "snoozed" | "settled" | "archived" | "tree";
 
@@ -522,6 +522,22 @@ function formatWorkingElapsed(thread: ThreadShell, nowMs: number): string {
   return `${m}m ${s}s`;
 }
 
+const WorkingElapsed: React.FC<{ readonly thread: ThreadShell }> = ({ thread }) => {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const tick = () => {
+      if (!document.hidden) setNow(Date.now());
+    };
+    const interval = setInterval(tick, 1000);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, []);
+  return <>{formatWorkingElapsed(thread, now)}</>;
+};
+
 const MONOGRAM_COLORS = [
   "bg-amber-500/20 text-amber-300 border-amber-500/30",
   "bg-purple-500/20 text-purple-300 border-purple-500/30",
@@ -613,7 +629,7 @@ type SidebarDropTarget =
   | { readonly kind: "settled" }
   | null;
 
-export const Sidebar: React.FC<SidebarProps> = ({
+export const Sidebar: React.FC<SidebarProps> = React.memo(({
   overlay = false,
   viewMode,
   primaryThreadId,
@@ -786,13 +802,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
     setSelectedIds([]);
   };
 
-  const hasWorking = rows.some(
-    (r) => r.kind === "thread" && isSidebarWorkingThread(r.thread),
-  );
   useEffect(() => {
-    const interval = setInterval(() => setNowMs(Date.now()), hasWorking ? 1000 : 30_000);
-    return () => clearInterval(interval);
-  }, [hasWorking]);
+    const tick = () => {
+      if (!document.hidden) setNowMs(Date.now());
+    };
+    const interval = setInterval(tick, 30_000);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, []);
 
   useEffect(() => {
     if (!active || !asideRef.current) return;
@@ -1190,7 +1210,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             ) : working ? (
               <span className="inline-flex items-center gap-1 text-[var(--accent)]">
                 <LoaderCircle aria-label="Working" className="w-3 h-3 animate-spin shrink-0" />
-                <span><span className="hidden xl:inline">Working </span>{formatWorkingElapsed(thread, nowMs)}</span>
+                <span><span className="hidden xl:inline">Working </span><WorkingElapsed thread={thread} /></span>
               </span>
             ) : waiting ? (
               <span className="inline-flex items-center gap-1 text-[var(--amber)]">
@@ -1988,4 +2008,4 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
     </aside>
   );
-};
+});

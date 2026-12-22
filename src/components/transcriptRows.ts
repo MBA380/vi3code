@@ -3,7 +3,7 @@ import {
   extractHtmlRenderRef,
   extractMcpAppRef,
   extractToolOutputImages,
-} from "./HtmlRenderCard";
+} from "./htmlRenderRef";
 
 interface LivePreview {
   readonly kind: "reasoning" | "thinking" | "command" | "tool";
@@ -25,6 +25,7 @@ export interface WorkGroup {
   readonly timeLabel: string | null;
   readonly livePreviews: ReadonlyArray<LivePreview>;
   readonly isRunning: boolean;
+  readonly liveStartedAtMs?: number | null;
 }
 
 export type TranscriptRow =
@@ -129,6 +130,38 @@ function localDayInfo(date: Date): { year: number; dayIndex: number } {
   };
 }
 
+const timeFormatCache = new Map<string, Intl.DateTimeFormat>();
+let dateSameYearFormatter: Intl.DateTimeFormat | undefined;
+let dateOtherYearFormatter: Intl.DateTimeFormat | undefined;
+
+function getTimeFormatter(format: "locale" | "12-hour" | "24-hour"): Intl.DateTimeFormat {
+  let formatter = timeFormatCache.get(format);
+  if (!formatter) {
+    const hour12 = format === "12-hour" ? true : format === "24-hour" ? false : undefined;
+    formatter = new Intl.DateTimeFormat(undefined, {
+      hour: "numeric",
+      minute: "2-digit",
+      ...(hour12 !== undefined ? { hour12 } : {}),
+    });
+    timeFormatCache.set(format, formatter);
+  }
+  return formatter;
+}
+
+function getDateFormatter(sameYear: boolean): Intl.DateTimeFormat {
+  if (sameYear) {
+    return (dateSameYearFormatter ??= new Intl.DateTimeFormat(undefined, {
+      month: "numeric",
+      day: "numeric",
+    }));
+  }
+  return (dateOtherYearFormatter ??= new Intl.DateTimeFormat(undefined, {
+    year: "numeric",
+    month: "numeric",
+    day: "numeric",
+  }));
+}
+
 /**
  * Formats a message/workgroup timestamp matching normal T3 Code:
  * - Same day: `4:22 PM`
@@ -146,21 +179,13 @@ export function formatMessageTimestamp(
   try {
     const date = new Date(ms);
     const now = new Date(nowMs);
-    const hour12 = format === "12-hour" ? true : format === "24-hour" ? false : undefined;
-    const timeStr = date.toLocaleTimeString([], {
-      hour: "numeric",
-      minute: "2-digit",
-      ...(hour12 !== undefined ? { hour12 } : {}),
-    });
+    const timeStr = getTimeFormatter(format).format(date);
     const nowDay = localDayInfo(now);
     const targetDay = localDayInfo(date);
     const diff = nowDay.dayIndex - targetDay.dayIndex;
     if (diff <= 0) return timeStr;
     if (diff === 1) return `yesterday at ${timeStr}`;
-    const dateStr =
-      targetDay.year === nowDay.year
-        ? date.toLocaleDateString([], { month: "numeric", day: "numeric" })
-        : date.toLocaleDateString([], { year: "numeric", month: "numeric", day: "numeric" });
+    const dateStr = getDateFormatter(targetDay.year === nowDay.year).format(date);
     return `${dateStr} ${timeStr}`;
   } catch {
     return null;
@@ -325,6 +350,7 @@ function buildWorkGroup(
     timeLabel: formatMessageTimestamp(displayTimeMs, nowMs, timestampFormat),
     isRunning,
     livePreviews: isRunning && !expanded ? livePreviews(groupItems, isLiveTail) : [],
+    ...(isRunning ? { liveStartedAtMs: startMs } : {}),
   };
 }
 
@@ -353,7 +379,8 @@ export function buildTranscriptRows(
       continue;
     }
 
-    const groupItems: TurnItem[] = [];
+    const groupItems: TurnItem[] = [item];
+    i += 1;
     while (i < items.length && isWorkLogItem(items[i]!, pendingRequestIds)) {
       groupItems.push(items[i]!);
       i += 1;
@@ -440,7 +467,8 @@ export function collectFoldableIds(items: ReadonlyArray<TurnItem>): ReadonlyArra
       i += 1;
       continue;
     }
-    const groupItems: TurnItem[] = [];
+    const groupItems: TurnItem[] = [item];
+    i += 1;
     while (i < items.length && isWorkLogItem(items[i]!)) {
       groupItems.push(items[i]!);
       i += 1;

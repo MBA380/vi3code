@@ -1,38 +1,71 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ApprovalDecision } from "../protocol/types";
 import { createHoldScroll } from "../vim/holdScroll";
 import { parseExCommand } from "../vim/commands";
 import { INITIAL_KEY_ENGINE_STATE, processNormalKey } from "../vim/keyEngine";
 import type { KeyEngineState, PaneId, VimAction } from "../vim/types";
 import { LATEST_ROW, deriveThreadExecution, isThreadAttention, useWorkspaceState, workspaceStore } from "../state/store";
-import { FuzzyFinder } from "./FuzzyFinder";
+import { prewarmPreviewConfig } from "../protocol/previewConfig";
 import { ErrorBoundary } from "./ErrorBoundary";
-import { prewarmPreviewConfig } from "./BrowserPane";
-import { InspectorDrawer } from "./InspectorDrawer";
-import {
-  AddProjectModal,
-  ConnectionModal,
-  GitBranchModal,
-  HelpModal,
-  ModelPickerModal,
-  MoveWorkspaceModal,
-  NewThreadModal,
-  RenameThreadModal,
-  ThreadSearchModal,
-  ThreadTagsModal,
-} from "./Modals";
 import { Sidebar, buildSidebarRows, computeSnoozeUntil, isThreadSnoozed } from "./Sidebar";
-import { Settings } from "./Settings";
-import { ThreadGroupModal } from "./ThreadGroupModal";
 import { useDevicePreferences, loadPreferences } from "../state/preferences";
-import { ThreadDetailsMenu } from "./ThreadDetailsMenu";
-import { UsageReport } from "./UsageReport";
 import { UsageIndicator } from "./UsageIndicator";
 import { StatusLine } from "./StatusLine";
 import type { FindHandle } from "./TranscriptFind";
 import { ThreadPane } from "./ThreadPane";
 import { WhichKeyOverlay } from "./WhichKeyOverlay";
 import { buildTranscriptRows, summarizeWorkGroupForYank } from "./transcriptRows";
+
+const LazyInspectorDrawer = React.lazy(() =>
+  import("./InspectorDrawer").then((m) => ({ default: m.InspectorDrawer })),
+);
+const LazyFuzzyFinder = React.lazy(() =>
+  import("./FuzzyFinder").then((m) => ({ default: m.FuzzyFinder })),
+);
+const LazyThreadGroupModal = React.lazy(() =>
+  import("./ThreadGroupModal").then((m) => ({ default: m.ThreadGroupModal })),
+);
+const LazyUsageReport = React.lazy(() =>
+  import("./UsageReport").then((m) => ({ default: m.UsageReport })),
+);
+const LazyThreadDetailsMenu = React.lazy(() =>
+  import("./ThreadDetailsMenu").then((m) => ({ default: m.ThreadDetailsMenu })),
+);
+const LazySettings = React.lazy(() =>
+  import("./Settings").then((m) => ({ default: m.Settings })),
+);
+
+const loadModals = () => import("./Modals");
+const LazyNewThreadModal = React.lazy(() =>
+  loadModals().then((m) => ({ default: m.NewThreadModal })),
+);
+const LazyModelPickerModal = React.lazy(() =>
+  loadModals().then((m) => ({ default: m.ModelPickerModal })),
+);
+const LazyConnectionModal = React.lazy(() =>
+  loadModals().then((m) => ({ default: m.ConnectionModal })),
+);
+const LazyRenameThreadModal = React.lazy(() =>
+  loadModals().then((m) => ({ default: m.RenameThreadModal })),
+);
+const LazyAddProjectModal = React.lazy(() =>
+  loadModals().then((m) => ({ default: m.AddProjectModal })),
+);
+const LazyGitBranchModal = React.lazy(() =>
+  loadModals().then((m) => ({ default: m.GitBranchModal })),
+);
+const LazyThreadSearchModal = React.lazy(() =>
+  loadModals().then((m) => ({ default: m.ThreadSearchModal })),
+);
+const LazyThreadTagsModal = React.lazy(() =>
+  loadModals().then((m) => ({ default: m.ThreadTagsModal })),
+);
+const LazyMoveWorkspaceModal = React.lazy(() =>
+  loadModals().then((m) => ({ default: m.MoveWorkspaceModal })),
+);
+const LazyHelpModal = React.lazy(() =>
+  loadModals().then((m) => ({ default: m.HelpModal })),
+);
 
 function isEditableElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -87,6 +120,11 @@ export const App: React.FC = () => {
   const [commandText, setCommandText] = useState("");
   const [renameThreadId, setRenameThreadId] = useState<string | null>(null);
   const [snoozedShelfOpen, setSnoozedShelfOpen] = useState(false);
+  const [inspectorEverOpened, setInspectorEverOpened] = useState(inspectorOpen);
+  useEffect(() => {
+    if (inspectorOpen) setInspectorEverOpened(true);
+  }, [inspectorOpen]);
+  const toggleSnoozedShelf = useCallback(() => setSnoozedShelfOpen((prev) => !prev), []);
   const primaryFind = useRef<FindHandle>(null);
   const secondaryFind = useRef<FindHandle>(null);
   const primaryComposerRef = useRef<HTMLTextAreaElement | null>(null);
@@ -407,22 +445,46 @@ export const App: React.FC = () => {
     };
   }, [scroll]);
 
+  const executeExCommandRef = useRef(executeExCommand);
+  executeExCommandRef.current = executeExCommand;
+  const vimCtxRef = useRef({
+    visiblePaneOrder,
+    indexedThreads,
+    sidebarRows,
+    sidebarCursor,
+    targetThreadFromContext,
+    renameFromContext,
+    timestampFormat: prefs.timestampFormat,
+  });
+  vimCtxRef.current = {
+    visiblePaneOrder,
+    indexedThreads,
+    sidebarRows,
+    sidebarCursor,
+    targetThreadFromContext,
+    renameFromContext,
+    timestampFormat: prefs.timestampFormat,
+  };
+
   const dispatchVimAction = useCallback(
     (action: VimAction) => {
-      const pane = state.activePane;
+      const current = workspaceStore.getState();
+      const ctx = vimCtxRef.current;
+      const pane = current.activePane;
       if (action.type === "cursor.scroll") {
         const el = document.querySelector<HTMLElement>(`[data-scroll-pane="${pane}"]`);
         if (el) scroll.start(el, action.delta);
         return;
       }
+      const activeTid = workspaceStore.getFocusedThreadId();
+      const activeThread = workspaceStore.getThreadById(activeTid);
       const paneKey =
         pane === "primary" || pane === "secondary"
           ? pane
-          : focusedThreadId && focusedThreadId === state.secondaryThreadId ? "secondary" : "primary";
+          : activeTid && activeTid === current.secondaryThreadId ? "secondary" : "primary";
       const find = paneKey === "primary" ? primaryFind : secondaryFind;
-      const activeTid = focusedThreadId;
-      const activeProjection = activeTid ? state.projections[activeTid] ?? null : null;
-      const activeExecution = deriveThreadExecution(focusedThread, activeProjection);
+      const activeProjection = activeTid ? current.projections[activeTid] ?? null : null;
+      const activeExecution = deriveThreadExecution(activeThread, activeProjection);
       const activePendingRequestIds = new Set<string>([
         ...activeExecution.pendingApprovals.map((a) => a.requestId),
         ...activeExecution.pendingUserInputs.map((u) => u.requestId),
@@ -433,20 +495,20 @@ export const App: React.FC = () => {
         activeExecution.activeRun?.workStartedAt ??
         activeExecution.activeRun?.startedAt ??
         activeExecution.activeRun?.requestedAt ??
-        focusedThread?.activityRunStartedAt ??
-        focusedThread?.latestRunStartedAt ??
-        focusedThread?.latestRunRequestedAt ??
+        activeThread?.activityRunStartedAt ??
+        activeThread?.latestRunStartedAt ??
+        activeThread?.latestRunRequestedAt ??
         null;
       const activeRunWaiting =
-        focusedThread?.status === "waiting" ||
+        activeThread?.status === "waiting" ||
         activeExecution.pendingApprovals.length > 0 ||
         activeExecution.pendingUserInputs.length > 0;
       const activeRows = buildTranscriptRows(
         activeItems,
-        state.expandedItems,
+        current.expandedItems,
         undefined,
         activePendingRequestIds,
-        prefs.timestampFormat,
+        ctx.timestampFormat,
         activeRunning ? { running: true, waiting: activeRunWaiting, startedAt: activeRunStartedAt } : undefined,
       );
       const activeQueued = activeExecution.queuedMessages;
@@ -454,15 +516,15 @@ export const App: React.FC = () => {
 
       switch (action.type) {
         case "focus.pane": {
-          const idx = visiblePaneOrder.indexOf(pane);
+          const idx = ctx.visiblePaneOrder.indexOf(pane);
           if (action.direction === "left" && idx > 0) {
-            workspaceStore.setActivePane(visiblePaneOrder[idx - 1]!);
-          } else if (action.direction === "right" && idx >= 0 && idx < visiblePaneOrder.length - 1) {
-            workspaceStore.setActivePane(visiblePaneOrder[idx + 1]!);
+            workspaceStore.setActivePane(ctx.visiblePaneOrder[idx - 1]!);
+          } else if (action.direction === "right" && idx >= 0 && idx < ctx.visiblePaneOrder.length - 1) {
+            workspaceStore.setActivePane(ctx.visiblePaneOrder[idx + 1]!);
           } else if (action.direction === "down" || action.direction === "up") {
             const step = action.direction === "up" ? -1 : 1;
-            const nextIdx = (idx + step + visiblePaneOrder.length) % visiblePaneOrder.length;
-            workspaceStore.setActivePane(visiblePaneOrder[nextIdx]!);
+            const nextIdx = (idx + step + ctx.visiblePaneOrder.length) % ctx.visiblePaneOrder.length;
+            workspaceStore.setActivePane(ctx.visiblePaneOrder[nextIdx]!);
           }
           break;
         }
@@ -479,17 +541,17 @@ export const App: React.FC = () => {
           workspaceStore.toggleZenMode();
           break;
         case "workspace.selectThreadIndex": {
-          const target = indexedThreads[action.index - 1];
+          const target = ctx.indexedThreads[action.index - 1];
           if (target) workspaceStore.openThread(target.id, { focus: true });
           break;
         }
         case "workspace.nextAttention": {
-          const attentionThreads = state.threads.filter((t) => isThreadAttention(t));
+          const attentionThreads = current.threads.filter((t) => isThreadAttention(t));
           if (attentionThreads.length === 0) {
             workspaceStore.pushToast("Inbox clear — no threads need attention", "success");
             break;
           }
-          const currIdx = attentionThreads.findIndex((t) => t.id === focusedThreadId);
+          const currIdx = attentionThreads.findIndex((t) => t.id === activeTid);
           const nextIdx =
             currIdx < 0
               ? 0
@@ -499,15 +561,15 @@ export const App: React.FC = () => {
         }
         case "cursor.move": {
           if (pane === "sidebar") {
-            const max = Math.max(0, sidebarRows.length - 1);
-            workspaceStore.setSidebarCursor(Math.min(max, Math.max(0, sidebarCursor + action.delta)));
+            const max = Math.max(0, ctx.sidebarRows.length - 1);
+            workspaceStore.setSidebarCursor(Math.min(max, Math.max(0, ctx.sidebarCursor + action.delta)));
           } else if (pane === "inspector") {
-            workspaceStore.setInspectorCursor(Math.max(0, state.inspectorCursor + action.delta));
+            workspaceStore.setInspectorCursor(Math.max(0, current.inspectorCursor + action.delta));
             const el = document.querySelector<HTMLElement>('[data-scroll-pane="inspector"]');
             el?.scrollBy({ top: action.delta * 48, behavior: "smooth" });
           } else {
             const max = Math.max(0, totalActiveRows - 1);
-            const curr = Math.min(max, state.itemCursorByPane[paneKey]);
+            const curr = Math.min(max, current.itemCursorByPane[paneKey]);
             const next = Math.min(max, Math.max(0, curr + action.delta));
             if (next === curr) {
               const el = document.querySelector<HTMLElement>(`[data-scroll-pane="${paneKey}"]`);
@@ -541,7 +603,7 @@ export const App: React.FC = () => {
           }
           break;
         case "cursor.bottom":
-          if (pane === "sidebar") workspaceStore.setSidebarCursor(Math.max(0, sidebarRows.length - 1));
+          if (pane === "sidebar") workspaceStore.setSidebarCursor(Math.max(0, ctx.sidebarRows.length - 1));
           else if (pane === "inspector") {
             const el = document.querySelector<HTMLElement>('[data-scroll-pane="inspector"]');
             if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
@@ -553,7 +615,7 @@ export const App: React.FC = () => {
           break;
         case "cursor.halfPage": {
           if (pane === "sidebar") {
-            workspaceStore.setSidebarCursor(Math.min(Math.max(0, sidebarRows.length - 1), sidebarCursor + action.direction * 4));
+            workspaceStore.setSidebarCursor(Math.min(Math.max(0, ctx.sidebarRows.length - 1), ctx.sidebarCursor + action.direction * 4));
             break;
           }
           const scrollTarget = document.querySelector<HTMLElement>(
@@ -591,7 +653,7 @@ export const App: React.FC = () => {
                 return true;
               });
             if (matches.length === 0) break;
-            const curr = Math.min(Math.max(0, activeRows.length - 1), state.itemCursorByPane[paneKey]);
+            const curr = Math.min(Math.max(0, activeRows.length - 1), current.itemCursorByPane[paneKey]);
             const found =
               action.direction > 0
                 ? matches.find((m) => m.idx > curr) ?? matches[0]
@@ -604,7 +666,7 @@ export const App: React.FC = () => {
         case "fold.open":
         case "fold.close": {
           if (pane === "sidebar") {
-            const row = sidebarRows[sidebarCursor];
+            const row = ctx.sidebarRows[ctx.sidebarCursor];
             if (row?.kind === "project") {
               workspaceStore.toggleProjectCollapsed(
                 row.project.id,
@@ -629,10 +691,10 @@ export const App: React.FC = () => {
             } else if (row?.kind === "thread" && action.type === "fold.open") {
               workspaceStore.openThread(row.thread.id, { focus: true });
             }
-          } else if (pane === "inspector" && state.inspectorTab === "terminal" && action.type === "fold.toggle") {
+          } else if (pane === "inspector" && current.inspectorTab === "terminal" && action.type === "fold.toggle") {
             workspaceStore.requestFocusTerminal();
           } else if (pane === "primary" || pane === "secondary") {
-            const clampedIdx = Math.min(Math.max(0, totalActiveRows - 1), state.itemCursorByPane[paneKey]);
+            const clampedIdx = Math.min(Math.max(0, totalActiveRows - 1), current.itemCursorByPane[paneKey]);
             if (clampedIdx >= activeRows.length) {
               const qm = activeQueued[clampedIdx - activeRows.length];
               if (qm && activeTid && (action.type === "fold.toggle" || action.type === "fold.open")) {
@@ -649,7 +711,7 @@ export const App: React.FC = () => {
                 row.id,
                 action.type === "fold.open" ? true : action.type === "fold.close" ? false : undefined,
               );
-            } else if (action.type === "fold.close" && row.nested && !state.expandedItems[row.item.id] && row.parentGroupId) {
+            } else if (action.type === "fold.close" && row.nested && !current.expandedItems[row.item.id] && row.parentGroupId) {
               // Neovim-style nested zc: closing an already-folded child folds its parent workgroup
               const parentIdx = activeRows.findIndex((r) => r.id === row.parentGroupId);
               workspaceStore.toggleItemExpanded(row.parentGroupId, false);
@@ -670,7 +732,7 @@ export const App: React.FC = () => {
           if (activeTid) workspaceStore.setAllItemsExpanded(activeTid, false);
           break;
         case "sidebar.openSelected": {
-          const row = sidebarRows[sidebarCursor];
+          const row = ctx.sidebarRows[ctx.sidebarCursor];
           if (row?.kind === "project") {
             workspaceStore.toggleProjectCollapsed(row.project.id);
           } else if (row?.kind === "group") {
@@ -696,12 +758,12 @@ export const App: React.FC = () => {
           workspaceStore.setActiveModal(action.worktree ? "new-worktree" : "new-thread");
           break;
         case "thread.pinToggle": {
-          const t = targetThreadFromContext();
+          const t = ctx.targetThreadFromContext();
           if (t) void workspaceStore.updateThread(t.id, { type: "pin", pinned: !t.pinnedAt });
           break;
         }
         case "thread.settleToggle": {
-          const t = targetThreadFromContext();
+          const t = ctx.targetThreadFromContext();
           if (t) {
             void workspaceStore.updateThread(t.id, { type: "settle", settled: !t.settledAt });
             workspaceStore.pushToast(t.settledAt ? "Thread unsettled" : "Thread settled", "success");
@@ -709,7 +771,7 @@ export const App: React.FC = () => {
           break;
         }
         case "thread.snoozeToggle": {
-          const t = targetThreadFromContext();
+          const t = ctx.targetThreadFromContext();
           if (t) {
             if (isThreadSnoozed(t)) {
               void workspaceStore.unsnoozeThread(t.id);
@@ -720,7 +782,7 @@ export const App: React.FC = () => {
           break;
         }
         case "thread.archive": {
-          const t = targetThreadFromContext();
+          const t = ctx.targetThreadFromContext();
           if (t) {
             void workspaceStore.updateThread(t.id, { type: "archive", archived: !t.archivedAt });
             workspaceStore.pushToast(t.archivedAt ? "Thread restored" : "Thread archived", "info");
@@ -728,19 +790,19 @@ export const App: React.FC = () => {
           break;
         }
         case "thread.fork": {
-          const t = targetThreadFromContext();
+          const t = ctx.targetThreadFromContext();
           if (t) void workspaceStore.forkThread(t.id);
           break;
         }
         case "thread.delete": {
-          const t = targetThreadFromContext();
+          const t = ctx.targetThreadFromContext();
           if (t && window.confirm(`Delete thread "${t.title}"?`)) {
             void workspaceStore.deleteThread(t.id);
           }
           break;
         }
         case "thread.markUnread": {
-          const t = targetThreadFromContext();
+          const t = ctx.targetThreadFromContext();
           if (t) {
             void workspaceStore.updateThread(t.id, { type: "markUnread" });
             workspaceStore.pushToast("Marked unread", "info");
@@ -748,28 +810,28 @@ export const App: React.FC = () => {
           break;
         }
         case "thread.rename":
-          renameFromContext();
+          ctx.renameFromContext();
           break;
         case "thread.group": {
-          const row = state.activePane === "sidebar" ? sidebarRows[sidebarCursor] : null;
+          const row = current.activePane === "sidebar" ? ctx.sidebarRows[ctx.sidebarCursor] : null;
           if (row?.kind === "group") {
             workspaceStore.openThreadGroupModal({ mode: "edit", group: row.group });
           } else {
-            const t = targetThreadFromContext();
+            const t = ctx.targetThreadFromContext();
             if (t) workspaceStore.openThreadGroupModal({ mode: "assign", threadId: t.id });
           }
           break;
         }
         case "thread.ungroup": {
-          const t = targetThreadFromContext();
+          const t = ctx.targetThreadFromContext();
           if (t?.group) void workspaceStore.setThreadGroup(t.id, null);
           break;
         }
         case "thread.stop":
-          if (focusedThreadId) void workspaceStore.stopThread(focusedThreadId);
+          if (activeTid) void workspaceStore.stopThread(activeTid);
           break;
         case "thread.yank": {
-          const clampedIdx = Math.min(Math.max(0, totalActiveRows - 1), state.itemCursorByPane[paneKey]);
+          const clampedIdx = Math.min(Math.max(0, totalActiveRows - 1), current.itemCursorByPane[paneKey]);
           if (clampedIdx >= activeRows.length) {
             const qm = activeQueued[clampedIdx - activeRows.length];
             if (qm) void workspaceStore.copyMessage(qm.text);
@@ -794,7 +856,7 @@ export const App: React.FC = () => {
         }
         case "thread.approve":
         case "thread.decline": {
-          if (!focusedThreadId) break;
+          if (!activeTid) break;
           const livePendingId = activeExecution.pendingApprovals.find(
             (a) => a.responseCapability === "live",
           )?.requestId;
@@ -806,7 +868,7 @@ export const App: React.FC = () => {
             (fallbackItem && fallbackItem.type === "approval_request" ? fallbackItem.requestId : null);
           if (requestId) {
             const decision: ApprovalDecision = action.type === "thread.approve" ? "accept" : "decline";
-            void workspaceStore.respondToRequest(focusedThreadId, requestId, decision);
+            void workspaceStore.respondToRequest(activeTid, requestId, decision);
           }
           break;
         }
@@ -815,9 +877,9 @@ export const App: React.FC = () => {
           break;
         case "mode.insert": {
           if (pane === "inspector") {
-            if (state.inspectorTab === "terminal") {
+            if (current.inspectorTab === "terminal") {
               workspaceStore.requestFocusTerminal();
-            } else if (state.inspectorTab === "browser") {
+            } else if (current.inspectorTab === "browser") {
               document
                 .querySelector<HTMLInputElement>('section[aria-label="Browser preview"] input[aria-label="Address"]')
                 ?.focus();
@@ -842,7 +904,7 @@ export const App: React.FC = () => {
           break;
         case "mode.search":
           workspaceStore.setActivePane("sidebar");
-          if (!state.sidebarOpen) workspaceStore.toggleSidebar();
+          if (!current.sidebarOpen) workspaceStore.toggleSidebar();
           workspaceStore.setVimMode("SEARCH");
           break;
         case "inspector.toggle":
@@ -859,15 +921,15 @@ export const App: React.FC = () => {
           break;
         case "modal.open":
           if (action.modal === "thread-tags" || action.modal === "move-workspace") {
-            workspaceStore.setActiveModal(action.modal, targetThreadFromContext()?.id ?? null);
+            workspaceStore.setActiveModal(action.modal, ctx.targetThreadFromContext()?.id ?? null);
           } else {
             workspaceStore.setActiveModal(action.modal);
           }
           break;
         case "thread.toggleInteractionMode":
-          if (focusedThread) {
-            const next = focusedThread.interactionMode === "plan" ? "default" : "plan";
-            void workspaceStore.updateThread(focusedThread.id, {
+          if (activeThread) {
+            const next = activeThread.interactionMode === "plan" ? "default" : "plan";
+            void workspaceStore.updateThread(activeThread.id, {
               type: "interactionMode",
               mode: next,
             });
@@ -882,27 +944,7 @@ export const App: React.FC = () => {
           break;
       }
     },
-    [
-      scroll,
-      state.activePane,
-      targetThreadFromContext,
-      renameFromContext,
-      state.secondaryThreadId,
-      state.projections,
-      sidebarCursor,
-      state.inspectorCursor,
-      state.itemCursorByPane,
-      state.expandedItems,
-      state.threads,
-      state.sidebarOpen,
-      state.inspectorTab,
-      visiblePaneOrder,
-      indexedThreads,
-      sidebarRows,
-      focusedThreadId,
-      focusedThread,
-      prefs.timestampFormat,
-    ],
+    [scroll],
   );
 
   useEffect(() => {
@@ -1036,6 +1078,22 @@ export const App: React.FC = () => {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [scroll, keyState, state.vimMode, state.activePane, state.activeModal, dispatchVimAction, overlay, sidebarOpen, inspectorOpen, closeOverlay]);
 
+  const handleCommandSubmit = useCallback((val: string) => {
+    workspaceStore.setVimMode("NORMAL");
+    setCommandText("");
+    executeExCommandRef.current(val);
+  }, []);
+  const handleSearchChange = useCallback((val: string) => workspaceStore.setSidebarSearch(val), []);
+  const handleSearchSubmit = useCallback(() => workspaceStore.setVimMode("NORMAL"), []);
+  const handleCancelInput = useCallback(() => {
+    if (workspaceStore.getState().vimMode === "SEARCH") workspaceStore.setSidebarSearch("");
+    setCommandText("");
+    workspaceStore.setVimMode("NORMAL");
+  }, []);
+  const handleOpenConnection = useCallback(() => workspaceStore.setActiveModal("connection"), []);
+  const handleOpenHelp = useCallback(() => workspaceStore.setActiveModal("help"), []);
+  const closeModal = useCallback(() => workspaceStore.setActiveModal(null), []);
+
   return (
     <div className="h-dvh w-dvw flex flex-col overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
       {/* Main Orca-inspired Split Workspace */}
@@ -1067,7 +1125,7 @@ export const App: React.FC = () => {
             groupTintEnabled={groupTintEnabled}
             olderSettled={state.olderSettled}
             loadingOlderSettled={state.loadingOlderSettled}
-            onToggleSnoozedShelf={() => setSnoozedShelfOpen((prev) => !prev)}
+            onToggleSnoozedShelf={toggleSnoozedShelf}
           />
         )}
 
@@ -1111,20 +1169,24 @@ export const App: React.FC = () => {
           )}
         </div>
 
-        <InspectorDrawer
-          overlay={overlay}
-          open={state.inspectorOpen}
-          active={state.activePane === "inspector"}
-          tab={state.inspectorTab}
-          cursor={state.inspectorCursor}
-          threadId={focusedThreadId}
-          cwd={focusedCwd}
-          environmentId={state.serverConfig?.environmentId}
-          fileToOpen={state.inspectorFileToOpen}
-          filesMode={state.inspectorFilesMode}
-          grepQuery={state.inspectorGrepQuery}
-          browserPendingUrl={state.browserPendingUrl}
-        />
+        {inspectorEverOpened && (
+          <Suspense fallback={null}>
+            <LazyInspectorDrawer
+              overlay={overlay}
+              open={state.inspectorOpen}
+              active={state.activePane === "inspector"}
+              tab={state.inspectorTab}
+              cursor={state.inspectorCursor}
+              threadId={focusedThreadId}
+              cwd={focusedCwd}
+              environmentId={state.serverConfig?.environmentId}
+              fileToOpen={state.inspectorFileToOpen}
+              filesMode={state.inspectorFilesMode}
+              grepQuery={state.inspectorGrepQuery}
+              browserPendingUrl={state.browserPendingUrl}
+            />
+          </Suspense>
+        )}
       </main>
 
       {/* Toast stack — offset below 52px Desktop titlebar so it never sits under the OS close button */}
@@ -1175,117 +1237,133 @@ export const App: React.FC = () => {
         commandText={commandText}
         searchText={state.sidebarSearch}
         onCommandChange={setCommandText}
-        onCommandSubmit={(val) => {
-          workspaceStore.setVimMode("NORMAL");
-          setCommandText("");
-          executeExCommand(val);
-        }}
-        onSearchChange={(val) => workspaceStore.setSidebarSearch(val)}
-        onSearchSubmit={() => workspaceStore.setVimMode("NORMAL")}
-        onCancelInput={() => {
-          if (state.vimMode === "SEARCH") workspaceStore.setSidebarSearch("");
-          setCommandText("");
-          workspaceStore.setVimMode("NORMAL");
-        }}
-        onOpenConnection={() => workspaceStore.setActiveModal("connection")}
-        onOpenHelp={() => workspaceStore.setActiveModal("help")}
+        onCommandSubmit={handleCommandSubmit}
+        onSearchChange={handleSearchChange}
+        onSearchSubmit={handleSearchSubmit}
+        onCancelInput={handleCancelInput}
+        onOpenConnection={handleOpenConnection}
+        onOpenHelp={handleOpenHelp}
       />
 
       {/* Overlays & Modals */}
       <ErrorBoundary
         inline
         fallbackTitle="Dialog crashed"
-        onReset={() => workspaceStore.setActiveModal(null)}
+        onReset={closeModal}
       >
-        <FuzzyFinder
-          open={state.activeModal === "fuzzy"}
-          threads={state.threads}
-          projects={state.projects}
-          threadGroupsEnabled={threadGroupsEnabled}
-          onClose={() => workspaceStore.setActiveModal(null)}
-          onSelectThread={(id, split) => workspaceStore.openThread(id, { split, focus: true })}
-          onRunCommand={(cmd) => executeExCommand(cmd)}
-        />
+        <Suspense fallback={null}>
+          {state.activeModal === "fuzzy" && (
+            <LazyFuzzyFinder
+              open
+              threads={state.threads}
+              projects={state.projects}
+              threadGroupsEnabled={threadGroupsEnabled}
+              onClose={closeModal}
+              onSelectThread={(id, split) => workspaceStore.openThread(id, { split, focus: true })}
+              onRunCommand={(cmd) => executeExCommand(cmd)}
+            />
+          )}
 
-        <NewThreadModal
-          open={state.activeModal === "new-thread" || state.activeModal === "new-worktree"}
-          defaultWorktree={state.activeModal === "new-worktree"}
-          projects={state.projects}
-          group={state.newThreadGroup}
-          onClose={() => workspaceStore.setActiveModal(null)}
-        />
+          {(state.activeModal === "new-thread" || state.activeModal === "new-worktree") && (
+            <LazyNewThreadModal
+              open
+              defaultWorktree={state.activeModal === "new-worktree"}
+              projects={state.projects}
+              group={state.newThreadGroup}
+              onClose={closeModal}
+            />
+          )}
 
-        {state.activeModal === "thread-group" && (
-          <ThreadGroupModal
-            request={state.groupModalRequest}
-            threads={state.threads}
-            threadGroupsEnabled={threadGroupsEnabled}
-            onClose={() => workspaceStore.setActiveModal(null)}
-          />
-        )}
+          {state.activeModal === "thread-group" && (
+            <LazyThreadGroupModal
+              request={state.groupModalRequest}
+              threads={state.threads}
+              threadGroupsEnabled={threadGroupsEnabled}
+              onClose={closeModal}
+            />
+          )}
 
-        <ModelPickerModal
-          open={state.activeModal === "models"}
-          serverConfig={state.serverConfig}
-          thread={focusedThread}
-          onClose={() => workspaceStore.setActiveModal(null)}
-        />
+          {state.activeModal === "models" && (
+            <LazyModelPickerModal
+              open
+              serverConfig={state.serverConfig}
+              thread={focusedThread}
+              onClose={closeModal}
+            />
+          )}
 
-        {state.activeModal === "usage-report" && (
-          <UsageReport
-            key={usageKey}
-            backend={state.connection.status === "connected" ? workspaceStore.getBackend() : null}
-            providers={state.liveUsage ?? state.serverConfig?.usageProviders ?? []}
-          />
-        )}
-        {state.activeModal==="details" && <ThreadDetailsMenu/>}
-        {(state.activeModal==="settings" || state.activeModal==="automations") && <Settings state={state}/>}
-        <ConnectionModal
-          open={state.activeModal === "connection"}
-          connection={state.connection}
-          onClose={() => workspaceStore.setActiveModal(null)}
-        />
+          {state.activeModal === "usage-report" && (
+            <LazyUsageReport
+              key={usageKey}
+              backend={state.connection.status === "connected" ? workspaceStore.getBackend() : null}
+              providers={state.liveUsage ?? state.serverConfig?.usageProviders ?? []}
+            />
+          )}
+          {state.activeModal === "details" && <LazyThreadDetailsMenu />}
+          {(state.activeModal === "settings" || state.activeModal === "automations") && <LazySettings state={state} />}
+          {state.activeModal === "connection" && (
+            <LazyConnectionModal
+              open
+              connection={state.connection}
+              onClose={closeModal}
+            />
+          )}
 
-        <RenameThreadModal
-          open={state.activeModal === "rename"}
-          thread={renameThread}
-          onClose={() => workspaceStore.setActiveModal(null)}
-        />
+          {state.activeModal === "rename" && (
+            <LazyRenameThreadModal
+              open
+              thread={renameThread}
+              onClose={closeModal}
+            />
+          )}
 
-        <AddProjectModal
-          open={state.activeModal === "add-project"}
-          onClose={() => workspaceStore.setActiveModal(null)}
-        />
+          {state.activeModal === "add-project" && (
+            <LazyAddProjectModal
+              open
+              onClose={closeModal}
+            />
+          )}
 
-        <GitBranchModal
-          open={state.activeModal === "git-branch"}
-          cwd={focusedCwd}
-          onClose={() => workspaceStore.setActiveModal(null)}
-        />
+          {state.activeModal === "git-branch" && (
+            <LazyGitBranchModal
+              open
+              cwd={focusedCwd}
+              onClose={closeModal}
+            />
+          )}
 
-        <ThreadSearchModal
-          open={state.activeModal === "thread-search"}
-          onClose={() => workspaceStore.setActiveModal(null)}
-        />
+          {state.activeModal === "thread-search" && (
+            <LazyThreadSearchModal
+              open
+              onClose={closeModal}
+            />
+          )}
 
-        <ThreadTagsModal
-          open={state.activeModal === "thread-tags"}
-          thread={modalTargetThread}
-          allThreads={state.threads}
-          onClose={() => workspaceStore.setActiveModal(null)}
-        />
+          {state.activeModal === "thread-tags" && (
+            <LazyThreadTagsModal
+              open
+              thread={modalTargetThread}
+              allThreads={state.threads}
+              onClose={closeModal}
+            />
+          )}
 
-        <MoveWorkspaceModal
-          open={state.activeModal === "move-workspace"}
-          thread={modalTargetThread}
-          projects={state.projects}
-          onClose={() => workspaceStore.setActiveModal(null)}
-        />
+          {state.activeModal === "move-workspace" && (
+            <LazyMoveWorkspaceModal
+              open
+              thread={modalTargetThread}
+              projects={state.projects}
+              onClose={closeModal}
+            />
+          )}
 
-        <HelpModal
-          open={state.activeModal === "help"}
-          onClose={() => workspaceStore.setActiveModal(null)}
-        />
+          {state.activeModal === "help" && (
+            <LazyHelpModal
+              open
+              onClose={closeModal}
+            />
+          )}
+        </Suspense>
       </ErrorBoundary>
     </div>
   );

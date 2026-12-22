@@ -30,7 +30,7 @@ const MODE_STYLE: Record<VimMode, string> = {
   SEARCH: "bg-[var(--amber)] text-[#0b0e14]",
 };
 
-export const StatusLine: React.FC<StatusLineProps> = ({
+export const StatusLine: React.FC<StatusLineProps> = React.memo(({
   usage,
   mode,
   activePane,
@@ -210,4 +210,4 @@ export const StatusLine: React.FC<StatusLineProps> = ({
       )}
     </footer>
   );
-};
+});

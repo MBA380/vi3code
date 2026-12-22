@@ -2,7 +2,7 @@ import { useId, useMemo, useState } from "react";
 import { Info } from "lucide-react";
 import { usageReport, type Amounts, type Measure, type ReportData } from "../protocol/usageReport";
 import type { UsageSummary } from "../protocol/usage";
-import { ProviderGlyph } from "./Modals";
+import { ProviderGlyph } from "./ProviderGlyph";
 
 const colors: Record<string, string> = {
   antigravity: "color-mix(in srgb,var(--purple) 50%,#555bc1)",

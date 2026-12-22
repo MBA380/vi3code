@@ -268,7 +268,7 @@ interface ThreadContextRailProps {
   readonly secondaryThreadId: string | null;
 }
 
-export const ThreadContextRail: React.FC<ThreadContextRailProps> = ({
+export const ThreadContextRail: React.FC<ThreadContextRailProps> = React.memo(({
   onDismiss,
   thread,
   project,
@@ -1024,4 +1024,4 @@ export const ThreadContextRail: React.FC<ThreadContextRailProps> = ({
       </div>
     </aside>
   );
-};
+});

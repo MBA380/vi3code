@@ -714,16 +714,19 @@ describe("T3LiveBackend", () => {
       { ...delta, target: "turn-item", id: "j", done: true },
     );
     chunk(stream, { ...delta, offset: 2, chunk: "c" });
+    await new Promise((r) => setTimeout(r, 25));
     const before = store.getState().projections.b;
     expect(before).toMatchObject({
       messages: [{ text: "abc" }], plans: [{ markdown: "b" }],
       items: [{ text: "ab" }, { markdown: "bb", streaming: false, status: "completed" }],
     });
     chunk(stream, { ...delta, offset: 3, mirrorItemId: "j" });
+    await new Promise((r) => setTimeout(r, 25));
     expect(store.getState().projections.b).toBe(before);
     expect(subscriptions()).toHaveLength(2);
     expect(ws.sent.map((frame) => JSON.parse(frame))).toContainEqual({ _tag: "Interrupt", requestId: stream });
     chunk(subscriptions()[1].id, delta, { ...delta, target: "turn-item", id: "missing" });
+    await new Promise((r) => setTimeout(r, 25));
     expect(store.getState().projections.b).toBe(before);
     expect(subscriptions()).toHaveLength(2);
     chunk(shell, { kind: "thread.updated", location: "archive", thread });

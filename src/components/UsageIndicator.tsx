@@ -4,7 +4,7 @@ import { ChartNoAxesCombined, ChevronRight, ChevronUp, Gauge, RefreshCw, X } fro
 import type { BackendAdapter, ServerConfigSnapshot, ThreadShell } from "../protocol/types";
 import { pickWindow, resetLabel, usageMetrics, type UsageWindow, orderedWindows } from "../protocol/usage";
 import { workspaceStore } from "../state/store";
-import { ProviderGlyph } from "./Modals";
+import { ProviderGlyph } from "./ProviderGlyph";
 
 interface Preferences {
   pinned: string;
@@ -156,7 +156,9 @@ export function UsageIndicator({
     };
     const initial = setTimeout(update, 750);
     const poll = setInterval(update, 300000);
-    const tick = setInterval(() => setNow(Date.now()), 15000);
+    const tick = setInterval(() => {
+      if (!document.hidden) setNow(Date.now());
+    }, 15000);
     document.addEventListener("visibilitychange", update);
     return () => {
       clearTimeout(start);

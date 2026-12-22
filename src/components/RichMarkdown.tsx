@@ -3,6 +3,7 @@ import {
   memo,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -483,6 +484,14 @@ const components: Components = {
     );
   },
 };
+const REMARK_PLUGINS = [remarkGfm];
+function markdownUrlTransform(url: string, key: string): string {
+  return /^(file|t3-thread):\/\//i.test(url) ||
+    (key === "src" && /^data:(image|video|audio)\//i.test(url))
+    ? url
+    : defaultUrlTransform(url);
+}
+
 export const RichMarkdown = memo(function RichMarkdown({
   threadId,
   cwd,
@@ -492,18 +501,14 @@ export const RichMarkdown = memo(function RichMarkdown({
   cwd: string;
   children: string;
 }) {
+  const contextValue = useMemo(() => ({ threadId, cwd }), [threadId, cwd]);
   return (
-    <Context.Provider value={{ threadId, cwd }}>
+    <Context.Provider value={contextValue}>
       <div className="vi-prose min-w-0 break-words">
         <Markdown
-          remarkPlugins={[remarkGfm]}
+          remarkPlugins={REMARK_PLUGINS}
           components={components}
-          urlTransform={(url, key) =>
-            /^(file|t3-thread):\/\//i.test(url) ||
-            (key === "src" && /^data:(image|video|audio)\//i.test(url))
-              ? url
-              : defaultUrlTransform(url)
-          }
+          urlTransform={markdownUrlTransform}
         >
           {children}
         </Markdown>

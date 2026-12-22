@@ -106,7 +106,9 @@ export function UsageMeters({ thread }: { thread: ThreadShell }) {
   const used = !!useDevicePreferences().usageLimitsShowUsed;
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 30000);
+    const t = setInterval(() => {
+      if (!document.hidden) setNow(Date.now());
+    }, 30000);
     return () => clearInterval(t);
   }, []);
   const id =

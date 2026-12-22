@@ -11,7 +11,7 @@ import {
 import { loadPreferences, useDevicePreferences } from "../state/preferences";
 import { workspaceStore } from "../state/store";
 import { UsageTrack } from "./UsageIndicator";
-import { ProviderGlyph } from "./Modals";
+import { ProviderGlyph } from "./ProviderGlyph";
 import { providerColor, UsageDashboard, providerName } from "./UsageDashboard";
 import type { Metric } from "../protocol/usageReport";
 import "./usage.css";
@@ -221,7 +221,9 @@ function UsageOverview({ backend, providers, openInstalled }: Props & { openInst
   useEffect(() => {
     if (!limits) return;
     setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 15000);
+    const timer = setInterval(() => {
+      if (!document.hidden) setNow(Date.now());
+    }, 15000);
     return () => clearInterval(timer);
   }, [limits]);
   useEffect(() => {

@@ -1,11 +1,16 @@
-import React, { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { FitAddon } from "@xterm/addon-fit";
-import { Terminal as XTerm } from "@xterm/xterm";
-import { BrowserPane } from "./BrowserPane";
+import React, { Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import type { Terminal as XTerm } from "@xterm/xterm";
 import { Globe, FileDiff, FolderTree, RefreshCw, Terminal as TerminalIcon, X } from "lucide-react";
 import type { TerminalSummaryInfo, DiffPreviewData, BranchCommitInfo, VcsStatusInfo } from "../protocol/types";
 import { workspaceStore } from "../state/store";
 import type { InspectorTab } from "../vim/types";
+
+const LazyBrowserPane = React.lazy(() =>
+  import("./BrowserPane").then((m) => ({ default: m.BrowserPane })),
+);
+
+const DIFF_LINE_CAP = 2000;
+const FILE_LINE_CAP = 1500;
 
 interface InspectorDrawerProps {
   readonly overlay?: boolean;
@@ -22,7 +27,7 @@ interface InspectorDrawerProps {
   readonly browserPendingUrl: string | null;
 }
 
-export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
+export const InspectorDrawer: React.FC<InspectorDrawerProps> = React.memo(({
   overlay = false,
   open,
   active,
@@ -53,7 +58,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
   const [sessions, setSessions] = useState<Record<string, Session>>({});
   const [metadataSource, setMetadataSource] = useState<{ backend: typeof backend; environmentId?: string }>();
   useEffect(() => {
-    if (!backend?.subscribeTerminalMetadata) return;
+    if (!open || !backend?.subscribeTerminalMetadata) return;
     let live = true;
     // Older servers may never emit a snapshot.
     const fallback = window.setTimeout(() => setMetadataSource({ backend, environmentId }), 2000);
@@ -102,7 +107,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
       unsubscribe();
       setMetadataSource(undefined);
     };
-  }, [backend, environmentId]);
+  }, [open, backend, environmentId]);
 
   const key = JSON.stringify([environmentId, threadId]);
   const ready = !backend?.subscribeTerminalMetadata || (metadataSource?.backend === backend && metadataSource.environmentId === environmentId);
@@ -128,145 +133,162 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
   // Attach real xterm.js PTY when Terminal tab is active
   useEffect(() => {
     if (!ready || !activeTermId || !open || tab !== "terminal" || !threadId || !termHostRef.current) return;
-
     if (!backend) return;
 
-    const readTermTheme = () => {
-      const styles = getComputedStyle(document.documentElement);
-      const v = (name: string, fallback: string) => styles.getPropertyValue(name).trim() || fallback;
-      return {
-        background: v("--bg-status", "#0b0e14"),
-        foreground: v("--text-primary", "#d8dee9"),
-        cursor: v("--accent", "#7aa2f7"),
-        selectionBackground: v("--accent-soft", "rgba(122,162,247,0.3)"),
-        black: v("--bg-sidebar", "#15161e"),
-        red: v("--red", "#f7768e"),
-        green: v("--green", "#9ece6a"),
-        yellow: v("--amber", "#e0af68"),
-        blue: v("--accent", "#7aa2f7"),
-        magenta: v("--purple", "#bb9af7"),
-        cyan: v("--cyan", "#7dcfff"),
-        white: v("--text-secondary", "#a9b1d6"),
+    let disposed = false;
+    let cleanup: (() => void) | undefined;
+
+    void (async () => {
+      const [{ Terminal: XTermCtor }, { FitAddon }] = await Promise.all([
+        import("@xterm/xterm"),
+        import("@xterm/addon-fit"),
+      ]);
+      const host = termHostRef.current;
+      if (disposed || !host) return;
+
+      const readTermTheme = () => {
+        const styles = getComputedStyle(document.documentElement);
+        const v = (name: string, fallback: string) => styles.getPropertyValue(name).trim() || fallback;
+        return {
+          background: v("--bg-status", "#0b0e14"),
+          foreground: v("--text-primary", "#d8dee9"),
+          cursor: v("--accent", "#7aa2f7"),
+          selectionBackground: v("--accent-soft", "rgba(122,162,247,0.3)"),
+          black: v("--bg-sidebar", "#15161e"),
+          red: v("--red", "#f7768e"),
+          green: v("--green", "#9ece6a"),
+          yellow: v("--amber", "#e0af68"),
+          blue: v("--accent", "#7aa2f7"),
+          magenta: v("--purple", "#bb9af7"),
+          cyan: v("--cyan", "#7dcfff"),
+          white: v("--text-secondary", "#a9b1d6"),
+        };
       };
-    };
 
-    const term = new XTerm({
-      cursorBlink: true,
-      fontSize: 12,
-      fontFamily: '"JetBrains Mono", "Fira Code", ui-monospace, monospace',
-      theme: readTermTheme(),
-    });
-    let lastTheme = workspaceStore.getState().theme;
-    const unsubTheme = workspaceStore.subscribe(() => {
-      const nextTheme = workspaceStore.getState().theme;
-      if (nextTheme !== lastTheme) {
-        lastTheme = nextTheme;
-        term.options.theme = readTermTheme();
-      }
-    });
-    const fit = new FitAddon();
-    term.loadAddon(fit);
-    const host = termHostRef.current;
-    term.open(host);
-    termRef.current = term;
-    const enter = () => {
-      workspaceStore.setActivePane("inspector");
-      workspaceStore.setVimMode("INSERT");
-    };
-    const leave = () => {
-      if (workspaceStore.getState().vimMode === "INSERT") workspaceStore.setVimMode("NORMAL");
-    };
-    host.addEventListener("focusin", enter);
-    host.addEventListener("focusout", leave);
-    try {
-      fit.fit();
-    } catch {
-      // Host may not have measurable dimensions yet.
-    }
-    if (workspaceStore.getState().activePane === "inspector") {
-      requestAnimationFrame(() => term.focus());
-    }
-
-    let ctrlBackslashPending = false;
-    term.attachCustomKeyEventHandler((ev) => {
-      if (ev.type !== "keydown") return true;
-      // Single-chord escape from terminal back to Inspector NORMAL mode
-      if ((ev.shiftKey || ev.altKey) && ev.key === "Escape") {
-        ev.preventDefault();
-        ev.stopPropagation();
-        ctrlBackslashPending = false;
-        term.blur();
-        workspaceStore.setVimMode("NORMAL");
-        return false;
-      }
-      // Neovim terminal escape: Ctrl+\ followed by Ctrl+n returns to NORMAL mode
-      if (ev.ctrlKey && ev.key === "\\") {
-        ev.preventDefault();
-        ctrlBackslashPending = true;
-        return false;
-      }
-      if (ctrlBackslashPending && ev.ctrlKey && ev.key.toLowerCase() === "n") {
-        ev.preventDefault();
-        ev.stopPropagation();
-        ctrlBackslashPending = false;
-        term.blur();
-        workspaceStore.setVimMode("NORMAL");
-        return false;
-      }
-      ctrlBackslashPending = false;
-      // Ctrl+h jumps directly out of the terminal back to the chat pane in one keypress
-      if (ev.ctrlKey && !ev.altKey && ev.key.toLowerCase() === "h") {
-        ev.preventDefault();
-        ev.stopPropagation();
-        term.blur();
-        workspaceStore.setVimMode("NORMAL");
-        workspaceStore.setActivePane(workspaceStore.getState().lastThreadPane);
-        return false;
-      }
-      return true;
-    });
-
-    const onDataSub = term.onData((data) => {
-      void backend.writeTerminal(threadId, data, activeTermId).catch(report);
-    });
-
-    const unsub = backend.attachTerminal(
-      threadId,
-      cwd,
-      term.cols,
-      term.rows,
-      (ev) => {
-        if (ev.type === "snapshot" && ev.data) term.write(ev.data);
-        else if (ev.type === "output" && ev.data) term.write(ev.data);
-        else if (ev.type === "restarted") {
-          term.reset();
-          if (ev.data) term.write(ev.data);
-        } else if (ev.type === "closed") term.writeln("\r\n\x1b[90m[terminal closed]\x1b[0m");
-        else if (ev.type === "cleared") term.clear();
-        else if (ev.type === "exited") term.writeln(`\r\n\x1b[90m[process exited ${ev.exitCode ?? 0}]\x1b[0m`);
-        else if (ev.type === "error") term.writeln(`\r\n\x1b[31m[terminal error: ${ev.message}]\x1b[0m`);
-      },
-      activeTermId,
-    );
-
-    const observer = new ResizeObserver(() => {
+      const term = new XTermCtor({
+        cursorBlink: true,
+        fontSize: 12,
+        fontFamily: '"JetBrains Mono", "Fira Code", ui-monospace, monospace',
+        theme: readTermTheme(),
+      });
+      let lastTheme = workspaceStore.getState().theme;
+      const unsubTheme = workspaceStore.subscribe(() => {
+        const nextTheme = workspaceStore.getState().theme;
+        if (nextTheme !== lastTheme) {
+          lastTheme = nextTheme;
+          term.options.theme = readTermTheme();
+        }
+      });
+      const fit = new FitAddon();
+      term.loadAddon(fit);
+      term.open(host);
+      termRef.current = term;
+      const enter = () => {
+        workspaceStore.setActivePane("inspector");
+        workspaceStore.setVimMode("INSERT");
+      };
+      const leave = () => {
+        if (workspaceStore.getState().vimMode === "INSERT") workspaceStore.setVimMode("NORMAL");
+      };
+      host.addEventListener("focusin", enter);
+      host.addEventListener("focusout", leave);
       try {
         fit.fit();
-        void backend.resizeTerminal(threadId, term.cols, term.rows, activeTermId).catch(report);
-      } catch {}
+      } catch {
+        // Host may not have measurable dimensions yet.
+      }
+      if (workspaceStore.getState().activePane === "inspector") {
+        requestAnimationFrame(() => term.focus());
+      }
+
+      let ctrlBackslashPending = false;
+      term.attachCustomKeyEventHandler((ev) => {
+        if (ev.type !== "keydown") return true;
+        // Single-chord escape from terminal back to Inspector NORMAL mode
+        if ((ev.shiftKey || ev.altKey) && ev.key === "Escape") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          ctrlBackslashPending = false;
+          term.blur();
+          workspaceStore.setVimMode("NORMAL");
+          return false;
+        }
+        // Neovim terminal escape: Ctrl+\ followed by Ctrl+n returns to NORMAL mode
+        if (ev.ctrlKey && ev.key === "\\") {
+          ev.preventDefault();
+          ctrlBackslashPending = true;
+          return false;
+        }
+        if (ctrlBackslashPending && ev.ctrlKey && ev.key.toLowerCase() === "n") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          ctrlBackslashPending = false;
+          term.blur();
+          workspaceStore.setVimMode("NORMAL");
+          return false;
+        }
+        ctrlBackslashPending = false;
+        // Ctrl+h jumps directly out of the terminal back to the chat pane in one keypress
+        if (ev.ctrlKey && !ev.altKey && ev.key.toLowerCase() === "h") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          term.blur();
+          workspaceStore.setVimMode("NORMAL");
+          workspaceStore.setActivePane(workspaceStore.getState().lastThreadPane);
+          return false;
+        }
+        return true;
+      });
+
+      const onDataSub = term.onData((data) => {
+        void backend.writeTerminal(threadId, data, activeTermId).catch(report);
+      });
+
+      const unsub = backend.attachTerminal(
+        threadId,
+        cwd,
+        term.cols,
+        term.rows,
+        (ev) => {
+          if (ev.type === "snapshot" && ev.data) term.write(ev.data);
+          else if (ev.type === "output" && ev.data) term.write(ev.data);
+          else if (ev.type === "restarted") {
+            term.reset();
+            if (ev.data) term.write(ev.data);
+          } else if (ev.type === "closed") term.writeln("\r\n\x1b[90m[terminal closed]\x1b[0m");
+          else if (ev.type === "cleared") term.clear();
+          else if (ev.type === "exited") term.writeln(`\r\n\x1b[90m[process exited ${ev.exitCode ?? 0}]\x1b[0m`);
+          else if (ev.type === "error") term.writeln(`\r\n\x1b[31m[terminal error: ${ev.message}]\x1b[0m`);
+        },
+        activeTermId,
+      );
+
+      const observer = new ResizeObserver(() => {
+        try {
+          fit.fit();
+          void backend.resizeTerminal(threadId, term.cols, term.rows, activeTermId).catch(report);
+        } catch {}
+      });
+      observer.observe(host);
+
+      cleanup = () => {
+        unsubTheme();
+        if (host.contains(document.activeElement)) leave();
+        host.removeEventListener("focusin", enter);
+        host.removeEventListener("focusout", leave);
+        observer.disconnect();
+        onDataSub.dispose();
+        unsub();
+        if (termRef.current === term) termRef.current = null;
+        term.dispose();
+      };
+    })().catch((err) => {
+      if (!disposed) report(err);
     });
-    observer.observe(termHostRef.current);
 
     return () => {
-      unsubTheme();
-      if (host.contains(document.activeElement)) leave();
-      host.removeEventListener("focusin", enter);
-      host.removeEventListener("focusout", leave);
-      observer.disconnect();
-      onDataSub.dispose();
-      unsub();
-      if (termRef.current === term) termRef.current = null;
-      term.dispose();
+      disposed = true;
+      cleanup?.();
     };
   }, [ready, open, tab, threadId, cwd, activeTermId, backend]);
 
@@ -359,13 +381,21 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
       {tab === "files" && <FilesPanel key={key + cwd} {...{ cwd, cursor, fileToOpen, filesMode, grepQuery }} />}
       {browserMounted && (
         <div className={tab === "browser" ? "flex-1 min-h-0 flex flex-col overflow-hidden" : "hidden"}>
-          <BrowserPane
-            threadId={threadId}
-            environmentId={environmentId}
-            pendingUrl={browserPendingUrl}
-            onConsumePendingUrl={() => workspaceStore.consumeBrowserPendingUrl()}
-            active={open && active && tab === "browser"}
-          />
+          <Suspense
+            fallback={
+              <div className="flex-1 flex items-center justify-center text-xs font-mono text-[var(--text-muted)]">
+                Loading browser…
+              </div>
+            }
+          >
+            <LazyBrowserPane
+              threadId={threadId}
+              environmentId={environmentId}
+              pendingUrl={browserPendingUrl}
+              onConsumePendingUrl={() => workspaceStore.consumeBrowserPendingUrl()}
+              active={open && active && tab === "browser"}
+            />
+          </Suspense>
         </div>
       )}
       {tab === "terminal" && (
@@ -431,7 +461,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
       </div>
     </aside>
   );
-};
+});
 
 interface Session {
   ids: string[];
@@ -498,21 +528,28 @@ function DiffPanel({
   const [expanded, setExpanded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [showAllDiffLines, setShowAllDiffLines] = useState(false);
   const stats = useRef<HTMLDivElement>(null);
   const viewer = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!backend) return;
     let alive = true;
+    let pending = false;
     async function poll() {
+      if (document.hidden || pending) return;
+      pending = true;
       try {
         const result = await backend!.getVcsStatus(cwd);
         if (alive) setStatus(result);
       } catch {
         if (alive) setStatus(null);
+      } finally {
+        pending = false;
       }
     }
     void poll();
     const timer = setInterval(poll, 5000);
+    document.addEventListener("visibilitychange", poll);
     let previous = workspaceStore.getState().activeModal;
     const unsubscribe = workspaceStore.subscribe(() => {
       const next = workspaceStore.getState().activeModal;
@@ -522,6 +559,7 @@ function DiffPanel({
     return () => {
       alive = false;
       clearInterval(timer);
+      document.removeEventListener("visibilitychange", poll);
       unsubscribe();
     };
   }, [cwd, backend, revision]);
@@ -593,10 +631,21 @@ function DiffPanel({
     stats.current?.children[i]?.scrollIntoView({ block: "nearest" });
     viewer.current?.querySelector<HTMLElement>(`[data-stat="${i}"]`)?.scrollIntoView({ block: "start" });
   }
-  const diffFiles = Array.isArray(diff?.files) ? diff.files : [];
+  const diffFiles = useMemo(() => (Array.isArray(diff?.files) ? diff.files : []), [diff]);
   const diffText = typeof diff?.diff === "string" ? diff.diff : "";
+  const diffLines = useMemo(() => (diffText ? diffText.split("\n") : []), [diffText]);
+  const fileIndexBySuffix = useMemo(() => {
+    const map = new Map<string, number>();
+    diffFiles.forEach((f, idx) => {
+      map.set(" b/" + f.path, idx);
+    });
+    return map;
+  }, [diffFiles]);
   const maxDiffIdx = Math.max(0, (diffFiles.length || 1) - 1);
   const clampedDiffCursor = Math.min(cursor, maxDiffIdx);
+  useEffect(() => {
+    setShowAllDiffLines(false);
+  }, [diff]);
   useEffect(() => {
     if (diffFiles.length > 0 && cursor > maxDiffIdx) {
       workspaceStore.setInspectorCursor(maxDiffIdx);
@@ -605,6 +654,8 @@ function DiffPanel({
   useEffect(() => {
     if (diff) jump(clampedDiffCursor);
   }, [diff, clampedDiffCursor]);
+  const diffCapped = !showAllDiffLines && diffLines.length > DIFF_LINE_CAP;
+  const visibleDiffLines = diffCapped ? diffLines.slice(0, DIFF_LINE_CAP) : diffLines;
   let header = -1;
   return (
     <div className="flex-1 min-h-0 flex flex-col font-mono text-[11px]">
@@ -717,43 +768,63 @@ function DiffPanel({
       >
         {error ||
           (diff
-            ? diffText
-              ? diffText.split("\n").map((line, i) => {
-                  if (line.startsWith("diff --git")) {
-                    const fallback = ++header;
-                    const found = diffFiles.findIndex((f) => line.endsWith(" b/" + f.path));
-                    const index = found < 0 ? fallback : found;
-                    return (
-                      <button
-                        key={i}
-                        data-stat={index}
-                        className="block font-bold text-[var(--accent)] hover:underline"
-                        onClick={() => {
-                          workspaceStore.setInspectorCursor(index);
-                          jump(index);
-                        }}
-                      >
-                        {line}
-                      </button>
-                    );
-                  }
-                  return (
-                    <div
-                      key={i}
-                      className={
-                        line.startsWith("@@")
-                          ? "text-[var(--purple)]"
-                          : line.startsWith("+")
-                            ? "text-[var(--green)] bg-[var(--green-soft)]"
-                            : line.startsWith("-")
-                              ? "text-[var(--red)] bg-[var(--red-soft)]"
-                              : "text-[var(--text-secondary)]"
+            ? diffLines.length > 0
+              ? (
+                <>
+                  {visibleDiffLines.map((line, i) => {
+                    if (line.startsWith("diff --git")) {
+                      const fallback = ++header;
+                      const firstSep = line.indexOf(" b/");
+                      let found = firstSep >= 0 ? fileIndexBySuffix.get(line.slice(firstSep)) : undefined;
+                      if (found === undefined) {
+                        const lastSep = line.lastIndexOf(" b/");
+                        if (lastSep >= 0 && lastSep !== firstSep) {
+                          found = fileIndexBySuffix.get(line.slice(lastSep));
+                        }
                       }
+                      const index = found === undefined ? fallback : found;
+                      return (
+                        <button
+                          key={i}
+                          data-stat={index}
+                          className="block font-bold text-[var(--accent)] hover:underline"
+                          onClick={() => {
+                            workspaceStore.setInspectorCursor(index);
+                            jump(index);
+                          }}
+                        >
+                          {line}
+                        </button>
+                      );
+                    }
+                    return (
+                      <div
+                        key={i}
+                        className={
+                          line.startsWith("@@")
+                            ? "text-[var(--purple)]"
+                            : line.startsWith("+")
+                              ? "text-[var(--green)] bg-[var(--green-soft)]"
+                              : line.startsWith("-")
+                                ? "text-[var(--red)] bg-[var(--red-soft)]"
+                                : "text-[var(--text-secondary)]"
+                        }
+                      >
+                        {line || " "}
+                      </div>
+                    );
+                  })}
+                  {diffCapped && (
+                    <button
+                      type="button"
+                      className={pill + " mt-2 border border-[var(--border)] bg-[var(--bg-elevated)]"}
+                      onClick={() => setShowAllDiffLines(true)}
                     >
-                      {line || " "}
-                    </div>
-                  );
-                })
+                      Show all {diffLines.length.toLocaleString()} lines
+                    </button>
+                  )}
+                </>
+              )
               : "No changes"
             : source === "commits" && !sha
               ? "Select a commit"
@@ -780,6 +851,7 @@ function FilesPanel({
   const [rows, setRows] = useState<readonly FileRow[]>([]);
   const [linked, setLinked] = useState<string | null>(grep ? null : fileToOpen);
   const [content, setContent] = useState<string | null>(null);
+  const [showAllFileLines, setShowAllFileLines] = useState(false);
   const match = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const code = useRef<HTMLDivElement>(null);
@@ -836,6 +908,7 @@ function FilesPanel({
     };
   }, [backend, query, folder, grep, cwd]);
   useEffect(() => {
+    setShowAllFileLines(false);
     setContent(null);
     if (!backend || !path) return;
     let alive = true;
@@ -851,6 +924,12 @@ function FilesPanel({
       alive = false;
     };
   }, [cwd, path, backend]);
+  const fileLines = useMemo(() => (content === null ? [] : content.split("\n")), [content]);
+  const fileCapped =
+    !showAllFileLines &&
+    fileLines.length > FILE_LINE_CAP &&
+    !(line !== undefined && line > FILE_LINE_CAP);
+  const visibleFileLines = fileCapped ? fileLines.slice(0, FILE_LINE_CAP) : fileLines;
   useEffect(() => {
     if (match.current) match.current.scrollIntoView({ block: "center" });
     else code.current?.scrollTo(0, 0);
@@ -929,18 +1008,31 @@ function FilesPanel({
           ? path
             ? "Loading…"
             : "Select a file"
-          : content.split("\n").map((text, i) => (
-              <div
-                key={i}
-                ref={line === i + 1 ? match : null}
-                className={line === i + 1 ? "bg-[var(--accent-soft)] text-[var(--accent)] w-max min-w-full" : ""}
-              >
-                <span className="select-none inline-block text-right w-10 mr-3 text-[var(--text-muted)]">
-                  {i + 1}
-                </span>
-                {text}
-              </div>
-            ))}
+          : (
+            <>
+              {visibleFileLines.map((text, i) => (
+                <div
+                  key={i}
+                  ref={line === i + 1 ? match : null}
+                  className={line === i + 1 ? "bg-[var(--accent-soft)] text-[var(--accent)] w-max min-w-full" : ""}
+                >
+                  <span className="select-none inline-block text-right w-10 mr-3 text-[var(--text-muted)]">
+                    {i + 1}
+                  </span>
+                  {text}
+                </div>
+              ))}
+              {fileCapped && (
+                <button
+                  type="button"
+                  className={pill + " mt-2 border border-[var(--border)] bg-[var(--bg-elevated)]"}
+                  onClick={() => setShowAllFileLines(true)}
+                >
+                  Show all {fileLines.length.toLocaleString()} lines
+                </button>
+              )}
+            </>
+          )}
       </div>
     </div>
   );

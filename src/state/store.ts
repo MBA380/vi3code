@@ -1,7 +1,6 @@
 import { updatePreferences } from "./preferences";
 import { useSyncExternalStore } from "react";
 import { collectFoldableIds } from "../components/transcriptRows";
-import { DemoBackend } from "../protocol/demoBackend";
 import { orderKeysBetween } from "../protocol/orderKeys";
 import { T3LiveBackend, detectDesktopBootstrap } from "../protocol/t3Connection";
 import type {
@@ -458,6 +457,35 @@ function upsert<T extends { readonly id: string }>(records: readonly T[] = [], r
   return index < 0 ? [...records, record] : records.with(index, record);
 }
 
+function patchThreadInList(
+  list: ReadonlyArray<ThreadShell>,
+  threadId: string,
+  patch: Partial<ThreadShell>,
+): { readonly list: ReadonlyArray<ThreadShell>; readonly found: boolean } {
+  let idx = -1;
+  for (let i = 0; i < list.length; i++) {
+    if (list[i]!.id === threadId) {
+      idx = i;
+      break;
+    }
+  }
+  if (idx < 0) return { list, found: false };
+  const next = list.slice();
+  next[idx] = { ...list[idx]!, ...patch };
+  return { list: next, found: true };
+}
+
+function removeThreadFromList(
+  list: ReadonlyArray<ThreadShell>,
+  threadId: string,
+): ReadonlyArray<ThreadShell> {
+  const idx = list.findIndex((t) => t.id === threadId);
+  if (idx < 0) return list;
+  const next = list.slice();
+  next.splice(idx, 1);
+  return next;
+}
+
 // Build the record and its mirror together. A failed validation discards both changes.
 function applyTextDelta(
   projection: ThreadProjection,
@@ -468,11 +496,21 @@ function applyTextDelta(
     typeof text === "string" && (typeof offset !== "number" || text.length === offset);
   let next = projection;
   if (target === "message") {
-    const message = projection.messages?.find((m) => m.id === id);
+    const messages = projection.messages;
+    let msgIdx = -1;
+    if (messages) {
+      for (let i = messages.length - 1; i >= 0; i--) {
+        if (messages[i]!.id === id) {
+          msgIdx = i;
+          break;
+        }
+      }
+    }
+    const message = msgIdx >= 0 ? messages![msgIdx]! : undefined;
     if (!message || message.streaming === false || !matches(message.text)) return null;
     next = {
       ...projection,
-      messages: upsert(projection.messages, {
+      messages: messages!.with(msgIdx, {
         ...message,
         text: message.text + chunk,
         streaming: done ? false : message.streaming,
@@ -480,11 +518,21 @@ function applyTextDelta(
       }),
     };
   } else if (target === "plan") {
-    const plan = projection.plans?.find((p) => p.id === id);
+    const plans = projection.plans;
+    let planIdx = -1;
+    if (plans) {
+      for (let i = plans.length - 1; i >= 0; i--) {
+        if (plans[i]!.id === id) {
+          planIdx = i;
+          break;
+        }
+      }
+    }
+    const plan = planIdx >= 0 ? plans![planIdx]! : undefined;
     if (plan?.markdown == null || !matches(plan.markdown)) return null;
     next = {
       ...projection,
-      plans: upsert(projection.plans, {
+      plans: plans!.with(planIdx, {
         ...plan,
         markdown: plan.markdown + chunk,
         updatedAt: event.updatedAt ?? plan.updatedAt,
@@ -494,26 +542,29 @@ function applyTextDelta(
 
   const itemId = target === "turn-item" ? id : mirrorItemId;
   if (itemId === undefined) return next;
-  const items = projection.items.slice();
-  let found = false;
-  for (const [index, item] of items.entries()) {
-    if (item.id !== itemId) continue;
-    if (item.type !== "assistant_message" && item.type !== "reasoning" && item.type !== "proposed_plan") return null;
-    if (target === "message" && (item.type !== "assistant_message" || item.messageId !== id)) return null;
-    if (target === "plan" && (item.type !== "proposed_plan" || item.planId !== id)) return null;
-    if (item.streaming === false || item.status !== "running") return null;
-    const text = item.type === "proposed_plan" ? item.markdown : item.text;
-    if (!matches(text)) return null;
-    const updatedAt = (target === "turn-item" ? undefined : event.mirrorUpdatedAt) ?? event.updatedAt ?? item.updatedAt;
-    const patch = done ? { streaming: false, status: "completed", completedAt: updatedAt } : {};
-    items[index] = item.type === "proposed_plan"
-      ? { ...item, ...patch, updatedAt, markdown: text + chunk }
-      : { ...item, ...patch, updatedAt, text: text + chunk };
-    found = true;
-    break;
+  const items = projection.items;
+  let itemIdx = -1;
+  for (let i = items.length - 1; i >= 0; i--) {
+    if (items[i]!.id === itemId) {
+      itemIdx = i;
+      break;
+    }
   }
-  if (!found) return null;
-  return { ...next, items: found ? items : projection.items, updatedAt: event.updatedAt ?? projection.updatedAt };
+  if (itemIdx < 0) return null;
+  const item = items[itemIdx]!;
+  if (item.type !== "assistant_message" && item.type !== "reasoning" && item.type !== "proposed_plan") return null;
+  if (target === "message" && (item.type !== "assistant_message" || item.messageId !== id)) return null;
+  if (target === "plan" && (item.type !== "proposed_plan" || item.planId !== id)) return null;
+  if (item.streaming === false || item.status !== "running") return null;
+  const text = item.type === "proposed_plan" ? item.markdown : item.text;
+  if (!matches(text)) return null;
+  const updatedAt = (target === "turn-item" ? undefined : event.mirrorUpdatedAt) ?? event.updatedAt ?? item.updatedAt;
+  const patch = done ? { streaming: false, status: "completed", completedAt: updatedAt } : {};
+  const nextItems = items.slice();
+  nextItems[itemIdx] = item.type === "proposed_plan"
+    ? { ...item, ...patch, updatedAt, markdown: text + chunk }
+    : { ...item, ...patch, updatedAt, text: text + chunk };
+  return { ...next, items: nextItems, updatedAt: event.updatedAt ?? projection.updatedAt };
 }
 
 class WorkspaceStore {
@@ -530,6 +581,8 @@ class WorkspaceStore {
   private pendingRollbacks = new Map<string, { threadId: string; checkpointId: string }>();
   private threadSubs = new Map<string, () => void>();
   private unsubServerConfig: (() => void) | null = null;
+  private pendingTextDeltas = new Map<string, Array<Extract<ThreadStreamEvent, { kind: "text-delta" }>>>();
+  private deltaFlushHandle: { kind: "raf" | "timeout"; id: number | ReturnType<typeof setTimeout> } | null = null;
 
   constructor() {
     const theme = loadSavedTheme();
@@ -606,16 +659,27 @@ class WorkspaceStore {
   };
 
   private setState(updater: Partial<WorkspaceState> | ((prev: WorkspaceState) => WorkspaceState)): void {
-    const next = typeof updater === "function" ? updater(this.state) : { ...this.state, ...updater };
-    if (next === this.state) return;
+    const prev = this.state;
+    const next = typeof updater === "function" ? updater(prev) : { ...prev, ...updater };
+    if (next === prev) return;
     const activePane = next.activePane === "secondary" && !next.secondaryThreadId ? "primary" : next.activePane;
     const lastThreadPane = !next.secondaryThreadId ? "primary"
       : activePane === "primary" || activePane === "secondary" ? activePane : next.lastThreadPane;
-    const itemCursorByPane = {
-      primary: next.primaryThreadId === this.state.primaryThreadId ? next.itemCursorByPane.primary : LATEST_ROW,
-      secondary: next.secondaryThreadId === this.state.secondaryThreadId ? next.itemCursorByPane.secondary : LATEST_ROW,
-    };
-    this.state = { ...next, activePane, lastThreadPane, itemCursorByPane };
+    const primaryChanged = next.primaryThreadId !== prev.primaryThreadId;
+    const secondaryChanged = next.secondaryThreadId !== prev.secondaryThreadId;
+    const itemCursorByPane =
+      primaryChanged || secondaryChanged
+        ? {
+            primary: primaryChanged ? LATEST_ROW : next.itemCursorByPane.primary,
+            secondary: secondaryChanged ? LATEST_ROW : next.itemCursorByPane.secondary,
+          }
+        : next.itemCursorByPane;
+    this.state =
+      activePane === next.activePane &&
+      lastThreadPane === next.lastThreadPane &&
+      itemCursorByPane === next.itemCursorByPane
+        ? next
+        : { ...next, activePane, lastThreadPane, itemCursorByPane };
     for (const listener of this.listeners) listener();
   }
 
@@ -703,6 +767,9 @@ class WorkspaceStore {
   }
 
   async connectDemo(): Promise<void> {
+    const gen = this.connectionGen;
+    const { DemoBackend } = await import("../protocol/demoBackend");
+    if (gen !== this.connectionGen) return;
     const demo = new DemoBackend();
     await this.attachBackend(demo);
   }
@@ -776,6 +843,8 @@ class WorkspaceStore {
     this.archiveSnapshotLoaded = false;
     this.pendingRouteThreadId = null;
     this.pendingRollbacks.clear();
+    this.cancelTextDeltaFlush();
+    this.pendingTextDeltas.clear();
     this.unsubShell?.();
     this.unsubShell = null;
     this.unsubServerConfig?.();
@@ -865,14 +934,27 @@ class WorkspaceStore {
     }
 
     if (event.kind === "thread.updated") {
+      if (this.pendingTextDeltas.has(event.thread.id)) {
+        this.flushTextDeltasForThread(event.thread.id);
+      }
       this.setState((prev) => {
         const key = event.location === "archive" ? "archivedThreads" : "threads";
+        const otherKey = key === "threads" ? "archivedThreads" : "threads";
         const list = prev[key];
-        const exists = list.some((t) => t.id === event.thread.id);
-        const updatedList = exists
-          ? list.map((t) => (t.id === event.thread.id ? event.thread : t))
-          : [event.thread, ...list];
-        const other = key === "threads" ? "archivedThreads" : "threads";
+        const idx = list.findIndex((t) => t.id === event.thread.id);
+        let updatedList: ReadonlyArray<ThreadShell>;
+        if (idx >= 0) {
+          if (list[idx] === event.thread) {
+            updatedList = list;
+          } else {
+            const copy = list.slice();
+            copy[idx] = event.thread;
+            updatedList = copy;
+          }
+        } else {
+          updatedList = [event.thread, ...list];
+        }
+        const otherList = removeThreadFromList(prev[otherKey], event.thread.id);
         const existingProj = prev.projections[event.thread.id];
         const projections = existingProj
           ? {
@@ -880,10 +962,13 @@ class WorkspaceStore {
               [event.thread.id]: { ...existingProj, thread: { ...existingProj.thread, ...event.thread } },
             }
           : prev.projections;
+        if (updatedList === list && otherList === prev[otherKey] && projections === prev.projections) {
+          return prev;
+        }
         return {
           ...prev,
           [key]: updatedList,
-          [other]: prev[other].filter((t) => t.id !== event.thread.id),
+          [otherKey]: otherList,
           projections,
         };
       });
@@ -891,9 +976,15 @@ class WorkspaceStore {
     }
 
     if (event.kind === "thread.patched") {
+      if (this.pendingTextDeltas.has(event.threadId)) {
+        this.flushTextDeltasForThread(event.threadId);
+      }
       this.setState((prev) => {
-        const patchList = (list: ReadonlyArray<ThreadShell>) =>
-          list.map((t) => (t.id === event.threadId ? { ...t, ...event.patch } : t));
+        const activeRes = patchThreadInList(prev.threads, event.threadId, event.patch);
+        const threads = activeRes.list;
+        const archivedThreads = activeRes.found
+          ? prev.archivedThreads
+          : patchThreadInList(prev.archivedThreads, event.threadId, event.patch).list;
         const existingProj = prev.projections[event.threadId];
         const projections = existingProj
           ? {
@@ -901,10 +992,13 @@ class WorkspaceStore {
               [event.threadId]: { ...existingProj, thread: { ...existingProj.thread, ...event.patch } },
             }
           : prev.projections;
+        if (threads === prev.threads && archivedThreads === prev.archivedThreads && projections === prev.projections) {
+          return prev;
+        }
         return {
           ...prev,
-          threads: patchList(prev.threads),
-          archivedThreads: patchList(prev.archivedThreads),
+          threads,
+          archivedThreads,
           projections,
         };
       });
@@ -917,10 +1011,13 @@ class WorkspaceStore {
   }
 
   private removeThread(threadId: string, location?: "active" | "archive"): void {
+    this.pendingTextDeltas.delete(threadId);
+    if (this.pendingTextDeltas.size === 0) this.cancelTextDeltaFlush();
     this.setState((prev) => {
-      const threads = location === "archive" ? prev.threads : prev.threads.filter((t) => t.id !== threadId);
-      const archivedThreads = location === "active" ? prev.archivedThreads : prev.archivedThreads.filter((t) => t.id !== threadId);
+      const threads = location === "archive" ? prev.threads : removeThreadFromList(prev.threads, threadId);
+      const archivedThreads = location === "active" ? prev.archivedThreads : removeThreadFromList(prev.archivedThreads, threadId);
       if (threads.some((t) => t.id === threadId) || archivedThreads.some((t) => t.id === threadId)) {
+        if (threads === prev.threads && archivedThreads === prev.archivedThreads) return prev;
         return { ...prev, threads, archivedThreads };
       }
       const projections = { ...prev.projections };
@@ -950,9 +1047,113 @@ class WorkspaceStore {
       return;
     }
     this.lastResync.set(threadId, now);
+    this.pendingTextDeltas.delete(threadId);
+    if (this.pendingTextDeltas.size === 0) this.cancelTextDeltaFlush();
     unsubscribe();
     this.threadSubs.delete(threadId);
     this.syncThreadSubscriptions();
+  }
+
+  private scheduleTextDeltaFlush(): void {
+    if (this.deltaFlushHandle !== null) return;
+    if (typeof requestAnimationFrame === "function") {
+      const id = requestAnimationFrame(() => {
+        this.deltaFlushHandle = null;
+        this.flushAllTextDeltas();
+      });
+      this.deltaFlushHandle = { kind: "raf", id };
+    } else {
+      const id = setTimeout(() => {
+        this.deltaFlushHandle = null;
+        this.flushAllTextDeltas();
+      }, 16);
+      this.deltaFlushHandle = { kind: "timeout", id };
+    }
+  }
+
+  private cancelTextDeltaFlush(): void {
+    if (this.deltaFlushHandle === null) return;
+    const handle = this.deltaFlushHandle;
+    this.deltaFlushHandle = null;
+    if (handle.kind === "raf") {
+      if (typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(handle.id as number);
+      }
+    } else {
+      clearTimeout(handle.id as ReturnType<typeof setTimeout>);
+    }
+  }
+
+  private flushTextDeltasForThread(threadId: string): void {
+    const queue = this.pendingTextDeltas.get(threadId);
+    if (!queue || queue.length === 0) return;
+    this.pendingTextDeltas.delete(threadId);
+    if (this.pendingTextDeltas.size === 0) this.cancelTextDeltaFlush();
+
+    const current = this.state.projections[threadId];
+    if (!current) {
+      this.resyncThread(threadId);
+      return;
+    }
+    let next = current;
+    let applied = false;
+    let needsResync = false;
+    for (const delta of queue) {
+      const updated = applyTextDelta(next, delta);
+      if (!updated) {
+        needsResync = true;
+        break;
+      }
+      next = updated;
+      applied = true;
+    }
+    if (applied) {
+      this.setState({ projections: { ...this.state.projections, [threadId]: next } });
+    }
+    if (needsResync) {
+      this.resyncThread(threadId);
+    }
+  }
+
+  private flushAllTextDeltas(): void {
+    if (this.pendingTextDeltas.size === 0) return;
+    const threadIds = [...this.pendingTextDeltas.keys()];
+    const nextProjections = { ...this.state.projections };
+    const toResync: string[] = [];
+    let anyApplied = false;
+
+    for (const threadId of threadIds) {
+      const queue = this.pendingTextDeltas.get(threadId);
+      this.pendingTextDeltas.delete(threadId);
+      if (!queue || queue.length === 0) continue;
+      const current = nextProjections[threadId];
+      if (!current) {
+        toResync.push(threadId);
+        continue;
+      }
+      let next = current;
+      let applied = false;
+      for (const delta of queue) {
+        const updated = applyTextDelta(next, delta);
+        if (!updated) {
+          toResync.push(threadId);
+          break;
+        }
+        next = updated;
+        applied = true;
+      }
+      if (applied) {
+        nextProjections[threadId] = next;
+        anyApplied = true;
+      }
+    }
+
+    if (anyApplied) {
+      this.setState({ projections: nextProjections });
+    }
+    for (const threadId of toResync) {
+      this.resyncThread(threadId);
+    }
   }
 
   private syncThreadSubscriptions(): void {
@@ -972,8 +1173,10 @@ class WorkspaceStore {
         this.lastResync.delete(id);
         clearTimeout(this.pendingResync.get(id));
         this.pendingResync.delete(id);
+        this.pendingTextDeltas.delete(id);
       }
     }
+    if (this.pendingTextDeltas.size === 0) this.cancelTextDeltaFlush();
 
     for (const id of wanted) {
       if (!this.threadSubs.has(id)) {
@@ -989,6 +1192,8 @@ class WorkspaceStore {
 
   private handleThreadEvent(threadId: string, event: ThreadStreamEvent): void {
     if (event.kind === "resync") {
+      this.pendingTextDeltas.delete(threadId);
+      if (this.pendingTextDeltas.size === 0) this.cancelTextDeltaFlush();
       if (this.pendingResync.has(threadId)) return;
       this.pendingResync.set(threadId, setTimeout(() => {
         this.pendingResync.delete(threadId);
@@ -997,12 +1202,24 @@ class WorkspaceStore {
       return;
     }
     if (event.kind === "text-delta") {
-      const { projections } = this.state;
-      const current = projections[threadId];
-      const next = current && applyTextDelta(current, event);
-      if (!next) return this.resyncThread(threadId);
-      this.setState({ projections: { ...projections, [threadId]: next } });
+      let queue = this.pendingTextDeltas.get(threadId);
+      if (!queue) {
+        queue = [];
+        this.pendingTextDeltas.set(threadId, queue);
+      }
+      queue.push(event);
+      if (event.done) {
+        this.flushTextDeltasForThread(threadId);
+      } else {
+        this.scheduleTextDeltaFlush();
+      }
       return;
+    }
+    if (event.kind === "snapshot") {
+      this.pendingTextDeltas.delete(threadId);
+      if (this.pendingTextDeltas.size === 0) this.cancelTextDeltaFlush();
+    } else if (this.pendingTextDeltas.has(threadId)) {
+      this.flushTextDeltasForThread(threadId);
     }
     const checkpointToasts: Array<{ message: string; level: "info" | "success" | "warning" | "error" }> = [];
     this.setState((prev) => {
@@ -1068,16 +1285,16 @@ class WorkspaceStore {
           ...(latestNonQueued ? { latestRunId: latestNonQueued.id } : {}),
           ...lastErrorPatch,
         };
-        const syncShell = (list: ReadonlyArray<ThreadShell>) =>
-          list.map((t) =>
-            t.id === threadId
-              ? { ...t, status: nextStatus, activeRunId: nextActiveRun?.id ?? null, ...lastErrorPatch }
-              : t,
-          );
+        const shellPatch = { status: nextStatus, activeRunId: nextActiveRun?.id ?? null, ...lastErrorPatch };
+        const activeRes = patchThreadInList(prev.threads, threadId, shellPatch);
+        const threads = activeRes.list;
+        const archivedThreads = activeRes.found
+          ? prev.archivedThreads
+          : patchThreadInList(prev.archivedThreads, threadId, shellPatch).list;
         return {
           ...prev,
-          threads: syncShell(prev.threads),
-          archivedThreads: syncShell(prev.archivedThreads),
+          threads,
+          archivedThreads,
           projections: {
             ...prev.projections,
             [threadId]: {
@@ -1135,12 +1352,15 @@ class WorkspaceStore {
         };
       }
       if (event.kind === "thread.updated") {
-        const syncShell = (list: ReadonlyArray<ThreadShell>) =>
-          list.map((t) => (t.id === threadId ? { ...t, ...event.patch } : t));
+        const activeRes = patchThreadInList(prev.threads, threadId, event.patch);
+        const threads = activeRes.list;
+        const archivedThreads = activeRes.found
+          ? prev.archivedThreads
+          : patchThreadInList(prev.archivedThreads, threadId, event.patch).list;
         return {
           ...prev,
-          threads: syncShell(prev.threads),
-          archivedThreads: syncShell(prev.archivedThreads),
+          threads,
+          archivedThreads,
           projections: {
             ...prev.projections,
             [threadId]: { ...existing, thread: { ...existing.thread, ...event.patch } },
@@ -1652,8 +1872,11 @@ class WorkspaceStore {
 
   private patchThreadLocal(threadId: string, patch: Partial<ThreadShell>): void {
     this.setState((prev) => {
-      const patchList = (list: ReadonlyArray<ThreadShell>) =>
-        list.map((t) => (t.id === threadId ? { ...t, ...patch } : t));
+      const activeRes = patchThreadInList(prev.threads, threadId, patch);
+      const threads = activeRes.list;
+      const archivedThreads = activeRes.found
+        ? prev.archivedThreads
+        : patchThreadInList(prev.archivedThreads, threadId, patch).list;
       const existingProj = prev.projections[threadId];
       const projections = existingProj
         ? {
@@ -1661,10 +1884,13 @@ class WorkspaceStore {
             [threadId]: { ...existingProj, thread: { ...existingProj.thread, ...patch } },
           }
         : prev.projections;
+      if (threads === prev.threads && archivedThreads === prev.archivedThreads && projections === prev.projections) {
+        return prev;
+      }
       return {
         ...prev,
-        threads: patchList(prev.threads),
-        archivedThreads: patchList(prev.archivedThreads),
+        threads,
+        archivedThreads,
         projections,
       };
     });
@@ -2346,4 +2572,12 @@ export const workspaceStore = new WorkspaceStore();
 
 export function useWorkspaceState(): WorkspaceState {
   return useSyncExternalStore(workspaceStore.subscribe, workspaceStore.getState);
+}
+
+export function useWorkspaceSelector<T>(selector: (state: WorkspaceState) => T): T {
+  return useSyncExternalStore(
+    workspaceStore.subscribe,
+    () => selector(workspaceStore.getState()),
+    () => selector(workspaceStore.getState()),
+  );
 }

@@ -6,6 +6,8 @@ import {
 import type {
   DesktopPreviewBridge, DesktopPreviewForwardedShortcut, DesktopPreviewWebviewConfig, PreviewSessionInfo, PreviewStreamEvent, ChatAttachmentInput,
 } from "../protocol/types";
+import { getCachedPreviewConfig, prewarmPreviewConfig } from "../protocol/previewConfig";
+export { prewarmPreviewConfig };
 import { workspaceStore } from "../state/store";
 import {
   DESTROY_BROWSER_VIMIUM_SCRIPT,
@@ -76,9 +78,6 @@ interface Tab {
   session?: Promise<PreviewSessionInfo | null>;
 }
 
-const previewConfigPromiseCache = new Map<string, Promise<DesktopPreviewWebviewConfig | undefined>>();
-const previewConfigValueCache = new Map<string, DesktopPreviewWebviewConfig>();
-
 function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
   return new Promise<T>((resolve) => {
     let settled = false;
@@ -105,28 +104,6 @@ function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T
       },
     );
   });
-}
-
-export function prewarmPreviewConfig(environmentId?: string): Promise<DesktopPreviewWebviewConfig | undefined> {
-  const desktopPreview = typeof window !== "undefined" ? window.desktopBridge?.preview : undefined;
-  if (!desktopPreview?.getPreviewConfig) return Promise.resolve(undefined);
-  const envKey = environmentId || "local";
-  const cachedValue = previewConfigValueCache.get(envKey);
-  if (cachedValue) return Promise.resolve(cachedValue);
-  const existing = previewConfigPromiseCache.get(envKey);
-  if (existing) return existing;
-  const req = desktopPreview
-    .getPreviewConfig(envKey)
-    .then((cfg) => {
-      if (cfg) previewConfigValueCache.set(envKey, cfg);
-      return cfg || undefined;
-    })
-    .catch((err) => {
-      previewConfigPromiseCache.delete(envKey);
-      throw err;
-    });
-  previewConfigPromiseCache.set(envKey, req);
-  return req;
 }
 
 const ports = [3000, 5173, 8080, 4173];
@@ -440,7 +417,7 @@ export const BrowserPane: React.FC<BrowserPaneProps> = props => (
 function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUrl, active }: BrowserPaneProps) {
   const desktopPreview = window.desktopBridge?.preview;
   const envKey = environmentId || "local";
-  const initialCachedConfig = previewConfigValueCache.get(envKey);
+  const initialCachedConfig = getCachedPreviewConfig(envKey);
   const [config, setConfig] = useState<DesktopPreviewWebviewConfig | undefined>(initialCachedConfig);
   const [configReady, setConfigReady] = useState<boolean>(!desktopPreview?.getPreviewConfig || Boolean(initialCachedConfig));
   const [tabs, setTabs] = useState<Tab[]>(() => [makeTab()]);
