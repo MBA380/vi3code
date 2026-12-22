@@ -232,6 +232,7 @@ export interface ThreadDefaults {
   defaultThreadEnvMode?: "local" | "worktree" | null;
 }
 export interface ServerConfigSnapshot {
+  readonly promptSuggestionsEnabled?: boolean;
   readonly defaults?: ThreadDefaults;
   readonly projectDefaults?: Record<string,ThreadDefaults>;
   readonly environmentId?: string;

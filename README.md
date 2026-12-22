@@ -197,6 +197,7 @@ Open `http://127.0.0.1:5173` in any browser:
 | **Sidebar** | `m` / `U` | Add or move to thread group / Remove from group |
 | **Sidebar** | `M` / `f` / `/` | Toggle Default vs Project Tree / Cycle filter / Live filter |
 | **Thread** | `i` / `a` / `o` / `I` | Enter `INSERT` mode in prompt composer |
+| **Thread** | `Tab` / `Esc` | Accept or dismiss the visible follow-up suggestion. In an empty editor, `→` also accepts it. |
 | **Thread** | `yy` / `Y` | Yank focused message, workgroup summary, diff, or output |
 | **Thread** | `A` / `D` | Approve / Decline pending approval card |
 | **Thread** | `S` | Stop / interrupt active agent run |

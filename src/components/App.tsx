@@ -1046,6 +1046,25 @@ export const App: React.FC = () => {
         return;
       }
 
+      // In Normal mode the editor is blurred. Only use the active chat's visible hint,
+      // leaving Vim prefixes, focused controls and other panes to handle their own keys.
+      if (
+        (event.key === "Tab" || event.key === "Escape") &&
+        (state.activePane === "primary" || state.activePane === "secondary") &&
+        !keyState.pendingKeys && !keyState.countBuffer && !event.isComposing &&
+        !event.defaultPrevented && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
+        (event.target === document.body || event.target === document.documentElement)
+      ) {
+        const input = state.activePane === "primary" ? primaryComposerRef : secondaryComposerRef;
+        const selector = event.key === "Tab" ? "[data-accept-suggestion]" : "[data-dismiss-suggestion]";
+        const button = input.current?.closest(".vi-composer")?.querySelector<HTMLButtonElement>(selector);
+        if (button) {
+          event.preventDefault();
+          if (!event.repeat) button.click();
+          return;
+        }
+      }
+
       // A selection takes precedence over the normal-mode Stop binding.
       if (event.ctrlKey && event.key === "c" && window.getSelection()?.toString()) {
         setKeyState(INITIAL_KEY_ENGINE_STATE);

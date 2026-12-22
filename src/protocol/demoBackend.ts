@@ -767,6 +767,7 @@ export class DemoBackend implements BackendAdapter {
     Object.entries(INITIAL_ITEMS).map(([k, v]) => [k, v.map((i) => ({ ...i }))]),
   );
   private runsByThread = new Map<string, ThreadRunRecord[]>([
+    ["thr-ws-protocol", [{ id: "run-rpc-1", ordinal: 1, status: "completed", completedAt: minsAgo(6) }]],
     [
       "thr-vim-engine",
       [
@@ -853,6 +854,7 @@ export class DemoBackend implements BackendAdapter {
     const resetsIn = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString();
     return {
       environmentId: "demo-sandbox",
+      promptSuggestionsEnabled: true,
       usageProviders: [
         {
           instanceId: "antigravity", driver: "antigravity", label: "Antigravity",
@@ -1121,7 +1123,7 @@ export class DemoBackend implements BackendAdapter {
     let idx = 0;
 
     const tick = () => {
-      if (this.findThread(threadId)?.status !== "running") return;
+      if (this.findThread(threadId)?.activeRunId !== runId) return;
       if (idx < words.length) {
         const chunk = (idx === 0 ? "" : " ") + words[idx]!;
         idx += 1;
@@ -1150,11 +1152,7 @@ export class DemoBackend implements BackendAdapter {
           if (pos >= 0) list[pos] = completed;
           this.emitThread(threadId, { kind: "item.upserted", item: completed });
         }
-        this.patchThread(threadId, {
-          status: "idle",
-          activeRunId: null,
-          latestRunCompletedAt: new Date().toISOString(),
-        });
+        this.finishRun(threadId, runId, "completed");
       }
     };
 
@@ -1162,9 +1160,20 @@ export class DemoBackend implements BackendAdapter {
     this.activeTimers.add(startTimer);
   }
 
+  private finishRun(threadId: string, runId: string, status: "completed" | "interrupted") {
+    const runs = this.runsByThread.get(threadId) ?? [];
+    const run = runs.find((r) => r.id === runId);
+    const completedAt = new Date().toISOString();
+    if (run) {
+      const finished = { ...run, status, completedAt };
+      this.runsByThread.set(threadId, runs.map((r) => r.id === runId ? finished : r));
+      this.emitThread(threadId, { kind: "run.upserted", run: finished });
+    }
+    this.patchThread(threadId, { status: "idle", activeRunId: null, latestRunCompletedAt: completedAt });
+  }
+
   async stopThread(threadId: string): Promise<void> {
-    this.patchThread(threadId, { status: "idle", activeRunId: null });
-    this.emitPromptSuggestion(threadId);
+    this.finishRun(threadId, this.findThread(threadId)?.activeRunId ?? "", "interrupted");
   }
 
   async snoozeThread(threadId: string, snoozedUntil: string): Promise<void> {
@@ -1992,9 +2001,13 @@ export class DemoBackend implements BackendAdapter {
   private computeDemoSuggestion(threadId: string): PromptSuggestion | null {
     const thread = this.findThread(threadId);
     if (!thread || (thread.status !== "idle" && thread.status !== "completed")) return null;
+    const run = this.runsByThread.get(threadId)?.find((r) => r.id === thread.latestRunId);
+    if (run?.status !== "completed") return null;
     return {
-      runId: thread.latestRunId ?? `demo-run-${threadId}`,
-      text: "Run the test suite and summarize any edge cases left to cover",
+      runId: run.id,
+      text: run.ordinal === 1
+        ? "Run the test suite and summarize any edge cases left to cover"
+        : "Review the changes and suggest the next step",
     };
   }
 

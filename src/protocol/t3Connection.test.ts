@@ -1161,6 +1161,27 @@ describe("T3LiveBackend", () => {
     backend.disconnect();
   });
 
+  it("honors T3 suggestion settings and forwards bare null and stream termination as clears", async () => {
+    const { backend, ws } = await connect();
+    const read = backend.getServerConfig();
+    complete(ws, requestsFor(ws, "server.getConfig")[0].id, { settings: { promptSuggestionsEnabled: true } });
+    expect((await read).promptSuggestionsEnabled).toBe(true);
+    const refreshed = backend.getServerConfig(true);
+    complete(ws, requestsFor(ws, "server.getConfig")[1].id, { settings: { promptSuggestionsEnabled: false } });
+    expect((await refreshed).promptSuggestionsEnabled).toBe(false);
+    const received = vi.fn();
+    const stop = backend.subscribePromptSuggestion("t", received);
+    const [{ id }] = requestsFor(ws, "orchestration.subscribePromptSuggestion");
+    const first = { runId: "a", text: "Earlier" };
+    const next = { runId: "b", text: "Next" };
+    ws.receive({ _tag: "Chunk", requestId: id, values: [first, null, next] });
+    expect(received.mock.calls).toEqual([[first], [null], [next]]);
+    complete(ws, id);
+    expect(received).toHaveBeenLastCalledWith(null);
+    stop();
+    backend.disconnect();
+  });
+
   it("calls forceStopThread, getOlderSettledThreads, subscribePromptSuggestion, moveWorkspace, and createFromThread", async () => {
     const { backend, ws } = await connect();
 

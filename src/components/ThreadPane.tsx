@@ -1,3 +1,4 @@
+import { suggestionRunId, usePromptSuggestion } from "../state/promptSuggestion";
 import { QuestionPanel } from "./QuestionPanel";
 import { emptyDraft, readThreadDraft, saveThreadDraft, useComposerDraft } from "../state/composerDrafts";
 import type { PendingUserInputView } from "../state/store";
@@ -27,7 +28,6 @@ import {
 } from "lucide-react";
 import type {
   ChatAttachmentInput,
-  PromptSuggestion,
   QueuedMessageView,
   ProjectShell,
   RuntimeMode,
@@ -341,6 +341,10 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
     [thread, projection],
   );
   const running = execution.isWorking;
+  const suggestionRun = useMemo(
+    () => running || execution.isWaiting ? null : suggestionRunId(thread, projection),
+    [running, execution.isWaiting, thread, projection],
+  );
   const pendingRequestIds = useMemo(
     () =>
       projection?.runtimeRequests
@@ -776,6 +780,7 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
           </div>
 
           <ThreadComposer
+            suggestionRun={suggestionRun}
             prompt={execution.pendingUserInputs[0]}
             requests={projection?.runtimeRequests}
             draftKey={draftKey}
@@ -827,6 +832,7 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
 };
 
 interface ThreadComposerProps {
+  readonly suggestionRun: string | null;
   readonly prompt?: PendingUserInputView;
   readonly requests: ThreadProjection["runtimeRequests"];
   readonly draftKey: string;
@@ -852,6 +858,7 @@ interface ThreadComposerProps {
 }
 
 const ThreadComposer = React.memo(function ThreadComposer({
+  suggestionRun,
   prompt,
   requests,
   draftKey,
@@ -1009,41 +1016,23 @@ const ThreadComposer = React.memo(function ThreadComposer({
   );
   const threadId = thread.id;
 
-  const [promptSuggestion, setPromptSuggestion] = useState<PromptSuggestion | null>(null);
-  const [dismissedSuggestionRunId, setDismissedSuggestionRunId] = useState<string | null>(null);
-  useEffect(() => {
-    setPromptSuggestion(null);
-    setDismissedSuggestionRunId(null);
-    if (!threadId || !backend?.subscribePromptSuggestion) return;
-    let activeSub = true;
-    const unsubscribe = backend.subscribePromptSuggestion(threadId, (next) => {
-      if (!activeSub) return;
-      setPromptSuggestion(next);
-    });
-    return () => {
-      activeSub = false;
-      unsubscribe?.();
-    };
-  }, [threadId, backend]);
-
-  const showPromptSuggestion =
-    !flow &&
-    !running &&
-    draft.trim().length === 0 &&
-    Boolean(promptSuggestion && promptSuggestion.text.trim().length > 0) &&
-    dismissedSuggestionRunId !== promptSuggestion?.runId;
+  const { suggestion, dismiss: dismissSuggestion, isCurrent } = usePromptSuggestion(
+    backend, threadId, draftKey, suggestionRun,
+  );
+  const promptSuggestion =
+    !flow && !running && !sending && !mention && !injection && voiceState === "idle" &&
+    !draft.length && !attachments.length && !firstQueuedRunId ? suggestion : null;
 
   const acceptPromptSuggestion = () => {
-    if (!promptSuggestion) return;
-    const nextText = promptSuggestion.text;
-    setDraft(nextText);
-    requestAnimationFrame(() => {
-      const el = textareaRef.current;
-      if (!el) return;
-      el.focus();
-      el.setSelectionRange(nextText.length, nextText.length);
-      workspaceStore.setVimMode("INSERT");
-    });
+    const input = textareaRef.current;
+    const current = readDraft();
+    if (!promptSuggestion || !input || !isCurrent()) return;
+    // A keypress or paste can land after the hint rendered but before its click.
+    if (input.value || current.draft || current.attachments.length || current.sending) return;
+    setDraft(promptSuggestion.text);
+    dismissSuggestion();
+    input.focus();
+    workspaceStore.setVimMode("INSERT");
   };
 
   const [stopClickedRunId, setStopClickedRunId] = useState<string | null>(null);
@@ -1284,6 +1273,8 @@ const ThreadComposer = React.memo(function ThreadComposer({
         attachments: pending.attachments,
       });
       if (ok !== true) return;
+      // Dispatch can resolve before the next run reaches the thread stream.
+      dismissSuggestion();
       if (scrollContainerRef.current) jumpToLatest();
       // Preserve edits made while awaiting the backend.
       if (readDraft() !== pending) return;
@@ -1404,31 +1395,36 @@ const ThreadComposer = React.memo(function ThreadComposer({
               ))}
             </div>
           )}
-          {showPromptSuggestion && promptSuggestion && (
+          {promptSuggestion && (
             <div
               data-prompt-suggestion="true"
               className="flex items-start gap-2 rounded-t-2xl border-b border-[var(--border)] bg-[var(--bg-elevated)]/70 px-3 py-2"
             >
               <button
                 type="button"
+                data-accept-suggestion
+                onMouseDown={(event) => event.preventDefault()}
                 onClick={acceptPromptSuggestion}
-                title="Accept prompt suggestion (Tab)"
-                className="group/suggestion flex min-w-0 flex-1 items-start gap-2 text-left cursor-pointer"
+                title={promptSuggestion.text + " · Tab to accept"}
+                className="group/suggestion flex min-w-0 flex-1 items-start gap-2 text-left cursor-pointer rounded focus-visible:outline-[var(--accent)]"
               >
                 <Sparkles size={13} className="mt-0.5 shrink-0 text-[var(--accent)]" />
                 <span className="line-clamp-2 min-w-0 flex-1 text-[12.5px] leading-snug text-[var(--text-secondary)] group-hover/suggestion:text-[var(--text-primary)]">
                   {promptSuggestion.text}
                 </span>
-                <kbd className="mt-0.5 shrink-0 rounded border border-[var(--border)] bg-[var(--bg-panel)] px-1.5 py-0.5 font-mono text-[10px] leading-none text-[var(--text-muted)]">
-                  Tab
-                </kbd>
+                {active && (
+                  <kbd className="mt-0.5 shrink-0 rounded border border-[var(--border)] bg-[var(--bg-panel)] px-1.5 py-0.5 font-mono text-[10px] leading-none text-[var(--text-muted)]">
+                    Tab
+                  </kbd>
+                )}
               </button>
               <button
                 type="button"
                 aria-label="Dismiss prompt suggestion"
-                title="Dismiss prompt suggestion"
+                title="Dismiss prompt suggestion (Esc)"
                 onMouseDown={(e) => e.preventDefault()}
-                onClick={() => setDismissedSuggestionRunId(promptSuggestion.runId)}
+                data-dismiss-suggestion
+                onClick={dismissSuggestion}
                 className="mt-0.5 shrink-0 rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
               >
                 <X size={13} />
@@ -1547,24 +1543,23 @@ const ThreadComposer = React.memo(function ThreadComposer({
                 return;
               }
               if (
-                e.key === "Tab" &&
+                (e.key === "Tab" || e.key === "ArrowRight") &&
                 !e.shiftKey &&
                 !e.ctrlKey &&
                 !e.altKey &&
                 !e.metaKey &&
-                draft.trim().length === 0 &&
-                showPromptSuggestion &&
                 promptSuggestion
               ) {
                 e.preventDefault();
                 e.stopPropagation();
-                acceptPromptSuggestion();
+                if (!e.repeat) acceptPromptSuggestion();
                 return;
               }
 
               if (e.key === "Escape" || (e.ctrlKey && e.key === "[")) {
                 e.preventDefault();
                 e.stopPropagation();
+                if (e.key === "Escape" && promptSuggestion) dismissSuggestion();
                 e.currentTarget.blur();
                 workspaceStore.setVimMode("NORMAL");
                 return;

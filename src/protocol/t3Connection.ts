@@ -524,6 +524,7 @@ function parseServerConfig(raw: unknown): ServerConfigSnapshot {
     defaults: threadDefaults(settings),
     projectDefaults: Object.fromEntries(Object.entries(settings.projectSettingsOverrides ?? {}).map(([id,value])=>[id,threadDefaults(value)])),
     ...(favoriteModels.length > 0 ? { favoriteModels } : {}),
+    promptSuggestionsEnabled: settings.promptSuggestionsEnabled === true,
     threadGroupsEnabled: settings.threadGroupsEnabled === true,
     threadGroupsSupported: capabilities.threadGroups === true,
     providers,
@@ -677,8 +678,9 @@ export class T3LiveBackend implements BackendAdapter {
     await this.requireSocket().call("server.refreshProviders", { limitsOnly: true, fresh, omitProviders: true });
   }
 
-  private subscribeWithRetry(
-    tag: string, payload: Record<string, unknown>, onItem: (item: Record<string, unknown>) => void,
+  private subscribeWithRetry<T = Record<string, unknown>>(
+    tag: string, payload: Record<string, unknown>, onItem: (item: T) => void,
+    onStreamEnd?: () => void,
   ): () => void {
     const socket = this.requireSocket();
     const delays = [400, 1200, 3000];
@@ -688,7 +690,7 @@ export class T3LiveBackend implements BackendAdapter {
     let unsubscribe: (() => void) | undefined;
     const start = () => {
       if (stopped || this.socket !== socket) return;
-      unsubscribe = socket.subscribe<Record<string, unknown>>(
+      unsubscribe = socket.subscribe<T>(
         tag,
         payload,
         (item) => {
@@ -696,6 +698,7 @@ export class T3LiveBackend implements BackendAdapter {
           onItem(item);
         },
         () => {
+          if (!stopped) onStreamEnd?.();
           const delay = delays[attempts++];
           if (!stopped && this.socket === socket && delay !== undefined) timer = setTimeout(start, delay);
         },
@@ -1252,28 +1255,21 @@ export class T3LiveBackend implements BackendAdapter {
     threadId: string,
     onSuggestion: (suggestion: PromptSuggestion | null) => void,
   ): () => void {
-    return this.subscribeWithRetry("orchestration.subscribePromptSuggestion", { threadId }, (item) => {
-      if (!item || typeof item !== "object") return;
-      if ("suggestion" in item) {
-        const raw = item.suggestion;
-        if (raw && typeof raw === "object") {
-          const rec = raw as Record<string, unknown>;
-          if (typeof rec.runId === "string" && typeof rec.text === "string") {
-            onSuggestion({ runId: rec.runId, text: rec.text });
-            return;
-          }
+    // T3 streams a nullable prediction directly. Older adapters used a wrapper or a clear event.
+    return this.subscribeWithRetry<Record<string, unknown> | null>(
+      "orchestration.subscribePromptSuggestion",
+      { threadId },
+      (item) => {
+        const raw = item && typeof item === "object" && "suggestion" in item ? item.suggestion : item;
+        if (raw && typeof raw === "object" && "runId" in raw && "text" in raw &&
+          typeof raw.runId === "string" && raw.runId && typeof raw.text === "string" && raw.text.trim()) {
+          onSuggestion({ runId: raw.runId, text: raw.text });
+        } else {
+          onSuggestion(null);
         }
-        onSuggestion(null);
-        return;
-      }
-      if (typeof item.runId === "string" && typeof item.text === "string") {
-        onSuggestion({ runId: item.runId, text: item.text });
-        return;
-      }
-      if (item.runId === null || item.text === null || item.kind === "cleared") {
-        onSuggestion(null);
-      }
-    });
+      },
+      () => onSuggestion(null),
+    );
   }
 
   async moveThreadWorkspace(
