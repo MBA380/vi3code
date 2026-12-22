@@ -39,6 +39,7 @@ import {
 } from "lucide-react";
 import type {
   ApprovalDecision,
+  UserInputQuestion,
   CheckpointTurnItem,
   TurnItem,
   TurnItemAttachment,
@@ -58,10 +59,6 @@ interface TurnItemCardProps {
   readonly threadId: string;
   readonly cwd: string;
   readonly onOpenThread?: (id: string, split?: boolean) => void;
-  readonly onRespondInput?: (
-    requestId: string,
-    answers: Record<string, string | ReadonlyArray<string>>,
-  ) => void;
   readonly onImplementPlan?: (markdown: string) => void;
   readonly onRollbackCheckpoint?: (
     scopeId: string,
@@ -444,142 +441,6 @@ function SubagentCard({
 const statusPill =
   "rounded-full bg-[var(--bg-elevated)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]";
 
-function Questions({
-  pending,
-  status,
-  onDismiss,
-  item,
-  onRespondInput,
-}: {
-  pending: boolean;
-  status: string;
-  onDismiss?: () => void;
-  item: Extract<TurnItem, { type: "user_input_request" }>;
-  onRespondInput: TurnItemCardProps["onRespondInput"];
-}) {
-  const questions: typeof item.questions = Array.isArray(item.questions) ? item.questions : [];
-  const [choices, setChoices] = React.useState<Record<string, string[]>>({});
-  const [other, setOther] = React.useState<Record<string, string>>(() =>
-    Object.fromEntries(
-      questions.map((q) => [q.id, q.initialAnswer ?? ""]),
-    ),
-  );
-  const answers: Record<string, string | readonly string[]> =
-    Object.create(null);
-  for (const q of questions) {
-    const multi = q.multiSelect || q.isMultiSelect;
-    const selected = Object.hasOwn(choices, q.id) ? choices[q.id] : [];
-    const selectionsRequired = Boolean(
-      multi && q.required === true && q.minSelections !== undefined,
-    );
-    const raw = other[q.id] ?? "";
-    const custom = q.initialAnswer === undefined ? raw.trim() : raw;
-    if (q.allowCustomAnswer !== false && custom && !selectionsRequired)
-      answers[q.id] = custom;
-    else if (q.required === false && !q.options?.length) answers[q.id] = "";
-    else if (multi) {
-      if (!selected.length) {
-        if (!selectionsRequired && !q.required) answers[q.id] = [];
-      } else if (selected.length >= (q.minSelections ?? 1))
-        answers[q.id] = selected;
-    } else if (selected.length || q.required === false)
-      answers[q.id] = selected[0] ?? "";
-  }
-  const complete = questions.every((q) => answers[q.id] != null);
-  const group = React.useId();
-  return (
-    <form
-      className="space-y-3"
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (pending && complete) onRespondInput?.(item.requestId, answers);
-      }}
-    >
-      {questions.map((q) => {
-        const multi = q.multiSelect || q.isMultiSelect;
-        const selected = Object.hasOwn(choices, q.id) ? choices[q.id] : [];
-        return (
-          <fieldset className="space-y-1.5" key={q.id} disabled={!pending}>
-            <legend className="font-semibold mb-2">
-              {q.header && (
-                <span className="text-[var(--cyan)] mr-2">{q.header}</span>
-              )}
-              {q.question}
-            </legend>
-            {q.options?.map((o) => {
-              const value = o.value !== undefined ? o.value : o.label;
-              return (
-                <label
-                  key={value}
-                  className={
-                    action +
-                    " flex items-center gap-2 has-checked:border-[var(--accent)] cursor-pointer"
-                  }
-                >
-                  <input
-                    type={multi ? "checkbox" : "radio"}
-                    name={group + q.id}
-                    checked={selected.includes(value)}
-                    onChange={(e) => {
-                      setChoices({
-                        ...choices,
-                        [q.id]: !multi
-                          ? [value]
-                          : e.target.checked
-                            ? [...selected, value]
-                            : selected.filter((x) => x !== value),
-                      });
-                      setOther({ ...other, [q.id]: "" });
-                    }}
-                  />
-                  <span>
-                    {o.label}
-                    {o.description && (
-                      <span className="block text-[var(--text-muted)]">
-                        {o.description}
-                      </span>
-                    )}
-                  </span>
-                </label>
-              );
-            })}
-            {q.allowCustomAnswer !== false && (
-              <input
-                {...inputProps}
-                placeholder="Other"
-                aria-label={"Other answer for " + q.question}
-                value={other[q.id] ?? ""}
-                onChange={(e) => {
-                  setOther({ ...other, [q.id]: e.target.value });
-                  if (e.target.value.trim() || q.initialAnswer !== undefined)
-                    setChoices({ ...choices, [q.id]: [] });
-                }}
-              />
-            )}
-          </fieldset>
-        );
-      })}
-      {pending ? (
-        <div className="flex gap-2">
-          <button
-            className={action + " text-[var(--accent)]"}
-            disabled={!onRespondInput || !complete}
-          >
-            Submit Answer
-          </button>
-          {onDismiss && (
-            <button type="button" className={action} onClick={onDismiss}>
-              Dismiss
-            </button>
-          )}
-        </div>
-      ) : (
-        <span className={statusPill}>{status}</span>
-      )}
-    </form>
-  );
-}
-
 function renderDiffSnippet(diffStr: string) {
   const lines = diffStr.split("\n").slice(0, 60);
   return (
@@ -639,7 +500,6 @@ export const TurnItemCard: React.FC<TurnItemCardProps> = React.memo(function Tur
   threadId,
   cwd,
   onOpenThread,
-  onRespondInput,
   onImplementPlan,
   onRollbackCheckpoint,
 }) {
@@ -1226,20 +1086,29 @@ export const TurnItemCard: React.FC<TurnItemCardProps> = React.memo(function Tur
     return (
       <WithRuntimeRequest threadId={threadId} requestId={item.requestId}>
         {(runtimeReq) => {
-          const pending = runtimeReq ? runtimeReq.status === "pending" : itemPending;
-          const capability = runtimeReq?.responseCapability;
+          const status = runtimeReq?.status ?? item.status;
           return card(
-            <Questions
-              item={item}
-              pending={pending}
-              status={runtimeReq?.status ?? item.status}
-              onRespondInput={onRespondInput}
-              onDismiss={
-                item.responseMode === "message" || capability?.type === "message"
-                  ? () => void workspaceStore.dismissUserInput(threadId, item.requestId)
-                  : undefined
-              }
-            />,
+            <>
+              <span className={statusPill}>{status === "expired" ? "Question expired" : status}</span>
+              {(Array.isArray(item.questions) ? item.questions : []).map((q: UserInputQuestion) => {
+                const value = item.questionAnswer?.answers?.[q.id];
+                const answers = Array.isArray(value) ? value : typeof value === "string" ? [value] : [];
+                return (
+                  <div key={q.id}>
+                    <div className="text-[var(--text-secondary)]">{q.question}</div>
+                    {answers.map((answer, i) => (
+                      <div key={i} className="mt-1 whitespace-pre-wrap">
+                        {q.options?.find((o) => o.value === answer)?.label ?? String(answer)}
+                      </div>
+                    ))}
+                    {Array.isArray(value) && !value.length && <div>None selected</div>}
+                    {item.questionAnswer?.attachmentsByQuestionId?.[q.id]?.map((a) => (
+                      <span key={a.id}>{a.name}</span>
+                    ))}
+                  </div>
+                );
+              })}
+            </>,
           );
         }}
       </WithRuntimeRequest>

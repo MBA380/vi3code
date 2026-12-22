@@ -568,6 +568,10 @@ export interface UserInputRequestTurnItem extends TurnItemBase {
   readonly type: "user_input_request";
   readonly requestId: string;
   readonly questions: ReadonlyArray<UserInputQuestion>;
+  readonly questionAnswer?: {
+    readonly answers: Record<string, string | readonly string[]>;
+    readonly attachmentsByQuestionId?: Record<string, readonly TurnItemAttachment[]>;
+  };
   readonly responseMode?: "live" | "message" | string;
 }
 
@@ -1146,6 +1150,7 @@ export interface BackendAdapter extends DetailsBackend {
     decision: ApprovalDecision,
     feedback?: string,
     answers?: Record<string, string | ReadonlyArray<string>>,
+    filesByQuestion?: Record<string, readonly ChatAttachmentInput[]>,
   ): Promise<void>;
   answerSecretRequest(
     threadId: string,

@@ -246,6 +246,8 @@ export interface PendingApprovalView {
 }
 
 export interface PendingUserInputView {
+  readonly createdAt: string;
+  readonly questions: Extract<TurnItem, { type: "user_input_request" }>["questions"];
   readonly requestId: string;
   readonly responseCapability: string;
   readonly dismissible: boolean;
@@ -340,14 +342,17 @@ export function deriveThreadExecution(
     if (req.status !== "pending") continue;
     const capType = req.responseCapability?.type ?? "live";
     if (req.kind === "user_input") {
-      const item = rawItems.find(
+      const item = rawItems.findLast(
         (it): it is Extract<TurnItem, { type: "user_input_request" }> =>
           it.type === "user_input_request" && it.requestId === req.id,
       );
+      if (!item || !Array.isArray(item.questions) || !item.questions.length) continue;
       pendingUserInputs.push({
+        createdAt: req.createdAt ?? "",
+        questions: item.questions,
         requestId: req.id,
         responseCapability: capType,
-        dismissible: item?.responseMode === "message" || capType === "message",
+        dismissible: item.responseMode === "message" || capType === "message",
       });
       continue;
     }
@@ -428,7 +433,7 @@ export function deriveThreadExecution(
     isHeldQueue,
     queuedMessages,
     pendingApprovals,
-    pendingUserInputs,
+    pendingUserInputs: pendingUserInputs.sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
     latestRunError,
     latestTerminalNotice,
     pendingStopRequest,

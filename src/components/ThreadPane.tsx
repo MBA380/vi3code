@@ -1,3 +1,6 @@
+import { QuestionPanel } from "./QuestionPanel";
+import { emptyDraft, readThreadDraft, saveThreadDraft, useComposerDraft } from "../state/composerDrafts";
+import type { PendingUserInputView } from "../state/store";
 import { AudioNote, Wave } from "./AudioNote";
 import { rawAudioChoice, devicePreferences, useDevicePreferences } from "../state/preferences";
 import { PermissionMenu } from "./PermissionMenu";
@@ -83,25 +86,6 @@ const modes: RuntimeMode[] = [
 ];
 const pill =
   "rounded-full border border-[var(--border)] px-2 py-1 flex items-center gap-1 hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]";
-
-interface ComposerDraft {
-  draft: string;
-  attachments: ChatAttachmentInput[];
-  sending: boolean;
-}
-
-const emptyDraft: ComposerDraft = { draft: "", attachments: [], sending: false };
-const drafts = new Map<string, ComposerDraft>();
-const listeners = new Set<() => void>();
-function subscribeDrafts(listener: () => void) {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
-}
-function saveDraft(key: string, value: ComposerDraft) {
-  if (value.draft || value.attachments.length || value.sending) drafts.set(key, value);
-  else drafts.delete(key);
-  listeners.forEach((notify) => notify());
-}
 
 export const ThreadPane: React.FC<ThreadPaneProps> = (props) => {
   const connection = useSyncExternalStore(
@@ -246,7 +230,6 @@ const TranscriptItemRow = React.memo(function TranscriptItemRow({
   onToggleExpandItem,
   onOpenThread,
   onApprove,
-  onRespondInput,
   onRollbackCheckpoint,
   onImplementPlanItem,
 }: {
@@ -264,7 +247,6 @@ const TranscriptItemRow = React.memo(function TranscriptItemRow({
   onToggleExpandItem: (itemId: string) => void;
   onOpenThread: (id: string, split?: boolean) => void;
   onApprove: (requestId: string, decision: import("../protocol/types").ApprovalDecision, feedback?: string) => void;
-  onRespondInput: (requestId: string, answers: Record<string, string | ReadonlyArray<string>>) => void;
   onRollbackCheckpoint: (scopeId: string, checkpointId: string) => void;
   onImplementPlanItem: (item: TurnItem) => void;
 }) {
@@ -289,7 +271,6 @@ const TranscriptItemRow = React.memo(function TranscriptItemRow({
         cwd={cwd}
         onOpenThread={onOpenThread}
         onApprove={onApprove}
-        onRespondInput={onRespondInput}
         onRollbackCheckpoint={onRollbackCheckpoint}
         onImplementPlan={handleImplementPlan}
       />
@@ -542,13 +523,6 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
     },
     [threadId],
   );
-  const handleRespondInput = useCallback(
-    (requestId: string, answers: Record<string, string | ReadonlyArray<string>>) => {
-      if (!threadId) return;
-      void workspaceStore.respondToRequest(threadId, requestId, "accept", undefined, answers);
-    },
-    [threadId],
-  );
   const handleRollbackCheckpoint = useCallback(
     (scope: string, id: string) => {
       if (!threadId) return;
@@ -736,7 +710,6 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
                       onToggleExpandItem={handleToggleExpandItem}
                       onOpenThread={handleOpenThread}
                       onApprove={handleApprove}
-                      onRespondInput={handleRespondInput}
                       onRollbackCheckpoint={handleRollbackCheckpoint}
                       onImplementPlanItem={handleImplementPlanItem}
                     />
@@ -803,6 +776,8 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
           </div>
 
           <ThreadComposer
+            prompt={execution.pendingUserInputs[0]}
+            requests={projection?.runtimeRequests}
             draftKey={draftKey}
             paneId={paneId}
             thread={thread}
@@ -852,6 +827,8 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
 };
 
 interface ThreadComposerProps {
+  readonly prompt?: PendingUserInputView;
+  readonly requests: ThreadProjection["runtimeRequests"];
   readonly draftKey: string;
   readonly paneId: "primary" | "secondary";
   readonly thread: ThreadShell;
@@ -875,6 +852,8 @@ interface ThreadComposerProps {
 }
 
 const ThreadComposer = React.memo(function ThreadComposer({
+  prompt,
+  requests,
   draftKey,
   paneId,
   thread,
@@ -897,21 +876,21 @@ const ThreadComposer = React.memo(function ThreadComposer({
   jumpToLatest,
 }: ThreadComposerProps) {
   const preferences = useDevicePreferences();
-  // Readers retain their original key. Only mounted subscribers see the result.
-  const readDraft = useCallback(() => drafts.get(draftKey) ?? emptyDraft, [draftKey]);
-  const { draft, attachments, sending } = useSyncExternalStore(subscribeDrafts, readDraft);
+  const { flow, readDraft, saveDraft } = useComposerDraft(draftKey, prompt, requests);
+  const { draft, attachments, sending } = readDraft();
+  const customAllowed = !flow || flow.question.allowCustomAnswer !== false;
   const setDraft = useCallback(
     (text: string) => {
-      saveDraft(draftKey, { ...readDraft(), draft: text });
+      saveDraft({ ...readDraft(), draft: text });
     },
-    [draftKey, readDraft],
+    [saveDraft, readDraft],
   );
   const setAttachments = useCallback(
     (update: (prev: ChatAttachmentInput[]) => ChatAttachmentInput[]) => {
       const current = readDraft();
-      saveDraft(draftKey, { ...current, attachments: update(current.attachments) });
+      saveDraft({ ...current, attachments: update(current.attachments) });
     },
-    [draftKey, readDraft],
+    [saveDraft, readDraft],
   );
 
   const [draftLightboxIdx, setDraftLightboxIdx] = useState<number | null>(null);
@@ -919,6 +898,10 @@ const ThreadComposer = React.memo(function ThreadComposer({
   const [mention, setMention] = useState<{ query: string; end: number } | null>(null);
   const [paths, setPaths] = useState<string[]>([]);
   const [index, setIndex] = useState(0);
+  useEffect(() => {
+    setMention(null);
+    setDraftLightboxIdx(null);
+  }, [flow?.id, flow?.question.id]);
   const query = mention?.query;
   useEffect(() => {
     setPaths([]);
@@ -964,6 +947,7 @@ const ThreadComposer = React.memo(function ThreadComposer({
     });
   }
   function attach(files: File[]) {
+    if (!customAllowed || flow?.disabled) return;
     for (const file of files) {
       if (!file.type.startsWith("image/")) continue;
       const id = crypto.randomUUID?.() ?? String(++attachmentSequence);
@@ -972,19 +956,24 @@ const ThreadComposer = React.memo(function ThreadComposer({
         { id, name: file.name, mimeType: file.type, sizeBytes: file.size },
       ]);
       const reader = new FileReader();
-      reader.onload = () => {
-        if (!readDraft().attachments.some((a) => a.id === id)) return;
-        setAttachments((prev) =>
-          prev.map((a) =>
-            a.id === id ? { ...a, dataUrl: String(reader.result) } : a,
+      // A timeout can move a still-loading answer attachment back into the thread.
+      const finish = (dataUrl?: string) => {
+        const pending = readDraft();
+        const moved = !pending.attachments.some((a) => a.id === id);
+        const destination = moved ? readThreadDraft(draftKey) : pending;
+        if (!destination.attachments.some((a) => a.id === id)) return;
+        const updated = {
+          ...destination,
+          attachments: destination.attachments.flatMap((a) =>
+            a.id !== id ? [a] : dataUrl ? [{ ...a, dataUrl }] : [],
           ),
-        );
+        };
+        if (moved) saveThreadDraft(draftKey, updated);
+        else saveDraft(updated);
+        if (!dataUrl) workspaceStore.pushToast("Could not read " + file.name, "error");
       };
-      reader.onerror = () => {
-        if (!readDraft().attachments.some((a) => a.id === id)) return;
-        setAttachments((prev) => prev.filter((a) => a.id !== id));
-        workspaceStore.pushToast("Could not read " + file.name, "error");
-      };
+      reader.onload = () => finish(String(reader.result));
+      reader.onerror = () => finish();
       reader.readAsDataURL(file);
     }
   }
@@ -997,7 +986,9 @@ const ThreadComposer = React.memo(function ThreadComposer({
     (preferences.sendShortcut === "mod-enter-multiline" && draft.includes("\n"));
   const defaultSteer = running && preferences.followUpBehavior === "steer";
   const recordingNote = voiceState === "recording" && captureRaw.current;
-  const canSend =
+  const backend = useSyncExternalStore(workspaceStore.subscribe, workspaceStore.getBackend);
+  const questionDisabled = !backend || flow?.disabled || voiceState !== "idle" || attachments.some((a) => !a.dataUrl);
+  const canSend = flow ? !questionDisabled && flow.canAdvance :
     (voiceState === "idle" || recordingNote) &&
     !sending &&
     (recordingNote || !!draft.trim() || attachments.length > 0) &&
@@ -1016,7 +1007,6 @@ const ThreadComposer = React.memo(function ThreadComposer({
     workspaceStore.subscribe,
     () => workspaceStore.getState().serverConfig?.providers,
   );
-  const backend = useSyncExternalStore(workspaceStore.subscribe, workspaceStore.getBackend);
   const threadId = thread.id;
 
   const [promptSuggestion, setPromptSuggestion] = useState<PromptSuggestion | null>(null);
@@ -1037,6 +1027,7 @@ const ThreadComposer = React.memo(function ThreadComposer({
   }, [threadId, backend]);
 
   const showPromptSuggestion =
+    !flow &&
     !running &&
     draft.trim().length === 0 &&
     Boolean(promptSuggestion && promptSuggestion.text.trim().length > 0) &&
@@ -1122,7 +1113,7 @@ const ThreadComposer = React.memo(function ThreadComposer({
     const current = readDraft();
     const sep = current.draft && !/\s$/.test(current.draft) ? " " : "";
     const nextDraft = current.draft + sep + cleaned;
-    saveDraft(draftKey, { ...current, draft: nextDraft });
+    saveDraft({ ...current, draft: nextDraft });
     requestAnimationFrame(() => {
       const el = textareaRef.current;
       if (!el) return;
@@ -1153,6 +1144,7 @@ const ThreadComposer = React.memo(function ThreadComposer({
   const currentMode = available.length === 1 ? available[0] : thread.runtimeMode;
 
   const toggleVoiceDictation = async () => {
+    if (voiceState === "idle" && (!customAllowed || flow?.disabled)) return;
     if (voiceState === "starting" || voiceState === "transcribing") return;
     if (voiceState === "recording") {
       setVoiceState("transcribing");
@@ -1237,12 +1229,53 @@ const ThreadComposer = React.memo(function ThreadComposer({
     );
   };
 
+  // A question is a reply to an existing request, never a queued message.
+  const moveQuestion = (delta: -1 | 1) => {
+    if (!flow || questionDisabled) return;
+    const fromOption = document.activeElement?.closest(".vi-question");
+    flow.move(delta);
+    if (fromOption)
+      requestAnimationFrame(() => {
+        const root = textareaRef.current?.closest(".vi-composer");
+        const target =
+          root?.querySelector<HTMLButtonElement>(".vi-answer[aria-pressed=true]") ??
+          root?.querySelector<HTMLButtonElement>(".vi-answer") ??
+          textareaRef.current;
+        target?.focus();
+      });
+  };
+  const respond = async (dismiss = false) => {
+    if (!flow || questionDisabled || !backend || (!dismiss && !canSend)) return;
+    const live = workspaceStore
+      .getState()
+      .projections[thread.id]?.runtimeRequests?.find((r) => r.id === flow.id);
+    if (live?.status !== "pending" || live.responseCapability?.type === "not_resumable") return;
+    if (!dismiss && !flow.last) {
+      moveQuestion(1);
+      return;
+    }
+    if (!flow.begin()) return;
+    try {
+      if (dismiss) {
+        if (!prompt?.dismissible || !backend.dismissUserInput)
+          throw new Error("Cannot dismiss this question");
+        await backend.dismissUserInput(thread.id, flow.id);
+      } else {
+        await backend.respondToRequest(thread.id, flow.id, "accept", undefined, flow.answers!, flow.files);
+      }
+      if (scrollContainerRef.current) jumpToLatest();
+    } catch (error) {
+      flow.retry();
+      workspaceStore.pushToast("Response failed: " + String(error), "error");
+    }
+  };
   const handleSend = async (steer = defaultSteer) => {
+    if (flow) return respond();
     if (!canSend || readDraft().sending) return;
     const input = textareaRef.current;
     if (recordingNote && !(await toggleVoiceDictation())) return;
     const pending = { ...readDraft(), sending: true };
-    saveDraft(draftKey, pending);
+    saveDraft(pending);
     // Arm bottom-following immediately so incoming user messages and composer shrinkage never disarm it.
     if (scrollContainerRef.current) jumpToLatest();
     try {
@@ -1254,7 +1287,7 @@ const ThreadComposer = React.memo(function ThreadComposer({
       if (scrollContainerRef.current) jumpToLatest();
       // Preserve edits made while awaiting the backend.
       if (readDraft() !== pending) return;
-      saveDraft(draftKey, emptyDraft);
+      saveDraft(emptyDraft);
       requestAnimationFrame(() => {
         const el = scrollContainerRef.current;
         if (el && isNearBottomRef.current) scrollToBottom(el);
@@ -1269,15 +1302,15 @@ const ThreadComposer = React.memo(function ThreadComposer({
       workspaceStore.pushToast(String(error), "error");
     } finally {
       const current = readDraft();
-      if (current.sending) saveDraft(draftKey, { ...current, sending: false });
+      if (current.sending) saveDraft({ ...current, sending: false });
     }
   };
 
   useEffect(() => {
     if (!threadId || !injection || workspaceStore.getState().composerInjections[threadId]?.nonce !== injection.nonce)
       return;
-    const current = drafts.get(draftKey) ?? emptyDraft;
-    saveDraft(draftKey, {
+    const current = readThreadDraft(draftKey);
+    saveThreadDraft(draftKey, {
       ...current,
       draft: [current.draft, injection.text].filter(Boolean).join("\n\n"),
       attachments: [...current.attachments, ...(injection.attachments ?? [])],
@@ -1335,6 +1368,20 @@ const ThreadComposer = React.memo(function ThreadComposer({
               : "border-[var(--border)]"
           }`}
         >
+          {flow && prompt && (
+            <QuestionPanel
+              key={JSON.stringify([flow.id, flow.question.id])}
+              flow={flow}
+              prompt={prompt}
+              threadId={threadId}
+              cwd={cwd}
+              editor={textareaRef}
+              active={active}
+              disabled={questionDisabled}
+              advance={() => void respond()}
+              dismiss={() => void respond(true)}
+            />
+          )}
           {mention && paths.length > 0 && (
             <div className="absolute bottom-full mb-2 z-20 w-full rounded-lg border border-[var(--border)] shadow-xl bg-[var(--bg-panel)] p-1 max-h-56 overflow-y-auto">
               {paths.map((path, i) => (
@@ -1433,6 +1480,7 @@ const ThreadComposer = React.memo(function ThreadComposer({
               );
             })()}
           <textarea
+            readOnly={!!flow?.disabled || !customAllowed}
             onPaste={(e) => {
               const files = Array.from(e.clipboardData.files).filter((f) =>
                 f.type.startsWith("image/"),
@@ -1462,6 +1510,10 @@ const ThreadComposer = React.memo(function ThreadComposer({
             }}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing) return;
+              if (flow && e.key === "Enter" && e.repeat && !e.shiftKey) {
+                e.preventDefault();
+                return;
+              }
               if (
                 e.key === "Enter" &&
                 (e.ctrlKey || e.metaKey) &&
@@ -1469,7 +1521,7 @@ const ThreadComposer = React.memo(function ThreadComposer({
                 voiceState === "idle" &&
                 !draft.trim() &&
                 !attachments.length &&
-                firstQueuedRunId
+                !flow && firstQueuedRunId
               ) {
                 e.preventDefault();
                 void workspaceStore.sendQueuedNow(thread.id, firstQueuedRunId);
@@ -1530,8 +1582,10 @@ const ThreadComposer = React.memo(function ThreadComposer({
                 );
               }
             }}
-            aria-label="Message"
+            aria-label={flow ? "Answer" : "Message"}
             placeholder={
+              flow ? !customAllowed ? "Choose an option above" :
+                flow.question.options.length ? "Type your own answer, or leave this blank to use the selected option" : "Type your answer" :
               active && vimMode === "INSERT"
                 ? requiresModifier
                   ? "Ctrl+Enter to send"
@@ -1558,7 +1612,7 @@ const ThreadComposer = React.memo(function ThreadComposer({
             </div>
           )}
           <div className="vi-compose-actions">
-            <button title="Attach images" className="vi-tool" onClick={() => picker.current?.click()}>
+            <button hidden={!customAllowed} disabled={!!flow?.disabled} title="Attach images" className="vi-tool" onClick={() => picker.current?.click()}>
               <Paperclip size={16} />
             </button>
             <button
@@ -1586,7 +1640,10 @@ const ThreadComposer = React.memo(function ThreadComposer({
               <ClipboardList size={14} /> Plan
             </button>
             <div className="ml-auto flex items-center gap-1.5">
-              {running && (
+              {flow && flow.index > 0 && (
+                <button className="vi-tool" disabled={questionDisabled} onClick={() => moveQuestion(-1)}>Back</button>
+              )}
+              {running && !flow && (
                 <button
                   className="vi-tool disabled:opacity-50"
                   title={defaultSteer ? "Queue message" : "Steer current run"}
@@ -1641,7 +1698,8 @@ const ThreadComposer = React.memo(function ThreadComposer({
                         ? "Record voice note (Alt+v)"
                         : "Voice dictation (Alt+v)"
                 }
-                disabled={voiceState === "transcribing" || voiceState === "starting"}
+                hidden={!customAllowed}
+                disabled={flow?.disabled || voiceState === "transcribing" || voiceState === "starting"}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => void toggleVoiceDictation()}
                 className={`inline-flex items-center gap-1 px-2 h-8 rounded-lg border transition-colors cursor-pointer ${
@@ -1671,7 +1729,7 @@ const ThreadComposer = React.memo(function ThreadComposer({
                 className="inline-flex items-center gap-1.5 px-3 h-8 rounded-lg bg-[var(--accent)] text-[var(--bg-status)] font-semibold disabled:text-[var(--text-muted)] disabled:bg-[var(--bg-hover)] hover:opacity-90 cursor-pointer"
               >
                 <Send className="w-3 h-3" />
-                {sending ? "Sending…" : running ? (defaultSteer ? "Steer" : "Queue") : "Send"}
+                {sending ? "Sending…" : flow ? (flow.last ? "Submit" : "Next") : running ? (defaultSteer ? "Steer" : "Queue") : "Send"}
               </button>
             </div>
           </div>

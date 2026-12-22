@@ -984,7 +984,9 @@ export class DemoBackend implements BackendAdapter {
           rawTurnItems: items,
           runs: this.runsByThread.get(threadId)?.slice() ?? [],
           messages: this.messagesByThread.get(threadId)?.slice() ?? [],
-          runtimeRequests: [],
+          runtimeRequests: thread.pendingRuntimeRequest?.kind === "user_input"
+            ? [{ ...thread.pendingRuntimeRequest, status: "pending", responseCapability: { type: "live" } }]
+            : [],
           checkpoints: [],
           updatedAt: thread.updatedAt,
         },
@@ -1345,8 +1347,19 @@ export class DemoBackend implements BackendAdapter {
     );
     if (reqIndex >= 0) {
       const existing = list[reqIndex]!;
+      if (existing.type === "user_input_request") {
+        this.emitThread(threadId, {
+          kind: "runtime-request.upserted",
+          request: {
+            id: requestId,
+            kind: "user_input",
+            status: answers ? "resolved" : "cancelled",
+          },
+        });
+      }
       const updated: TurnItem = {
         ...existing,
+        ...(answers ? { questionAnswer: { answers } } : {}),
         status: decision === "decline" || decision === "cancel" ? "cancelled" : "completed",
       };
       list[reqIndex] = updated;
@@ -1370,7 +1383,7 @@ export class DemoBackend implements BackendAdapter {
             ordinal: nextOrd,
             status: "completed",
             level: "warning",
-            message: "Approval declined by user.",
+            message: list[reqIndex]?.type === "user_input_request" ? "Question dismissed." : "Approval declined by user.",
           }
         : {
             id: `demo-cmd-${Date.now()}`,
@@ -1569,7 +1582,9 @@ export class DemoBackend implements BackendAdapter {
     if (first) await this.startQueuedRun(threadId, first.id);
   }
 
-  async dismissUserInput(_threadId: string, _requestId: string): Promise<void> {}
+  async dismissUserInput(threadId: string, requestId: string): Promise<void> {
+    await this.respondToRequest(threadId, requestId, "cancel");
+  }
 
   async rollbackCheckpoint(threadId: string, _scopeId: string, checkpointId: string): Promise<string> {
     const commandId = `demo-rb-${Date.now()}`;

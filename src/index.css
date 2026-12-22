@@ -578,3 +578,35 @@ option { background: var(--bg-panel); color: var(--text-primary); }
   margin: 0; background: var(--bg-app); color: var(--text-primary);
 }
 .vi-native-usage[open] { display: grid; place-items: center; }
+
+.vi-question {
+  border-bottom: 1px solid var(--border);
+  font-size: 14px;
+  color: var(--text-primary);
+}
+.vi-question header, .vi-question header button, .vi-answer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.vi-question header { padding: 4px 10px 0; color: var(--text-muted); font-size: 12px; }
+.vi-question header button { padding: 5px 7px; border-radius: 7px; }
+.vi-question header button:first-child { flex: 1; min-width: 0; justify-content: space-between; }
+.vi-question button:enabled { cursor: pointer; }
+.vi-question button:enabled:hover, .vi-question button:focus-visible {
+  color: var(--text-strong);
+  background: var(--bg-hover);
+}
+.vi-question button:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+.vi-question button:disabled { opacity: .6; }
+.vi-question-body { max-height: min(40dvh, 420px); overflow: auto; overscroll-behavior: contain; padding: 2px 12px 7px; overflow-wrap: anywhere; }
+.vi-question-body > div:first-child { margin: 0 6px 6px; }
+.vi-question-body .vi-prose { font-size: 14px; line-height: 1.5; }
+.vi-question small { display: block; font-size: 12px; font-weight: 400; color: var(--text-muted); margin-top: 2px; }
+.vi-question-body > small { margin: 4px 6px; }
+.vi-answer { width: 100%; padding: 7px 6px; text-align: start; font-weight: 500; line-height: 20px; align-items: flex-start; border-radius: 8px; color: var(--text-secondary); }
+.vi-answer[aria-pressed=true] { color: var(--text-strong); background: var(--accent-soft); }
+.vi-answer > span:first-child { margin-top: 2px; flex: none; width: 16px; height: 16px; display: grid; place-items: center; border: 1px solid var(--text-muted); }
+.vi-answer[aria-pressed=true] > span:first-child { background: var(--accent); border-color: var(--accent); color: var(--bg-status); }
+.vi-answer i { background: currentColor; width: 6px; height: 6px; border-radius: 50%; }
+.vi-answer kbd { font-size: 11px; font-weight: 400; color: var(--text-muted); padding: 0 6px; background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 5px; line-height: 18px; }

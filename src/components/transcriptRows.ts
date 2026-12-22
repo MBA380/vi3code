@@ -372,6 +372,11 @@ export function buildTranscriptRows(
 
   while (i < items.length) {
     const item = items[i]!;
+    // Pending questions have a single interactive home in the composer.
+    if (item.type === "user_input_request" && pendingRequestIds?.has(item.requestId)) {
+      i += 1;
+      continue;
+    }
     if (!isWorkLogItem(item, pendingRequestIds)) {
       rows.push({ kind: "item", id: item.id, item, nested: false });
       lastStandalone = item;

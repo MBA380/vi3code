@@ -1382,13 +1382,19 @@ export class T3LiveBackend implements BackendAdapter {
     decision: ApprovalDecision,
     feedback?: string,
     answers?: Record<string, string | ReadonlyArray<string>>,
+    filesByQuestion?: Record<string, readonly ChatAttachmentInput[]>,
   ): Promise<void> {
+    const attachments: [string, unknown[]][] = [];
+    for (const [id, files] of Object.entries(filesByQuestion ?? {})) {
+      if (files.length) attachments.push([id, await this.prepareOutgoingAttachments(threadId, randomId("msg"), files)]);
+    }
     await this.requireSocket().call("orchestration.dispatchCommand", {
       type: "runtime-request.respond",
       commandId: randomId("cmd"),
       threadId,
       requestId,
       ...(answers ? { answers } : { decision }),
+      ...(attachments.length ? { attachmentsByQuestionId: Object.fromEntries(attachments) } : {}),
       ...(feedback ? { feedback } : {}),
     });
   }

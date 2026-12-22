@@ -329,6 +329,36 @@ describe("T3LiveBackend", () => {
     backend.disconnect();
   });
 
+  it("sends question-specific files and exact answers through the request, without an approval decision", async () => {
+    const { backend, ws } = await connect();
+    const image = { name: "trace.png", mimeType: "image/png", sizeBytes: 3 };
+    const result = backend.respondToRequest(
+      "t",
+      "r",
+      "accept",
+      undefined,
+      { q: " x " },
+      {
+        q: [{ ...image, dataUrl: "data:image/png;base64,YWJj" }],
+      },
+    );
+    const [upload] = requestsFor(ws, "assets.persistChatAttachments");
+    const file = { ...image, id: "image1", type: "image" };
+    complete(ws, upload.id, { attachments: [file] });
+    await vi.waitFor(() => expect(requestsFor(ws, "orchestration.dispatchCommand")).toHaveLength(1));
+    const [dispatch] = requestsFor(ws, "orchestration.dispatchCommand");
+    expect(dispatch.payload).toMatchObject({
+      type: "runtime-request.respond",
+      threadId: "t",
+      requestId: "r",
+      answers: { q: " x " },
+      attachmentsByQuestionId: { q: [file] },
+    });
+    expect(dispatch.payload).not.toHaveProperty("decision");
+    complete(ws, dispatch.id);
+    await result;
+    backend.disconnect();
+  });
   it("uploads a recording through a signed URL before dispatching its file reference", async () => {
     const { backend, ws } = await connect();
     const meta = { name: "recording-1.wav", mimeType: "audio/wav", sizeBytes: 3 };

@@ -1,0 +1,1 @@
+The question answer helpers and tests come from [T3 Code](https://github.com/pingdotgg/t3code/tree/0aabe83fbb3847c7d4ef9ef197b52d56119839de/packages/client-runtime/src/state) under the [MIT license](LICENSE). The test runner import uses vitest here.

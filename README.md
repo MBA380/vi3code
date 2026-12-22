@@ -66,6 +66,12 @@ Press `Alt+v` to record. A live waveform appears above the composer. Press it ag
 
 **Raw audio** uses a WAV file when T3 reports that the selected model supports audio. Otherwise the microphone uses dictation. Turn off Raw audio to always dictate. Dictation can use the server’s configured cloud speech providers if local transcription fails.
 
+## Answering questions
+
+Pending questions stay above the composer. Choose an option with **1–9** or **Alt+1–9** while typing. A single choice advances automatically. For multiple selections, use **Next** or **Submit**. Use **Back** to revise an earlier answer. When the question allows a written answer, press **i** and type in the composer.
+
+Your regular draft stays separate. Switching threads keeps your answers and position. If T3 expires or cancels a question, unsent text and attachments return to the thread draft. Message-mode questions remain answerable after a turn ends while T3 still lists the request as pending.
+
 ## Usage indicator
 
 Click the bottom bar or press `Space u` to see the provider’s **5h and weekly limits together**, including any model-specific allowances. The bottom bar itself shows one meter. The bar follows the focused thread unless you pin a provider. Auto selects its 5-hour limit, then weekly if no 5-hour limit is available. You can also choose a specific window for each provider, including separate model allowances.
