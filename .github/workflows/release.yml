@@ -31,6 +31,8 @@ jobs:
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
+        with:
+          version: 10.28.2
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -41,15 +43,22 @@ jobs:
       - name: Resolve release version
         id: version
         shell: bash
+        env:
+          REQUESTED_TAG: ${{ inputs.tag }}
         run: |
           PKG_VERSION=$(node -p "require('./package.json').version")
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ inputs.tag }}"
-            if [ -z "$TAG" ]; then
-              TAG="v${PKG_VERSION}"
-            fi
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="${REQUESTED_TAG:-v${PKG_VERSION}}"
           else
             TAG="${GITHUB_REF_NAME}"
+          fi
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Expected a version tag such as v0.1.0"
+            exit 1
+          fi
+          # A manual retry can use a fixed workflow from main while building the original tag.
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]] && git show-ref --verify --quiet "refs/tags/$TAG"; then
+            git checkout --detach "refs/tags/$TAG"
           fi
           VERSION="${TAG#v}"
           IS_PRERELEASE="${{ inputs.prerelease }}"
@@ -77,8 +86,9 @@ jobs:
 
       - name: Package dist archives
         shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          VERSION="${{ steps.version.outputs.version }}"
           mkdir -p release-assets
           tar -czf "release-assets/vi3code-${VERSION}-dist.tar.gz" -C dist .
           (cd dist && zip -qr "../release-assets/vi3code-${VERSION}-dist.zip" .)
@@ -91,6 +101,7 @@ jobs:
           tag_name: ${{ steps.version.outputs.tag }}
           name: vi3code ${{ steps.version.outputs.tag }}
           generate_release_notes: true
+          fail_on_unmatched_files: true
           prerelease: ${{ steps.version.outputs.prerelease == 'true' }}
           files: |
             release-assets/vi3code-${{ steps.version.outputs.version }}-dist.tar.gz
