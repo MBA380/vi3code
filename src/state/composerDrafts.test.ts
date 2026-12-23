@@ -104,4 +104,14 @@ describe("question lifecycle", () => {
     read().write({ ...emptyDraft, attachments: [{ ...file, dataUrl: undefined }] });
     expect(read().canAdvance).toBe(false);
   });
+
+  it("reads latest session state inside select and refuses selection while sending", () => {
+    const flow = questionFlow("stale-select", prompt);
+    flow.write({ ...emptyDraft, draft: "typed after flow created" });
+    // Calling select on the earlier `flow` handle restores the latest typed text.
+    expect(flow.select("There")).toBe(true);
+    expect(readThreadDraft("stale-select").draft).toBe("typed after flow created");
+    expect(questionFlow("stale-select", prompt).begin()).toBe(true);
+    expect(flow.select(" x ")).toBe(false);
+  });
 });

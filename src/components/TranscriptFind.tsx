@@ -15,7 +15,11 @@ function findRanges(root: HTMLElement, query: string) {
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   while (walker.nextNode()) {
     const text = walker.currentNode as Text;
-    if (text.parentElement?.closest("button,textarea,select,style,script,svg,[hidden],[aria-hidden=true]"))
+    if (
+      !text.parentElement ||
+      text.parentElement.closest("button,textarea,select,style,script,svg,[hidden],[aria-hidden=true]") ||
+      text.parentElement.getClientRects().length === 0
+    )
       continue;
     for (const match of text.data.matchAll(pattern)) {
       const range = document.createRange();
@@ -54,7 +58,10 @@ export function TranscriptFind({
     if (!query) return focus();
     focusOnOpen.current = false;
     setOpen(true);
-    if (count) setIndex((index + direction + count) % count);
+    setIndex((i) => {
+      const len = matches.current.length;
+      return len ? (i + direction + len) % len : 0;
+    });
   }
   const close = () => setOpen(false);
   React.useImperativeHandle(ref, () => ({ open: focus, next, close }));

@@ -70,18 +70,37 @@ export const ThreadGroupModal: React.FC<ThreadGroupModalProps> = ({
   const [showCreateForm, setShowCreateForm] = useState<boolean>(isEdit || existingGroups.length === 0);
   const [busy, setBusy] = useState(false);
   const nameRef = useRef<HTMLInputElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     if (!request) return;
-    if (showCreateForm || isEdit) {
-      requestAnimationFrame(() => nameRef.current?.focus());
-    }
+    previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    return () => {
+      const prev = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (prev?.isConnected && typeof prev.focus === "function") {
+        prev.focus({ preventScroll: true });
+      }
+    };
+  }, [Boolean(request)]);
+
+  useEffect(() => {
+    if (!request) return;
+    const frame = requestAnimationFrame(() => {
+      if (showCreateForm || isEdit) {
+        nameRef.current?.focus();
+      } else {
+        dialogRef.current?.focus({ preventScroll: true });
+      }
+    });
+    return () => cancelAnimationFrame(frame);
   }, [request, showCreateForm, isEdit]);
 
   useEffect(() => {
     if (!request) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" || (e.ctrlKey && e.key === "[")) {
         e.preventDefault();
         e.stopPropagation();
         onClose();
@@ -124,7 +143,7 @@ export const ThreadGroupModal: React.FC<ThreadGroupModalProps> = ({
   const handleSubmitForm = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = name.trim();
-    if (!trimmed || busy) return;
+    if (!trimmed || busy || (!isEdit && targetThreads.length === 0)) return;
     setBusy(true);
     try {
       if (!threadGroupsEnabled) {
@@ -184,9 +203,12 @@ export const ThreadGroupModal: React.FC<ThreadGroupModalProps> = ({
       }}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
+        aria-modal="true"
         aria-label={isEdit ? "Edit thread group" : "Thread group"}
-        className="w-full max-w-[440px] rounded-2xl border border-[var(--border)] bg-[var(--bg-panel)] text-[var(--text-primary)] shadow-2xl overflow-hidden"
+        className="w-full max-w-[440px] rounded-2xl border border-[var(--border)] bg-[var(--bg-panel)] text-[var(--text-primary)] shadow-2xl overflow-hidden outline-none"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--border)]">
@@ -454,7 +476,7 @@ export const ThreadGroupModal: React.FC<ThreadGroupModalProps> = ({
                   </button>
                   <button
                     type="submit"
-                    disabled={!name.trim() || busy}
+                    disabled={!name.trim() || busy || (!isEdit && targetThreads.length === 0)}
                     className="px-3.5 py-1.5 rounded-lg text-[12.5px] font-medium bg-[var(--accent)] text-[var(--bg-app)] disabled:opacity-45 hover:brightness-110 cursor-pointer"
                   >
                     {isEdit ? "Save group" : "Create & add"}

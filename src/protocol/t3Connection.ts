@@ -24,6 +24,8 @@ import {
   type DesktopEnvironmentBootstrap,
   type DiffFileStat,
   type DiffPreviewData,
+  type FilesystemBrowseEntry,
+  type FilesystemBrowseResult,
   type ForceStopThreadResult,
   type LaunchThreadOptions,
   type ModelSelection,
@@ -59,6 +61,22 @@ const OAUTH_BOOTSTRAP_TOKEN_TYPE = "urn:t3:params:oauth:token-type:environment-b
 const OAUTH_ACCESS_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:access_token";
 
 const MAX_TITLE_SEED_LENGTH = 80;
+const MAX_PERSISTED_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_FILE_ATTACHMENT_BYTES = 50 * 1024 * 1024;
+const PERSISTED_IMAGE_MIME_RE = /^image\/(gif|jpeg|png|webp)$/i;
+
+function decodeBase64DataUrl(dataUrl: string): Uint8Array<ArrayBuffer> {
+  const match = /^data:[^;,]+(?:;[^;,=]+=[^;,]+)*;base64,([\s\S]*)$/i.exec(dataUrl);
+  if (!match) {
+    throw new Error("Invalid base64 data URL");
+  }
+  const binary = atob(match[1]!.replace(/\s+/g, ""));
+  const bytes = new Uint8Array(new ArrayBuffer(binary.length));
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
 
 export function deriveTitleSeed(
   text: string,
@@ -70,13 +88,19 @@ export function deriveTitleSeed(
       ? `${compact.slice(0, MAX_TITLE_SEED_LENGTH - 1).trimEnd()}…`
       : compact;
   }
-  const first = attachments?.[0];
-  if (!first) return undefined;
-  if (first.mimeType?.startsWith("audio/")) return "Voice note";
-  if (first.mimeType?.startsWith("image/")) {
-    return attachments.length > 1 ? `${attachments.length} images` : "Attached image";
+  if (!attachments?.length) return undefined;
+  const count = attachments.length;
+  if (attachments.every((a) => a.mimeType?.startsWith("audio/"))) {
+    return count > 1 ? `${count} audio clips` : "Voice note";
   }
-  const name = first.name?.trim();
+  if (attachments.every((a) => a.mimeType?.startsWith("video/"))) {
+    return count > 1 ? `${count} videos` : "Attached video";
+  }
+  if (attachments.every((a) => a.mimeType?.startsWith("image/"))) {
+    return count > 1 ? `${count} images` : "Attached image";
+  }
+  if (count > 1) return `${count} files`;
+  const name = attachments[0]?.name?.trim();
   if (!name) return "Attached file";
   return name.length > MAX_TITLE_SEED_LENGTH
     ? `${name.slice(0, MAX_TITLE_SEED_LENGTH - 1).trimEnd()}…`
@@ -336,6 +360,46 @@ function normalizeThread<T extends Partial<ThreadShell>>(thread: T): T {
       changed = true;
     } else if (rawTags !== undefined) {
       extra.tags = [];
+      changed = true;
+    }
+  }
+  if ("pendingBackgroundTasks" in thread) {
+    const rawTasks = thread.pendingBackgroundTasks;
+    if (Array.isArray(rawTasks)) {
+      extra.pendingBackgroundTasks = rawTasks.flatMap((entry) => {
+        if (!entry || typeof entry !== "object") return [];
+        const rec = entry as Record<string, unknown>;
+        if (typeof rec.kind !== "string" || !rec.kind) return [];
+        return [
+          {
+            ...(typeof rec.id === "string" ? { id: rec.id } : {}),
+            kind: rec.kind,
+            ...(typeof rec.label === "string" ? { label: rec.label } : {}),
+            ...(typeof rec.title === "string" ? { title: rec.title } : {}),
+            ...(typeof rec.startedAt === "string" ? { startedAt: rec.startedAt } : {}),
+            ...(typeof rec.childThreadId === "string" ? { childThreadId: rec.childThreadId } : {}),
+          },
+        ];
+      });
+      changed = true;
+    } else if (rawTasks !== undefined) {
+      extra.pendingBackgroundTasks = [];
+      changed = true;
+    }
+  }
+  if ("runningSubagentCount" in thread) {
+    const v = thread.runningSubagentCount;
+    const next = typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : undefined;
+    if (next !== v) {
+      extra.runningSubagentCount = next;
+      changed = true;
+    }
+  }
+  if ("latestRunBackgroundWake" in thread) {
+    const v = thread.latestRunBackgroundWake;
+    const next = typeof v === "boolean" ? v : undefined;
+    if (next !== v) {
+      extra.latestRunBackgroundWake = next;
       changed = true;
     }
   }
@@ -694,13 +758,15 @@ export class T3LiveBackend implements BackendAdapter {
         tag,
         payload,
         (item) => {
+          if (stopped || this.socket !== socket) return;
           attempts = 0;
           onItem(item);
         },
         () => {
-          if (!stopped) onStreamEnd?.();
+          if (stopped || this.socket !== socket) return;
+          onStreamEnd?.();
           const delay = delays[attempts++];
-          if (!stopped && this.socket === socket && delay !== undefined) timer = setTimeout(start, delay);
+          if (delay !== undefined) timer = setTimeout(start, delay);
         },
       );
     };
@@ -800,6 +866,7 @@ export class T3LiveBackend implements BackendAdapter {
           const thread = normalizeThread(item.thread as ThreadShell);
           const location = item.location === "archive" ? "archive" : "active";
           pendingMoves?.set(thread.id, location === "archive" ? thread : null);
+          pendingArchivePatches?.delete(thread.id);
           onEvent({ kind: "thread.updated", location, thread });
         } else if (kind === "thread.patched" && typeof item.threadId === "string") {
           const location = item.location === "archive" ? "archive" : "active";
@@ -814,7 +881,10 @@ export class T3LiveBackend implements BackendAdapter {
             patch,
           });
         } else if (kind === "thread.removed" && typeof item.threadId === "string") {
-          if (item.location === "archive") pendingMoves?.set(item.threadId, null);
+          if (item.location === "archive") {
+            pendingMoves?.set(item.threadId, null);
+            pendingArchivePatches?.delete(item.threadId);
+          }
           onEvent({
             kind: "thread.removed",
             location: item.location === "archive" ? "archive" : "active",
@@ -1004,31 +1074,46 @@ export class T3LiveBackend implements BackendAdapter {
       index: number;
       payload: { id?: string; type: "image"; name: string; mimeType: string; sizeBytes?: number; dataUrl: string };
     }> = [];
-    const newAudio: Array<{
+    const newFiles: Array<{
       index: number;
-      file: { name: string; mimeType: string; dataUrl: string };
+      file: { name: string; mimeType: string; blob?: Blob; dataUrl?: string };
     }> = [];
     const ordered: Array<unknown | undefined> = new Array(files.length);
 
     for (let i = 0; i < files.length; i++) {
       const f = files[i]!;
-      const mimeType = f.mimeType || "application/octet-stream";
-      if (f.dataUrl) {
-        if (mimeType.startsWith("audio/")) {
-          newAudio.push({ index: i, file: { name: f.name || "recording.wav", mimeType, dataUrl: f.dataUrl } });
-        } else {
-          newImages.push({
-            index: i,
-            payload: {
-              id: f.id,
-              type: "image",
-              name: f.name || "image.png",
-              mimeType,
-              sizeBytes: f.sizeBytes,
-              dataUrl: f.dataUrl,
-            },
-          });
-        }
+      const blob = "file" in f && f.file instanceof Blob ? f.file : undefined;
+      const mimeType =
+        (f.mimeType || blob?.type || "application/octet-stream").trim() || "application/octet-stream";
+      const rawSize = f.sizeBytes ?? blob?.size ?? 0;
+
+      if (f.dataUrl && PERSISTED_IMAGE_MIME_RE.test(mimeType) && rawSize <= MAX_PERSISTED_IMAGE_BYTES) {
+        newImages.push({
+          index: i,
+          payload: {
+            id: f.id,
+            type: "image",
+            name: f.name || "image.png",
+            mimeType,
+            sizeBytes: f.sizeBytes,
+            dataUrl: f.dataUrl,
+          },
+        });
+      } else if (blob || f.dataUrl) {
+        const fallbackName = mimeType.startsWith("audio/")
+          ? "recording.wav"
+          : mimeType.startsWith("video/")
+            ? "video.mp4"
+            : "attachment";
+        newFiles.push({
+          index: i,
+          file: {
+            name: f.name || fallbackName,
+            mimeType,
+            blob,
+            dataUrl: f.dataUrl,
+          },
+        });
       } else if (f.id) {
         const persistedType =
           ("type" in f && f.type) || (mimeType.startsWith("image/") ? "image" : "file");
@@ -1061,33 +1146,41 @@ export class T3LiveBackend implements BackendAdapter {
       }
     }
 
-    const pendingAudioIds: string[] = [];
+    const pendingFileIds: string[] = [];
     try {
-      for (const entry of newAudio) {
-        const { name, mimeType, dataUrl } = entry.file;
-        const prefix = "data:audio/wav;base64,";
-        if (mimeType !== "audio/wav" || !dataUrl.startsWith(prefix)) throw Error("Invalid WAV recording");
-        const bytes = Uint8Array.from(atob(dataUrl.slice(prefix.length)), (c) => c.charCodeAt(0));
-        const meta = { type: "file", name, mimeType, sizeBytes: bytes.length };
+      for (const entry of newFiles) {
+        const { name, mimeType, blob, dataUrl } = entry.file;
+        const body: Blob | Uint8Array<ArrayBuffer> = blob ?? decodeBase64DataUrl(dataUrl!);
+        const rawBytes = body instanceof Blob ? body.size : body.byteLength;
+        const meta = {
+          type: "file" as const,
+          name,
+          mimeType,
+          sizeBytes: rawBytes > MAX_FILE_ATTACHMENT_BYTES ? MAX_FILE_ATTACHMENT_BYTES : Math.max(1, rawBytes),
+          ...(rawBytes > MAX_FILE_ATTACHMENT_BYTES ? { fullSizeBytes: rawBytes } : {}),
+        };
         const { relativeUrl, attachmentId } = await socket.call<{ relativeUrl: string; attachmentId: string }>(
           "attachments.createUploadUrl",
           meta,
         );
         if (!attachmentId || !/^\/api\/attachments\/upload\/[\w.-]+$/.test(relativeUrl)) {
-          throw Error("Invalid attachment upload URL");
+          throw new Error("Invalid attachment upload URL");
         }
-        pendingAudioIds.push(attachmentId);
+        pendingFileIds.push(attachmentId);
         const response = await fetch(this.httpBaseUrl + relativeUrl, {
           method: "POST",
           headers: { "Content-Type": mimeType },
-          body: bytes,
+          body,
           redirect: "error",
         });
-        if (!response.ok) throw Error("Voice upload failed (" + response.status + ")");
+        if (!response.ok) {
+          const label = mimeType.startsWith("audio/") ? "Voice" : "File";
+          throw new Error(`${label} upload failed (${response.status})`);
+        }
         ordered[entry.index] = { ...meta, id: attachmentId };
       }
     } catch (error) {
-      for (const attachmentId of pendingAudioIds) {
+      for (const attachmentId of pendingFileIds) {
         void socket.call("attachments.delete", { attachmentId }).catch(() => {});
       }
       throw error;
@@ -1971,6 +2064,24 @@ export class T3LiveBackend implements BackendAdapter {
         kind: e.kind === "directory" ? "directory" : "file",
       };
     });
+  }
+
+  async browseFilesystem(partialPath: string, cwd?: string): Promise<FilesystemBrowseResult> {
+    const res = await this.requireSocket().call<Record<string, unknown> | null>(
+      "filesystem.browse",
+      { partialPath, ...(cwd ? { cwd } : {}) },
+    );
+    const parentPath = typeof res?.parentPath === "string" ? res.parentPath : "";
+    const rawEntries = Array.isArray(res?.entries) ? res.entries : [];
+    const entries: FilesystemBrowseEntry[] = [];
+    for (const entry of rawEntries) {
+      if (!entry || typeof entry !== "object") continue;
+      const rec = entry as Record<string, unknown>;
+      if (typeof rec.name === "string" && typeof rec.fullPath === "string") {
+        entries.push({ name: rec.name, fullPath: rec.fullPath });
+      }
+    }
+    return { parentPath, entries };
   }
 
   async searchContents(cwd: string, query: string): Promise<ReadonlyArray<ContentSearchMatch>> {

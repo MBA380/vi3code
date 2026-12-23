@@ -8,7 +8,7 @@ import type {
 } from "../protocol/types";
 import { getCachedPreviewConfig, prewarmPreviewConfig } from "../protocol/previewConfig";
 export { prewarmPreviewConfig };
-import { workspaceStore } from "../state/store";
+import { useWorkspaceSelector, workspaceStore } from "../state/store";
 import {
   DESTROY_BROWSER_VIMIUM_SCRIPT,
   buildBrowserVimiumScript,
@@ -44,10 +44,12 @@ const BROWSER_FORWARDED_SHORTCUTS: ReadonlyArray<DesktopPreviewForwardedShortcut
   { command: "workspace.focusNext", shortcut: { key: "escape", metaKey: false, ctrlKey: false, shiftKey: true, altKey: false, modKey: false } },
   { command: "workspace.focusNext", shortcut: { key: "escape", metaKey: false, ctrlKey: false, shiftKey: false, altKey: true, modKey: false } },
   { command: "workspace.focusNext", shortcut: { key: "f6", metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, modKey: false } },
-  // Ctrl+h / Shift+F6: jump directly out of browser back to the active chat pane
+  // Electron guests have a separate event loop and cannot bubble shortcuts to the host.
+  { command: "workspace.focusPrevious", shortcut: { key: "h", metaKey: false, ctrlKey: false, shiftKey: false, altKey: true, modKey: false } },
+  { command: "workspace.focusRight", shortcut: { key: "l", metaKey: false, ctrlKey: false, shiftKey: false, altKey: true, modKey: false } },
   { command: "workspace.focusPrevious", shortcut: { key: "h", metaKey: false, ctrlKey: true, shiftKey: false, altKey: false, modKey: false } },
   { command: "workspace.focusPrevious", shortcut: { key: "f6", metaKey: false, ctrlKey: false, shiftKey: true, altKey: false, modKey: false } },
-  // Ctrl+l: focus browser URL address bar
+  { command: "preview.focusUrl", shortcut: { key: "k", metaKey: false, ctrlKey: true, shiftKey: false, altKey: false, modKey: false } },
   { command: "preview.focusUrl", shortcut: { key: "l", metaKey: false, ctrlKey: true, shiftKey: false, altKey: false, modKey: false } },
 ];
 
@@ -57,6 +59,7 @@ export interface BrowserPaneProps {
   readonly pendingUrl: string | null;
   readonly onConsumePendingUrl: () => void;
   readonly active: boolean;
+  readonly hasPendingChord?: boolean;
 }
 
 interface Tab {
@@ -340,11 +343,13 @@ function DesktopGuest({
     const onFocus = () => {
       onFocusChangeRef.current(true);
       workspaceStore.setActivePane("inspector");
+      workspaceStore.setActiveRegion("browser-viewport");
       workspaceStore.setVimMode("INSERT");
     };
     const onBlur = () => {
       onFocusChangeRef.current(false);
-      if (workspaceStore.getState().vimMode === "INSERT") {
+      const state = workspaceStore.getState();
+      if (state.activePane === "inspector" && state.activeRegion === "browser-viewport" && state.vimMode === "INSERT") {
         workspaceStore.setVimMode("NORMAL");
       }
     };
@@ -379,7 +384,12 @@ function DesktopGuest({
     }
     if (focusNonce === 0 || focusNonce === lastConsumedFocusNonceRef.current) return;
     lastConsumedFocusNonceRef.current = focusNonce;
-    const raf = requestAnimationFrame(() => guestRef.current?.focus());
+    const raf = requestAnimationFrame(() => {
+      const state = workspaceStore.getState();
+      if (!state.activeModal && state.activePane === "inspector" && state.activeRegion === "browser-viewport") {
+        guestRef.current?.focus();
+      }
+    });
     return () => cancelAnimationFrame(raf);
   }, [focusNonce, shown]);
 
@@ -414,7 +424,7 @@ export const BrowserPane: React.FC<BrowserPaneProps> = props => (
   <ThreadBrowser key={JSON.stringify([props.environmentId, props.threadId])} {...props} />
 );
 
-function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUrl, active }: BrowserPaneProps) {
+function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUrl, active, hasPendingChord = false }: BrowserPaneProps) {
   const desktopPreview = window.desktopBridge?.preview;
   const envKey = environmentId || "local";
   const initialCachedConfig = getCachedPreviewConfig(envKey);
@@ -428,54 +438,55 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
   const [urlFocused, setUrlFocused] = useState(false);
   const [landingIdx, setLandingIdx] = useState(0);
   const [guestFocusNonce, setGuestFocusNonce] = useState(0);
-  const pendingGlobalChordUntil = useRef(0);
+  const viewport = useRef<HTMLDivElement>(null);
+  const region = useWorkspaceSelector(state => state.activeRegion);
+  const focusRequest = useWorkspaceSelector(state => state.focusRequest);
   const tabsRef = useRef(tabs);
   tabsRef.current = tabs;
+  const activeTabIdRef = useRef(activeTabId);
+  activeTabIdRef.current = activeTabId;
   const input = useRef<HTMLInputElement>(null);
   const tab = tabs.find(item => item.tabId === activeTabId || item.serverTabId === activeTabId) ?? tabs[0];
 
   // Clear guest focus indicator when switching tabs or leaving the browser pane.
   // Do NOT depend on tab?.url: redirects/SPAs change tab.url while the webview stays focused.
-  useEffect(() => {
-    if (!active && guestFocused) {
-      if (document.activeElement?.tagName === "WEBVIEW") {
-        (document.activeElement as HTMLElement).blur();
-      }
-      if (workspaceStore.getState().vimMode === "INSERT") {
-        workspaceStore.setVimMode("NORMAL");
-      }
+  useLayoutEffect(() => {
+    const guest = document.activeElement;
+    if (guest instanceof HTMLElement && guest.tagName === "WEBVIEW" && viewport.current?.contains(guest) &&
+        (!active || guest.closest("[hidden]"))) {
+      guest.blur();
     }
-    setGuestFocused(false);
+    if (!active || document.activeElement?.tagName !== "WEBVIEW") setGuestFocused(false);
   }, [activeTabId, active]);
 
-  // Register Electron webview forwarded shortcuts so Shift+Esc / Alt+Esc / Ctrl+h / Ctrl+l
-  // pull keyboard focus reliably out of the guest <webview> process back to vi3code.
+  const releaseGuest = useCallback(() => {
+    if (document.activeElement?.tagName === "WEBVIEW") (document.activeElement as HTMLElement).blur();
+    setGuestFocused(false);
+    workspaceStore.setVimMode("NORMAL");
+    viewport.current?.focus({ preventScroll: true });
+  }, []);
+
   useEffect(() => {
     if (!active || !desktopPreview?.setForwardedShortcuts) return;
     void desktopPreview.setForwardedShortcuts(BROWSER_FORWARDED_SHORTCUTS).catch(() => {});
     const unsubMenu = window.desktopBridge?.onMenuAction?.((action) => {
-      if (workspaceStore.getState().activeModal !== null) return;
+      const state = workspaceStore.getState();
+      if (state.activeModal || state.activePane !== "inspector" || state.inspectorTab !== "browser") return;
       if (action === "workspace.focusNext") {
-        (document.activeElement as HTMLElement | null)?.blur?.();
-        setGuestFocused(false);
-        workspaceStore.setVimMode("NORMAL");
-        workspaceStore.setActivePane("inspector");
-      } else if (action === "workspace.focusPrevious") {
-        (document.activeElement as HTMLElement | null)?.blur?.();
-        setGuestFocused(false);
-        workspaceStore.setVimMode("NORMAL");
-        workspaceStore.setActivePane(workspaceStore.getState().lastThreadPane);
+        releaseGuest();
+      } else if (action === "workspace.focusPrevious" || action === "workspace.focusRight") {
+        releaseGuest();
+        workspaceStore.focusDirection(action === "workspace.focusPrevious" ? "left" : "right");
       } else if (action === "preview.focusUrl") {
-        setGuestFocused(false);
-        workspaceStore.setActivePane("inspector");
-        input.current?.focus();
+        releaseGuest();
+        workspaceStore.focusPane("inspector", "browser-address");
       }
     });
     return () => {
       unsubMenu?.();
       void desktopPreview.setForwardedShortcuts?.([]).catch(() => {});
     };
-  }, [active, desktopPreview]);
+  }, [active, desktopPreview, releaseGuest]);
 
   useEffect(() => {
     let disposed = false;
@@ -488,7 +499,11 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
       if (event.type === "closed") {
         const curr = tabsRef.current;
         const closedIdx = curr.findIndex(item => item.serverTabId === event.tabId);
-        const wasActive = closedIdx >= 0 && (curr[closedIdx]!.tabId === activeTabId || curr[closedIdx]!.serverTabId === activeTabId);
+        const currentActiveTabId = activeTabIdRef.current;
+        const wasActive =
+          closedIdx >= 0 &&
+          (curr[closedIdx]!.tabId === currentActiveTabId ||
+            curr[closedIdx]!.serverTabId === currentActiveTabId);
         const blank = makeTab();
         const nextList = curr.filter(item => item.serverTabId !== event.tabId);
         if (!nextList.length) nextList.push(blank);
@@ -678,10 +693,20 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
     onConsumePendingUrl();
   }, [tab, pendingUrl, navigate, onConsumePendingUrl]);
 
-  useEffect(() => {
-    input.current?.blur();
+  useLayoutEffect(() => {
+    if (!active) input.current?.blur();
     setDraft(null);
   }, [activeTabId, active]);
+
+  useLayoutEffect(() => {
+    if (!active || workspaceStore.getState().activeModal) return;
+    if (region === "browser-address") {
+      input.current?.focus({ preventScroll: true });
+    } else if (region === "browser-viewport" && (focusRequest?.region === "browser-viewport" ||
+        document.activeElement === document.body)) {
+      viewport.current?.focus({ preventScroll: true });
+    }
+  }, [active, region, focusRequest, !!tab]);
   useLayoutEffect(() => {
     const field = input.current;
     return () => { if (field && document.activeElement === field) field.blur(); };
@@ -725,29 +750,27 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
 
   // Vim keyboard navigation for the Browser pane in NORMAL mode (including the New Tab landing page).
   useEffect(() => {
-    if (!active || !tab || guestFocused || urlFocused) return;
+    if (!active || !tab || guestFocused || urlFocused || hasPendingChord) return;
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) return;
       const store = workspaceStore.getState();
       if (store.activeModal !== null || store.vimMode !== "NORMAL") return;
       if (event.target instanceof HTMLElement) {
         const tag = event.target.tagName;
-        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tag === "WEBVIEW") return;
-      }
-      // Let global multi-key chords (Space *, g *, z *, Ctrl+w *) pass through to App.tsx cleanly.
-      if (Date.now() < pendingGlobalChordUntil.current) {
-        pendingGlobalChordUntil.current = 0;
-        return;
-      }
-      if (
-        (!event.ctrlKey && !event.metaKey && !event.altKey && (event.key === " " || event.key === "g" || event.key === "z")) ||
-        (event.ctrlKey && !event.altKey && !event.metaKey && event.key?.toLowerCase() === "w")
-      ) {
-        pendingGlobalChordUntil.current = Date.now() + 900;
-        return;
+        if (
+          tag === "INPUT" ||
+          tag === "TEXTAREA" ||
+          tag === "SELECT" ||
+          tag === "WEBVIEW" ||
+          tag === "BUTTON" ||
+          tag === "A" ||
+          event.target.closest("button, a")
+        )
+          return;
       }
       if (event.metaKey || event.altKey) return;
       if (event.ctrlKey) {
-        if (event.key?.toLowerCase() === "l") {
+        if (!event.shiftKey && event.key.toLowerCase() === "l") {
           event.preventDefault();
           event.stopImmediatePropagation();
           input.current?.focus();
@@ -771,7 +794,7 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
         case "t":
           consume();
           open();
-          setTimeout(() => input.current?.focus(), 0);
+          workspaceStore.focusPane("inspector", "browser-address");
           return;
         case "x":
           consume();
@@ -897,7 +920,7 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [active, tab, guestFocused, urlFocused, landingIdx, vimiumEnabled, desktopPreview, open, close, switchTab, navigate, update]);
+  }, [active, tab, guestFocused, urlFocused, hasPendingChord, landingIdx, vimiumEnabled, desktopPreview, open, close, switchTab, navigate, update]);
 
   if (!tab) return <div className="p-4">Loading browser…</div>;
   const id = tab.runtimeTabId;
@@ -991,11 +1014,35 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
       <input ref={input} aria-label="Address" placeholder="Enter URL or localhost:port" spellCheck={false}
         className="min-w-0 flex-1 rounded border border-[var(--border)] bg-[var(--bg-app)] px-2 py-1 outline-none focus:border-[var(--accent)]"
         value={draft ?? tab.url} onChange={event => setDraft(event.target.value)}
-        onFocus={event => { setUrlFocused(true); workspaceStore.setVimMode("INSERT"); event.currentTarget.select(); }}
-        onBlur={() => { setUrlFocused(false); setDraft(null); workspaceStore.setVimMode("NORMAL"); }}
+        data-inspector-region="browser-address"
+        onFocus={event => {
+          setUrlFocused(true);
+          workspaceStore.setActivePane("inspector");
+          workspaceStore.setActiveRegion("browser-address");
+          workspaceStore.setVimMode("INSERT");
+          event.currentTarget.select();
+        }}
+        onBlur={() => {
+          setUrlFocused(false);
+          setDraft(null);
+          const state = workspaceStore.getState();
+          if (state.activePane === "inspector" && state.activeRegion === "browser-address") {
+            workspaceStore.setActiveRegion("browser-viewport");
+          }
+          if (state.vimMode === "INSERT") workspaceStore.setVimMode("NORMAL");
+        }}
         onKeyDown={event => {
           event.stopPropagation();
-          if (event.key === "Escape") event.currentTarget.blur();
+          if (event.nativeEvent.isComposing || event.defaultPrevented) return;
+          const ctrl = event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
+          if (event.key === "Escape" || (ctrl && event.key === "j")) {
+            event.preventDefault();
+            workspaceStore.focusDirection("down");
+          } else if (ctrl && event.key === "h") {
+            event.preventDefault();
+            event.currentTarget.blur();
+            workspaceStore.focusDirection("left");
+          }
         }}/>
       {!desktop && (tab.headless || tab.runtime === "server") && <span className="rounded bg-[var(--bg-elevated)] px-2 py-1">Server browser</span>}
       {control("Open external", <ExternalLink size={15}/>, tab.url ? external : undefined)}
@@ -1081,16 +1128,12 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
       {guestFocused ? (
         <button
           type="button"
-          title="Exit browser focus (Shift+Esc for Inspector NORMAL, Ctrl+h for Chat)"
-          onClick={() => {
-            (document.activeElement as HTMLElement | null)?.blur?.();
-            setGuestFocused(false);
-            workspaceStore.setVimMode("NORMAL");
-            workspaceStore.setActivePane(workspaceStore.getState().lastThreadPane);
-          }}
-          className="shrink-0 rounded border border-[var(--accent)]/60 bg-[var(--bg-panel)]/80 px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent)] hover:bg-[var(--bg-hover)] cursor-pointer"
+          title="Return to workspace (Shift+Esc)"
+          onMouseDown={event => event.preventDefault()}
+          onClick={releaseGuest}
+          className="shrink-0 rounded-full border border-[var(--accent)]/60 bg-[var(--bg-panel)]/80 px-2 py-0.5 text-[10px] font-semibold text-[var(--accent)] hover:bg-[var(--bg-hover)] cursor-pointer"
         >
-          Shift+Esc · Ctrl+h
+          Return to workspace (Shift+Esc)
         </button>
       ) : active && !urlFocused && tab.url && desktop ? (
         <button
@@ -1105,7 +1148,10 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
     </div>
     {tab.error && <div role="alert" className="break-words px-3 py-2 text-[var(--red)]">{tab.error}</div>}
     <div
-      className={`min-h-0 flex-1 overflow-auto transition-shadow ${
+      ref={viewport}
+      tabIndex={-1}
+      data-inspector-region="browser-viewport"
+      className={`min-h-0 flex-1 overflow-auto outline-none transition-shadow ${
         guestFocused
           ? "ring-2 ring-inset ring-[var(--accent)]"
           : active && !urlFocused
@@ -1164,14 +1210,13 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
               input.current?.focus();
             } else if (msg.type === "newTab") {
               open();
-              workspaceStore.setActivePane("inspector");
-              setTimeout(() => input.current?.focus(), 0);
+              workspaceStore.focusPane("inspector", "browser-address");
             } else if (msg.type === "closeTab") {
               close(item);
             } else if (msg.type === "prevTab" || msg.type === "nextTab") {
               switchTab(msg.type === "nextTab" ? 1 : -1, true);
             } else if (msg.type === "hardReload") {
-              void desktop.hardReload?.(item.runtimeTabId);
+              void desktop.hardReload?.(item.runtimeTabId)?.catch(report);
             } else if (msg.type === "toast") {
               workspaceStore.pushToast(msg.text, "info");
             }

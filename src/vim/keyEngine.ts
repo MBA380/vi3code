@@ -27,6 +27,8 @@ const leader: Binding[] = [
   ["u", "Usage indicator", { type: "modal.open", modal: "usage" }],
   ["U", "Full usage", { type: "modal.open", modal: "usage-report" }],
   ["m", "Model Picker", { type: "modal.open", modal: "models" }],
+  ["M", "Move thread to project", { type: "thread.moveProject" }],
+  ["D", "Delete thread", { type: "thread.delete" }],
   ["p", "Toggle Plan Mode", { type: "thread.toggleInteractionMode" }],
   ["a", "Next Attention", { type: "workspace.nextAttention", direction: 1 }],
   ["s", "Settle Thread", { type: "thread.settleToggle" }],
@@ -37,19 +39,28 @@ const leader: Binding[] = [
   ["?", "Help", { type: "modal.open", modal: "help" }],
 ];
 const focus: Binding[] = [
-  ["h", "Focus left", { type: "focus.pane", direction: "left" }],
-  ["j", "Focus down", { type: "focus.pane", direction: "down" }],
-  ["k", "Focus up", { type: "focus.pane", direction: "up" }],
-  ["l", "Focus right", { type: "focus.pane", direction: "right" }],
+  ["h", "Focus left", { type: "focus.direction", direction: "left" }],
+  ["j", "Focus down", { type: "focus.direction", direction: "down" }],
+  ["k", "Focus up", { type: "focus.direction", direction: "up" }],
+  ["l", "Focus right", { type: "focus.direction", direction: "right" }],
 ];
+const altFocus = focus.filter(([key]) => key === "h" || key === "l");
 const windows: Binding[] = [
   ...focus,
   ["v", "Split vertical", { type: "workspace.splitVertical" }],
-  ["c", "Close split", { type: "workspace.closeSplit" }],
-  ["q", "Close split", { type: "workspace.closeSplit" }],
-  ["o", "Toggle Zen", { type: "workspace.toggleZen" }],
-  ["w", "Next pane", { type: "focus.pane", direction: "down" }],
-  ["W", "Previous pane", { type: "focus.pane", direction: "up" }],
+  ["c", "Close active pane", { type: "workspace.closeSplit" }],
+  ["q", "Close active pane", { type: "workspace.closeSplit" }],
+  ["o", "Toggle maximize", { type: "workspace.maximize" }],
+  ["x", "Swap splits", { type: "workspace.swapSplits" }],
+  ["=", "Equalize splits", { type: "workspace.equalizeSplits" }],
+  ["w", "Next pane", { type: "focus.cycle", direction: 1 }],
+  ["Ctrl+w", "Next pane", { type: "focus.cycle", direction: 1 }],
+  ["W", "Cycle backward", { type: "focus.cycle", direction: -1 }],
+  ["p", "Previously focused pane", { type: "focus.previous" }],
+  ["1", "Focus sidebar", { type: "focus.paneById", pane: "sidebar" }],
+  ["2", "Focus primary", { type: "focus.paneById", pane: "primary" }],
+  ["3", "Focus secondary", { type: "focus.paneById", pane: "secondary" }],
+  ["4", "Focus inspector", { type: "focus.paneById", pane: "inspector" }],
 ];
 const go: Binding[] = [
   ["g", "Top", { type: "cursor.top" }],
@@ -140,6 +151,8 @@ const transcript: Binding[] = [
   ["I", "Compose at start", { type: "mode.insert", position: "start" }],
   ["S", "Stop", { type: "thread.stop" }],
   ["Ctrl+c", "Stop", { type: "thread.stop" }],
+  ["Ctrl+Enter", "Send queued now (steer)", { type: "thread.sendQueuedNow" }],
+  ["Meta+Enter", "Send queued now (steer)", { type: "thread.sendQueuedNow" }],
   ["A", "Approve", { type: "thread.approve" }],
   ["D", "Decline", { type: "thread.decline" }],
   ["Y", "Yank", { type: "thread.yank" }],
@@ -186,6 +199,7 @@ export const ALL_KEYBINDINGS_REFERENCE = [
     { key: "[count] Shift+J / K", label: "Scroll down / up · hold to accelerate" },
     { key: "Alt+1–9 / g1–9", label: "Select thread" },
     ...hints(common), ...hints(focus).map(h => ({ ...h, key: "Ctrl+" + h.key })),
+    ...hints(altFocus).map(h => ({ ...h, key: "Alt+" + h.key })),
   ] },
   ...Array.from(prefixes, ([category, prefix]) => ({ category, bindings: prefix.hints })),
   { category: "Search & commands", bindings: [
@@ -230,14 +244,19 @@ export function processNormalKey(
   if (event.key === "Escape" || event.key === "Esc" || (event.ctrlKey && event.key === "[")) {
     return finish({ type: "mode.normal" });
   }
-  if (event.metaKey) return finish(null);
+  if (event.metaKey && (event.key !== "Enter" || event.ctrlKey || event.altKey)) return finish(null);
   const key = event.key === " " ? "Space" : event.key;
   const index = /^[1-9]$/.test(key);
   if (event.altKey) {
-    return finish(index && !event.ctrlKey && !pendingKeys && !countBuffer
-      ? { type: "workspace.selectThreadIndex", index: Number(key) } : null);
+    if (event.ctrlKey || event.shiftKey) return finish(null);
+    // Option may produce a symbol on macOS even though the physical key is H or L.
+    const altKey = event.code === "KeyH" || (!event.code && key === "˙") ? "h"
+      : event.code === "KeyL" || (!event.code && key === "¬") ? "l" : key;
+    return finish(index && !pendingKeys && !countBuffer
+      ? { type: "workspace.selectThreadIndex", index: Number(key) } : lookup(altFocus, altKey));
   }
   const stroke = event.ctrlKey ? "Ctrl+" + key
+    : event.metaKey ? "Meta+" + key
     : event.shiftKey && key === "Tab" ? "Shift+Tab" : key;
   if (event.ctrlKey) {
     const navigation = lookup(focus, key);
@@ -249,7 +268,6 @@ export function processNormalKey(
     return finish({ type: "cursor.line", index: count - 1 });
   }
   if (pendingKeys) {
-    if (pendingKeys === "Ctrl+w" && stroke === "Ctrl+w") return finish(lookup(windows, "w"));
     if (pendingKeys === "g" && index && !event.ctrlKey) {
       return finish({ type: "workspace.selectThreadIndex", index: Number(key) });
     }

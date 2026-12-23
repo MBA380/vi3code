@@ -16,6 +16,7 @@ import type {
   OlderSettledCount,
   PreviewSessionInfo,
   DesktopPreviewNavStatus,
+  FilesystemBrowseResult,
   PreviewStreamEvent,
   PromptSuggestion,
   TerminalMetadataEvent,
@@ -133,6 +134,17 @@ const INITIAL_THREADS: ThreadShell[] = [
     status: "running",
     activeRunId: "run-vim-2",
     latestRunId: "run-vim-2",
+    runningSubagentCount: 1,
+    pendingBackgroundTasks: [
+      {
+        id: "bg-vitest-1",
+        kind: "subagent",
+        label: "Test runner",
+        title: "Running keyEngine Vitest suite",
+        startedAt: minsAgo(2),
+        childThreadId: "thr-sub-tests",
+      },
+    ],
     pinnedAt: minsAgo(120),
     createdAt: minsAgo(35),
     updatedAt: minsAgo(1),
@@ -719,6 +731,31 @@ local burst = tonumber(ARGV[2])
   "README.md": `# vi3code\n\nKeyboard-first, Vim-native custom frontend for T3 Code.\n`,
 };
 
+const DEMO_DIRS = [
+  "/home/demo",
+  "/home/demo/Projects",
+  "/home/demo/Projects/vi3code",
+  "/home/demo/Projects/strata",
+  "/home/demo/Projects/api-server",
+  "/home/demo/Documents",
+  "/home/demo/scratch",
+  "/home/dev",
+  "/home/dev/projects",
+  "/home/dev/projects/vi3code",
+  "/home/dev/projects/edge-gateway",
+  "/home/dev/projects/billing-core",
+];
+
+function normalizeDemoPath(input: string): string {
+  const parts: string[] = [];
+  for (const seg of input.split("/")) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") parts.pop();
+    else parts.push(seg);
+  }
+  return `/${parts.join("/")}`;
+}
+
 export class DemoBackend implements BackendAdapter {
   readonly mode = "demo" as const;
   readonly label = "Interactive Sandbox";
@@ -1038,15 +1075,20 @@ export class DemoBackend implements BackendAdapter {
         id: messageId,
         role: "user",
         text,
-        attachments: (options.attachments ?? []).map((a) => ({
-          id: a.id,
-          type: a.mimeType.startsWith("image/") ? "image" : "file",
-          name: a.name,
-          mimeType: a.mimeType,
-          sizeBytes: a.sizeBytes,
-          path: a.dataUrl,
-          dataUrl: a.dataUrl,
-        })),
+        attachments: (options.attachments ?? []).map((a) => {
+          const url = a.previewUrl || a.dataUrl;
+          const mimeType = a.mimeType || a.file?.type || "application/octet-stream";
+          return {
+            id: a.id,
+            type: mimeType.startsWith("image/") ? "image" : "file",
+            name: a.name,
+            mimeType,
+            sizeBytes: a.sizeBytes ?? a.file?.size,
+            path: url,
+            ...(url ? { url } : {}),
+            dataUrl: a.dataUrl,
+          };
+        }),
         updatedAt: new Date().toISOString(),
       };
       const run: ThreadRunRecord = {
@@ -1073,7 +1115,20 @@ export class DemoBackend implements BackendAdapter {
       type: "user_message",
       ordinal: nextOrd,
       status: "completed",
-      attachments:options?.attachments?.map(a=>({...a,path:a.dataUrl})),
+      attachments: options?.attachments?.map((a) => {
+        const url = a.previewUrl || a.dataUrl;
+        const mimeType = a.mimeType || a.file?.type || "application/octet-stream";
+        return {
+          id: a.id,
+          type: mimeType.startsWith("image/") ? "image" : "file",
+          name: a.name,
+          mimeType,
+          sizeBytes: a.sizeBytes ?? a.file?.size,
+          path: url,
+          ...(url ? { url } : {}),
+          dataUrl: a.dataUrl,
+        };
+      }),
       text,
       updatedAt: new Date().toISOString(),
     };
@@ -1531,6 +1586,7 @@ export class DemoBackend implements BackendAdapter {
           mimeType: a.mimeType || "application/octet-stream",
           sizeBytes: a.sizeBytes,
           dataUrl: a.dataUrl ?? (a.path?.startsWith("data:") ? a.path : undefined),
+          previewUrl: a.url ?? a.path,
         })),
       });
     }
@@ -1554,16 +1610,21 @@ export class DemoBackend implements BackendAdapter {
     if (!queued?.userMessageId) return;
     const msgs = this.messagesByThread.get(threadId) ?? [];
     const nextAttachments = options?.attachments?.map((a) => {
-      const mimeType = a.mimeType || "application/octet-stream";
-      const path = ("path" in a && a.path) || a.dataUrl;
+      const fileBlob = "file" in a && a.file instanceof Blob ? a.file : undefined;
+      const mimeType = a.mimeType || fileBlob?.type || "application/octet-stream";
+      const previewUrl = "previewUrl" in a ? a.previewUrl : undefined;
+      const existingUrl = "url" in a ? a.url : undefined;
+      const existingPath = "path" in a ? a.path : undefined;
+      const url = previewUrl || existingUrl || a.dataUrl || existingPath;
       return {
         id: a.id ?? `demo-att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         type: ("type" in a && a.type) || (mimeType.startsWith("image/") ? "image" : "file"),
         name: a.name || "Attachment",
         mimeType,
-        sizeBytes: a.sizeBytes,
-        path,
-        dataUrl: a.dataUrl ?? (path?.startsWith("data:") ? path : undefined),
+        sizeBytes: a.sizeBytes ?? fileBlob?.size,
+        path: url,
+        ...(url ? { url } : {}),
+        dataUrl: a.dataUrl ?? (url?.startsWith("data:") ? url : undefined),
       };
     });
     const updatedMsgs = msgs.map((m) =>
@@ -1806,6 +1867,52 @@ export class DemoBackend implements BackendAdapter {
     if (!query?.trim()) return all;
     const q = query.trim().toLowerCase();
     return all.filter((f) => f.path.toLowerCase().includes(q));
+  }
+
+  async browseFilesystem(partialPath: string, cwd?: string): Promise<FilesystemBrowseResult> {
+    const base = cwd?.trim() ? cwd.trim() : "/home/demo";
+    let raw = partialPath.trim();
+    if (!raw) raw = `${base}/`;
+    if (raw === "~") raw = "/home/demo";
+    else if (raw.startsWith("~/")) raw = `/home/demo/${raw.slice(2)}`;
+    const trailingSlash = raw.endsWith("/");
+    const resolved = raw.startsWith("/") ? raw : `${base}/${raw}`;
+    const normalized = normalizeDemoPath(resolved);
+
+    let parentPath: string;
+    let prefix: string;
+    if (trailingSlash) {
+      parentPath = normalized;
+      prefix = "";
+    } else if (normalized === "/") {
+      parentPath = "/";
+      prefix = "";
+    } else {
+      const idx = normalized.lastIndexOf("/");
+      parentPath = idx <= 0 ? "/" : normalized.slice(0, idx);
+      prefix = normalized.slice(idx + 1).toLowerCase();
+    }
+
+    const parentPrefix = parentPath === "/" ? "/" : `${parentPath}/`;
+    const childNames = new Set<string>();
+    for (const dir of DEMO_DIRS) {
+      if (!dir.startsWith(parentPrefix)) continue;
+      const rest = dir.slice(parentPrefix.length);
+      if (!rest) continue;
+      const name = rest.split("/")[0]!;
+      if (!prefix || name.toLowerCase().startsWith(prefix)) {
+        childNames.add(name);
+      }
+    }
+
+    const entries = [...childNames]
+      .sort((a, b) => a.localeCompare(b))
+      .map((name) => ({
+        name,
+        fullPath: parentPath === "/" ? `/${name}` : `${parentPath}/${name}`,
+      }));
+
+    return { parentPath, entries };
   }
 
   async searchContents(_cwd: string, query: string): Promise<ReadonlyArray<ContentSearchMatch>> {

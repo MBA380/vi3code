@@ -130,6 +130,9 @@ body,
     "Segoe UI",
     Roboto,
     sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
 }
 
 .font-mono,
@@ -320,7 +323,10 @@ button:focus-visible, a:focus-visible {
 .vi-start:hover { background: var(--bg-hover); }
 .vi-start kbd { margin-left: auto; color: var(--text-muted); font-size: 11px; }
 
-.vi-composer { container-type: inline-size; }
+.vi-composer {
+  container-type: inline-size;
+  transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+}
 .vi-compose-actions {
   display: flex;
   flex-wrap: wrap;
@@ -337,13 +343,55 @@ button:focus-visible, a:focus-visible {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 0 7px;
+  padding: 0 8px;
   border-radius: 8px;
+  border: 1px solid transparent;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 }
-.vi-tool:hover, .vi-tool:focus-within, .vi-model { background: var(--bg-elevated); }
-.vi-model:hover { background: var(--bg-hover); }
-.vi-tool[aria-pressed=true] { background: var(--accent-soft); color: var(--accent); }
-.vi-model { max-width: min(36%, 216px); }
+.vi-tool:hover, .vi-tool:focus-within {
+  background: var(--bg-hover);
+  color: var(--text-strong);
+}
+.vi-model {
+  background: color-mix(in srgb, var(--bg-elevated) 85%, transparent);
+  border-color: color-mix(in srgb, var(--border) 75%, transparent);
+  color: var(--text-primary);
+}
+.vi-model:hover {
+  background: var(--bg-hover);
+  border-color: var(--border);
+}
+.vi-tool[aria-pressed=true] { background: var(--accent-soft); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 30%, transparent); }
+.vi-model { max-width: min(44%, 256px); }
+.vi-user-bubble {
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.03);
+}
+/* Active pane clarity: calm in single-pane mode, subtle 2px top accent bar in multi-pane layouts */
+[data-pane][data-active="true"][data-multi-pane="true"] {
+  box-shadow: inset 0 2px 0 0 var(--accent);
+}
+@keyframes vi-edge-pulse-left {
+  0% { box-shadow: inset 3px 0 0 0 var(--accent); }
+  100% { box-shadow: inset 0 0 0 0 transparent; }
+}
+@keyframes vi-edge-pulse-right {
+  0% { box-shadow: inset -3px 0 0 0 var(--accent); }
+  100% { box-shadow: inset 0 0 0 0 transparent; }
+}
+@keyframes vi-edge-pulse-up {
+  0% { box-shadow: inset 0 3px 0 0 var(--accent); }
+  100% { box-shadow: inset 0 0 0 0 transparent; }
+}
+@keyframes vi-edge-pulse-down {
+  0% { box-shadow: inset 0 -3px 0 0 var(--accent); }
+  100% { box-shadow: inset 0 0 0 0 transparent; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-edge-hit="left"] { animation: vi-edge-pulse-left 140ms ease-out; }
+  [data-edge-hit="right"] { animation: vi-edge-pulse-right 140ms ease-out; }
+  [data-edge-hit="up"] { animation: vi-edge-pulse-up 140ms ease-out; }
+  [data-edge-hit="down"] { animation: vi-edge-pulse-down 140ms ease-out; }
+}
 @container (max-width: 700px) {
   .vi-mode-label { display: none; }
   .vi-tool { gap: 4px; padding-inline: 5px; }
@@ -477,6 +525,8 @@ option { background: var(--bg-panel); color: var(--text-primary); }
   color: var(--text-secondary);
   background: var(--bg-app);
   font-size: 12.5px;
+}
+.vi-details-head, .vi-details button, .vi-details summary {
   user-select: none;
 }
 .vi-details[data-drawer] { width: 288px; padding: 10px; }

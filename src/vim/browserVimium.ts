@@ -479,7 +479,7 @@ export function buildBrowserVimiumScript(token = ""): string {
   };
 
   const focusTextInput = (index) => {
-    const all = Array.from(document.querySelectorAll("input, textarea, [contenteditable='true']"))
+    const all = Array.from(document.querySelectorAll("input, textarea, [contenteditable='true'], [contenteditable='']"))
       .filter((el) => isTextInput(el) && isRenderedElement(el));
     const inViewport = all.filter(isVisibleClickable);
     const inputs = inViewport.length ? inViewport : all;
@@ -605,7 +605,7 @@ export function buildBrowserVimiumScript(token = ""): string {
     }
 
     // 5. Numeric count prefix (1-9, or 0 after digits) with auto-expiry so digits never stick
-    if ((!pendingKey && /^[1-9]$/.test(e.key)) || (countBuf && /^[0-9]$/.test(e.key))) {
+    if (!pendingKey && (/^[1-9]$/.test(e.key) || (countBuf && /^[0-9]$/.test(e.key)))) {
       e.preventDefault();
       e.stopImmediatePropagation();
       countBuf = (countBuf + e.key).slice(0, 2);

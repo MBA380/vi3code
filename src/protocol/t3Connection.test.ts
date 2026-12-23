@@ -1011,6 +1011,13 @@ describe("T3LiveBackend", () => {
             snoozedAt: "2026-12-22T10:00:00Z",
             autoSettleDisabledAt: "2026-12-21T08:00:00Z",
             tags: ["bug", 123, "urgent"],
+            runningSubagentCount: 2,
+            latestRunBackgroundWake: true,
+            pendingBackgroundTasks: [
+              { id: "bg-1", kind: "subagent", label: "Audit", childThreadId: "t-child" },
+              { id: "bad" },
+              null,
+            ],
           },
         ],
         archivedThreads: [],
@@ -1035,6 +1042,9 @@ describe("T3LiveBackend", () => {
       snoozedAt: "2026-12-22T10:00:00Z",
       autoSettleDisabledAt: "2026-12-21T08:00:00Z",
       tags: ["bug", "urgent"],
+      runningSubagentCount: 2,
+      latestRunBackgroundWake: true,
+      pendingBackgroundTasks: [{ id: "bg-1", kind: "subagent", label: "Audit", childThreadId: "t-child" }],
     });
 
     // Partial patch without snooze/tag fields must preserve existing values
@@ -1049,6 +1059,9 @@ describe("T3LiveBackend", () => {
       snoozedUntil: "2026-12-30T10:00:00Z",
       autoSettleDisabledAt: "2026-12-21T08:00:00Z",
       tags: ["bug", "urgent"],
+      runningSubagentCount: 2,
+      latestRunBackgroundWake: true,
+      pendingBackgroundTasks: [{ id: "bg-1", kind: "subagent", label: "Audit", childThreadId: "t-child" }],
     });
 
     // thread.upserted replaces with decoded fields and explicit null clears snooze
@@ -1065,6 +1078,9 @@ describe("T3LiveBackend", () => {
         snoozedAt: null,
         autoSettleDisabledAt: null,
         tags: ["done"],
+        runningSubagentCount: 0,
+        latestRunBackgroundWake: false,
+        pendingBackgroundTasks: [],
       },
     });
     expect(store.getThreadById("t1")).toMatchObject({
@@ -1072,6 +1088,9 @@ describe("T3LiveBackend", () => {
       snoozedAt: null,
       autoSettleDisabledAt: null,
       tags: ["done"],
+      runningSubagentCount: 0,
+      latestRunBackgroundWake: false,
+      pendingBackgroundTasks: [],
     });
 
     // disconnect resets olderSettled
@@ -1278,6 +1297,161 @@ describe("T3LiveBackend", () => {
     const cpBadReq = requestsFor(ws, "projects.createFromThread").at(-1)!;
     complete(ws, cpBadReq.id, {});
     await expect(cpBad).rejects.toThrow("projectId");
+
+    backend.disconnect();
+  });
+
+  it("calls filesystem.browse with optional cwd and normalizes entries", async () => {
+    const { backend, ws } = await connect();
+
+    const p1 = backend.browseFilesystem("/home/demo/Pro");
+    const req1 = requestsFor(ws, "filesystem.browse").at(-1)!;
+    expect(req1.payload).toEqual({ partialPath: "/home/demo/Pro" });
+    complete(ws, req1.id, {
+      parentPath: "/home/demo",
+      entries: [
+        { name: "Projects", fullPath: "/home/demo/Projects" },
+        { name: "bad-entry" },
+        null,
+      ],
+    });
+    await expect(p1).resolves.toEqual({
+      parentPath: "/home/demo",
+      entries: [{ name: "Projects", fullPath: "/home/demo/Projects" }],
+    });
+
+    const p2 = backend.browseFilesystem("sub/", "/home/demo/Projects");
+    const req2 = requestsFor(ws, "filesystem.browse").at(-1)!;
+    expect(req2.payload).toEqual({ partialPath: "sub/", cwd: "/home/demo/Projects" });
+    complete(ws, req2.id, { parentPath: "/home/demo/Projects/sub", entries: [] });
+    await expect(p2).resolves.toEqual({
+      parentPath: "/home/demo/Projects/sub",
+      entries: [],
+    });
+
+    backend.disconnect();
+  });
+
+  it("uploads video (Blob and dataUrl) and PDF attachments via createUploadUrl and cleans up on failure", async () => {
+    const { backend, ws } = await connect();
+
+    // 1. Video via Blob
+    const videoBlob = new Blob([new Uint8Array([1, 2, 3, 4])], { type: "video/mp4" });
+    const sendVideoBlob = backend.sendMessage("t1", "", {
+      attachments: [{ name: "clip.mp4", mimeType: "video/mp4", file: videoBlob, previewUrl: "blob:local-1" }],
+    });
+    const up1 = requestsFor(ws, "attachments.createUploadUrl").at(-1)!;
+    expect(up1.payload).toEqual({ type: "file", name: "clip.mp4", mimeType: "video/mp4", sizeBytes: 4 });
+    expect(up1.payload).not.toHaveProperty("previewUrl");
+    expect(up1.payload).not.toHaveProperty("file");
+    complete(ws, up1.id, { relativeUrl: "/api/attachments/upload/vid-1", attachmentId: "att-vid-1" });
+    await vi.waitFor(() => expect(requestsFor(ws, "orchestration.dispatchCommand")).toHaveLength(1));
+    expect(fetch).toHaveBeenCalledWith(
+      "http://127.0.0.1:3773/api/attachments/upload/vid-1",
+      expect.objectContaining({
+        method: "POST",
+        headers: { "Content-Type": "video/mp4" },
+        body: videoBlob,
+        redirect: "error",
+      }),
+    );
+    const d1 = requestsFor(ws, "orchestration.dispatchCommand").at(-1)!;
+    expect(d1.payload.attachments).toEqual([
+      { id: "att-vid-1", type: "file", name: "clip.mp4", mimeType: "video/mp4", sizeBytes: 4 },
+    ]);
+    expect(d1.payload.titleSeed).toBe("Attached video");
+    complete(ws, d1.id);
+    await sendVideoBlob;
+
+    // 2. Video via dataUrl
+    const sendVideoData = backend.sendMessage("t1", "", {
+      attachments: [
+        { name: "a.mp4", mimeType: "video/mp4", dataUrl: "data:video/mp4;base64,YWJj" },
+        { name: "b.webm", mimeType: "video/webm", dataUrl: "data:video/webm;base64,ZGVm" },
+      ],
+    });
+    const up2 = requestsFor(ws, "attachments.createUploadUrl").at(-1)!;
+    expect(up2.payload).toEqual({ type: "file", name: "a.mp4", mimeType: "video/mp4", sizeBytes: 3 });
+    complete(ws, up2.id, { relativeUrl: "/api/attachments/upload/vid-2", attachmentId: "att-vid-2" });
+    await vi.waitFor(() => expect(requestsFor(ws, "attachments.createUploadUrl")).toHaveLength(3));
+    const up3 = requestsFor(ws, "attachments.createUploadUrl").at(-1)!;
+    expect(up3.payload).toEqual({ type: "file", name: "b.webm", mimeType: "video/webm", sizeBytes: 3 });
+    complete(ws, up3.id, { relativeUrl: "/api/attachments/upload/vid-3", attachmentId: "att-vid-3" });
+    await vi.waitFor(() => expect(requestsFor(ws, "orchestration.dispatchCommand")).toHaveLength(2));
+    const d2 = requestsFor(ws, "orchestration.dispatchCommand").at(-1)!;
+    expect(d2.payload.titleSeed).toBe("2 videos");
+    expect(d2.payload.attachments).toEqual([
+      { id: "att-vid-2", type: "file", name: "a.mp4", mimeType: "video/mp4", sizeBytes: 3 },
+      { id: "att-vid-3", type: "file", name: "b.webm", mimeType: "video/webm", sizeBytes: 3 },
+    ]);
+    complete(ws, d2.id);
+    await sendVideoData;
+
+    // 3. PDF upload failure cleans up uploaded files via attachments.delete
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(new Response(null, { status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { status: 500 }));
+    const sendPdfFail = backend.sendMessage("t1", "", {
+      attachments: [
+        { name: "ok.pdf", mimeType: "application/pdf", file: new Blob(["ok"], { type: "application/pdf" }) },
+        { name: "fail.pdf", mimeType: "application/pdf", dataUrl: "data:application/pdf;base64,ZmFpbA==" },
+      ],
+    });
+    const up4 = requestsFor(ws, "attachments.createUploadUrl").at(-1)!;
+    complete(ws, up4.id, { relativeUrl: "/api/attachments/upload/pdf-1", attachmentId: "att-pdf-1" });
+    await vi.waitFor(() => expect(requestsFor(ws, "attachments.createUploadUrl")).toHaveLength(5));
+    const up5 = requestsFor(ws, "attachments.createUploadUrl").at(-1)!;
+    complete(ws, up5.id, { relativeUrl: "/api/attachments/upload/pdf-2", attachmentId: "att-pdf-2" });
+    await expect(sendPdfFail).rejects.toThrow("File upload failed (500)");
+    const deletes = requestsFor(ws, "attachments.delete").map((r) => r.payload);
+    expect(deletes).toEqual([{ attachmentId: "att-pdf-1" }, { attachmentId: "att-pdf-2" }]);
+    for (const del of requestsFor(ws, "attachments.delete")) complete(ws, del.id);
+
+    backend.disconnect();
+  });
+
+  it("preserves original order for mixed image + video + audio attachments and derives titles", async () => {
+    const { backend, ws } = await connect();
+
+    expect(deriveTitleSeed("", [{ name: "a.wav", mimeType: "audio/wav" }, { name: "b.mp3", mimeType: "audio/mpeg" }])).toBe("2 audio clips");
+    expect(deriveTitleSeed("", [{ name: "a.png", mimeType: "image/png" }, { name: "b.webp", mimeType: "image/webp" }])).toBe("2 images");
+    expect(deriveTitleSeed("", [{ name: "report.pdf", mimeType: "application/pdf" }])).toBe("report.pdf");
+    expect(deriveTitleSeed("", [{ name: "a.png", mimeType: "image/png" }, { name: "b.mp4", mimeType: "video/mp4" }])).toBe("2 files");
+
+    const videoBlob = new Blob([new Uint8Array([9, 8])], { type: "video/mp4" });
+    const sending = backend.sendMessage("t1", "", {
+      attachments: [
+        { name: "clip.mp4", mimeType: "video/mp4", file: videoBlob },
+        { id: "img-tmp", name: "shot.png", mimeType: "image/png", sizeBytes: 3, dataUrl: "data:image/png;base64,YWJj" },
+        { name: "note.wav", mimeType: "audio/wav", dataUrl: "data:audio/wav;base64,ZGU=" },
+      ],
+    });
+
+    const [persist] = requestsFor(ws, "assets.persistChatAttachments");
+    expect(persist.payload.attachments).toHaveLength(1);
+    const persistedImg = { id: "img-persisted", type: "image", name: "shot.png", mimeType: "image/png", sizeBytes: 3 };
+    complete(ws, persist.id, { attachments: [persistedImg] });
+
+    await vi.waitFor(() => expect(requestsFor(ws, "attachments.createUploadUrl")).toHaveLength(1));
+    const upVid = requestsFor(ws, "attachments.createUploadUrl").at(-1)!;
+    expect(upVid.payload).toMatchObject({ type: "file", name: "clip.mp4", mimeType: "video/mp4", sizeBytes: 2 });
+    complete(ws, upVid.id, { relativeUrl: "/api/attachments/upload/m-vid", attachmentId: "att-m-vid" });
+
+    await vi.waitFor(() => expect(requestsFor(ws, "attachments.createUploadUrl")).toHaveLength(2));
+    const upAud = requestsFor(ws, "attachments.createUploadUrl").at(-1)!;
+    expect(upAud.payload).toMatchObject({ type: "file", name: "note.wav", mimeType: "audio/wav", sizeBytes: 2 });
+    complete(ws, upAud.id, { relativeUrl: "/api/attachments/upload/m-aud", attachmentId: "att-m-aud" });
+
+    await vi.waitFor(() => expect(requestsFor(ws, "orchestration.dispatchCommand")).toHaveLength(1));
+    const [dispatch] = requestsFor(ws, "orchestration.dispatchCommand");
+    expect(dispatch.payload.titleSeed).toBe("3 files");
+    expect(dispatch.payload.attachments).toEqual([
+      { id: "att-m-vid", type: "file", name: "clip.mp4", mimeType: "video/mp4", sizeBytes: 2 },
+      persistedImg,
+      { id: "att-m-aud", type: "file", name: "note.wav", mimeType: "audio/wav", sizeBytes: 2 },
+    ]);
+    complete(ws, dispatch.id);
+    await sending;
 
     backend.disconnect();
   });

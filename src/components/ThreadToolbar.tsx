@@ -5,6 +5,8 @@ import {
   Ellipsis,
   FileDiff,
   Folder,
+  FolderInput,
+  FolderPlus,
   GitBranch,
   GitFork,
   Globe,
@@ -13,11 +15,13 @@ import {
   Pin,
   Search,
   Terminal,
+  Trash2,
   X,
   type LucideIcon,
 } from "lucide-react";
-import type { ThreadShell } from "../protocol/types";
+import type { ProjectShell, ThreadShell } from "../protocol/types";
 import { workspaceStore } from "../state/store";
+import { getProjectMonogram, isScratchProject } from "../utils/display";
 import type { InspectorTab } from "../vim/types";
 
 interface Action {
@@ -26,6 +30,8 @@ interface Action {
   run: () => void;
   shortcut?: string;
   pressed?: boolean;
+  danger?: boolean;
+  separatorBefore?: boolean;
 }
 
 const iconButton =
@@ -93,23 +99,29 @@ function MoreActions({ actions }: { actions: Action[] }) {
         <div
           role="menu"
           aria-label="Thread actions"
-          className="absolute z-20 right-0 top-full mt-1 p-1 w-48 max-w-[80vw] overflow-y-auto max-h-[60vh] rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] shadow-xl"
+          className="absolute z-30 right-0 top-full mt-1 p-1 w-56 max-w-[80vw] overflow-y-auto max-h-[60vh] rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] shadow-xl"
         >
-          {actions.map(({ icon: Icon, label, run, shortcut }, i) => (
-            <button
-              role="menuitem"
-              key={label}
-              autoFocus={i === 0}
-              className="flex items-center w-full gap-2.5 p-2 rounded-lg text-[13px] hover:bg-[var(--bg-hover)] focus:bg-[var(--bg-active)]"
-              onClick={() => {
-                setOpen(false);
-                run();
-              }}
-            >
-              <Icon size={15} />
-              {label}
-              <kbd className="ml-auto text-[11px] text-[var(--text-muted)]">{shortcut}</kbd>
-            </button>
+          {actions.map(({ icon: Icon, label, run, shortcut, danger, separatorBefore }, i) => (
+            <React.Fragment key={label}>
+              {separatorBefore && <div role="separator" className="my-1 border-t border-[var(--border)]" />}
+              <button
+                role="menuitem"
+                autoFocus={i === 0}
+                className={`flex items-center w-full gap-2.5 p-2 rounded-lg text-[13px] transition-colors ${
+                  danger
+                    ? "text-[var(--red)] hover:bg-[var(--red-soft)] focus:bg-[var(--red-soft)]"
+                    : "hover:bg-[var(--bg-hover)] focus:bg-[var(--bg-active)]"
+                }`}
+                onClick={() => {
+                  setOpen(false);
+                  run();
+                }}
+              >
+                <Icon size={15} className="shrink-0" />
+                <span className="truncate">{label}</span>
+                {shortcut && <kbd className="ml-auto text-[11px] text-[var(--text-muted)]">{shortcut}</kbd>}
+              </button>
+            </React.Fragment>
           ))}
         </div>
       )}
@@ -119,6 +131,7 @@ function MoreActions({ actions }: { actions: Action[] }) {
 
 export function ThreadToolbar({
   thread,
+  project = null,
   width,
   primary,
   split,
@@ -130,6 +143,7 @@ export function ThreadToolbar({
   onFind,
 }: {
   thread: ThreadShell;
+  project?: ProjectShell | null;
   width: number;
   primary: boolean;
   split: boolean;
@@ -141,6 +155,9 @@ export function ThreadToolbar({
   onFind: () => void;
 }) {
   const compact = width < 620;
+  const scratch = isScratchProject(project);
+  const projectMono = !scratch && project ? getProjectMonogram(project) : null;
+  const moveWorkspace = () => workspaceStore.setActiveModal("move-workspace", thread.id);
   const inspector = (label: string, icon: LucideIcon, shortcut: string, tab: InspectorTab): Action => ({
     label,
     icon,
@@ -167,6 +184,7 @@ export function ThreadToolbar({
       run: () => void workspaceStore.updateThread(thread.id, { type: "settle", settled: !thread.settledAt }),
     },
     { label: "Fork thread", icon: GitFork, run: () => void workspaceStore.forkThread(thread.id) },
+    { label: "Move to project…", icon: FolderInput, run: moveWorkspace },
   ];
   if(primary) more.push({label:"Customize thread details",icon: PanelRight,shortcut:"Space i",run:()=>workspaceStore.setActiveModal("details")});
   const branch = () => workspaceStore.setActiveModal("git-branch");
@@ -174,6 +192,13 @@ export function ThreadToolbar({
   const hiddenCount = width < 420 ? tools.length : compact ? tools.length - 1 : 0;
   const visible = tools.slice(hiddenCount);
   more.push(...tools.slice(0, hiddenCount));
+  more.push({
+    label: "Delete thread…",
+    icon: Trash2,
+    danger: true,
+    separatorBefore: true,
+    run: () => workspaceStore.requestDeleteThread(thread.id),
+  });
   if (primary)
     visible.push({
       label: contextOpen ? "Hide thread details" : "Show thread details",
@@ -220,6 +245,38 @@ export function ThreadToolbar({
       >
         {thread.title}
       </h1>
+      {width >= 480 && (
+        scratch ? (
+          <button
+            type="button"
+            title="Move this thread into a project"
+            onClick={moveWorkspace}
+            className="inline-flex items-center gap-1.5 shrink-0 rounded-full border border-dashed border-[var(--border)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent)]/60 hover:bg-[var(--bg-hover)] hover:text-[var(--text-strong)] transition-colors"
+          >
+            <FolderPlus size={12} className="shrink-0" />
+            <span className="whitespace-nowrap">Add to project</span>
+          </button>
+        ) : project && projectMono ? (
+          <button
+            type="button"
+            title={`Project: ${project.title} · Click to move`}
+            onClick={moveWorkspace}
+            className="inline-flex items-center gap-1.5 shrink-0 max-w-[180px] rounded-full border border-[var(--border)]/80 bg-[var(--bg-panel)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-strong)] transition-colors"
+          >
+            <span
+              className="inline-flex size-4 shrink-0 items-center justify-center rounded text-[9px] font-mono font-bold border"
+              style={{
+                backgroundColor: projectMono.bg,
+                color: projectMono.fg,
+                borderColor: projectMono.border,
+              }}
+            >
+              {projectMono.initials}
+            </span>
+            <span className="truncate">{project.title}</span>
+          </button>
+        ) : null
+      )}
       {!compact && (
         <button
           title="Switch branch (Space G)"

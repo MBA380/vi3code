@@ -26,9 +26,14 @@ import type {
   TurnItem,
   TurnItemAttachment,
 } from "../protocol/types";
+import {
+  defaultRegion, resolveCycleFocus, resolveHorizontalFocus, resolveVerticalFocus,
+  type WorkspaceLayout,
+} from "../vim/navigation";
 import type {
   InspectorTab,
   PaneId,
+  PaneRegion,
   SidebarFilter,
   SidebarViewMode,
   ThemeId,
@@ -71,6 +76,7 @@ export type ActiveModal =
   | "thread-search"
   | "thread-group"
   | "move-workspace"
+  | "delete-thread"
   | "thread-tags";
 
 export interface ThreadGroupModalRequest {
@@ -87,8 +93,8 @@ export interface WorkspaceState {
     readonly nonce: number;
   }>>;
   readonly focusComposerRequest: { readonly threadId: string; readonly nonce: number } | null;
-  readonly voiceToggleRequest: { readonly threadId: string; readonly nonce: number } | null;
-  readonly editQueuedRequest: { readonly threadId: string; readonly runId: string; readonly nonce: number } | null;
+  readonly voiceToggleRequest: { readonly threadId: string; readonly nonce: number; readonly paneId?: PaneId } | null;
+  readonly editQueuedRequest: { readonly threadId: string; readonly runId: string; readonly nonce: number; readonly paneId?: PaneId } | null;
   readonly focusTerminalNonce: number;
   readonly connection: ConnectionState;
   readonly liveUsage?: ServerConfigSnapshot["usageProviders"];
@@ -103,6 +109,12 @@ export interface WorkspaceState {
   readonly primaryThreadId: string | null;
   readonly secondaryThreadId: string | null;
   readonly activePane: PaneId;
+  readonly previousPane: PaneId | null;
+  readonly activeRegion: PaneRegion;
+  readonly focusRequest: { readonly pane: PaneId; readonly region?: PaneRegion; readonly nonce: number } | null;
+  readonly splitRatio: number;
+  readonly maximized: boolean;
+  readonly edgeHint: { readonly side: Direction; readonly text: string; readonly nonce: number } | null;
   readonly lastThreadPane: "primary" | "secondary";
   readonly vimMode: VimMode;
   readonly sidebarOpen: boolean;
@@ -124,13 +136,28 @@ export interface WorkspaceState {
   readonly inspectorTab: InspectorTab;
   readonly inspectorCursor: number;
   readonly inspectorFileToOpen: string | null;
+  readonly fileToOpenNonce: number;
   readonly inspectorFilesMode: "tree" | "grep";
   readonly inspectorGrepQuery: string;
   readonly browserPendingUrl: string | null;
   readonly activeModal: ActiveModal;
+  readonly deleteTargetThreadId: string | null;
   readonly modalTargetThreadId: string | null;
   readonly theme: ThemeId;
   readonly toasts: ReadonlyArray<ToastMessage>;
+}
+
+type Direction = "left" | "right" | "up" | "down";
+type MutationResult = { readonly ok: boolean; readonly error?: string };
+type SavedLayout = Pick<WorkspaceState,
+  "sidebarOpen" | "inspectorOpen" | "primaryThreadId" | "secondaryThreadId" | "splitRatio" |
+  "activePane" | "lastThreadPane" | "activeRegion" | "inspectorTab" | "itemCursorByPane"
+>;
+
+function cursorForThread(state: SavedLayout, id: string | null): number {
+  if (id && id === state.primaryThreadId) return state.itemCursorByPane.primary;
+  if (id && id === state.secondaryThreadId) return state.itemCursorByPane.secondary;
+  return LATEST_ROW;
 }
 
 const THEME_STORAGE_KEY = "vi3code:theme";
@@ -179,10 +206,9 @@ function parseHashRoute(): { primary: string | null; secondary: string | null } 
   const hash = window.location.hash.replace(/^#\/?/, "");
   if (hash.startsWith("split/")) {
     const parts = hash.slice("split/".length).split("/");
-    return {
-      primary: parts[0] ? safeDecode(parts[0]) : null,
-      secondary: parts[1] ? safeDecode(parts[1]) : null,
-    };
+    const primary = parts[0] ? safeDecode(parts[0]) : null;
+    const secondary = parts[1] ? safeDecode(parts[1]) : null;
+    return { primary: primary ?? secondary, secondary: primary && secondary !== primary ? secondary : null };
   }
   if (hash.startsWith("thread/")) {
     const id = safeDecode(hash.slice("thread/".length));
@@ -258,6 +284,8 @@ export interface ThreadExecutionState {
   readonly interruptibleRun: ThreadRunRecord | null;
   readonly isWorking: boolean;
   readonly isWaiting: boolean;
+  readonly isWaitingForBackground: boolean;
+  readonly pendingBackgroundCount: number;
   readonly isHeldQueue: boolean;
   readonly queuedMessages: ReadonlyArray<QueuedMessageView>;
   readonly pendingApprovals: ReadonlyArray<PendingApprovalView>;
@@ -375,12 +403,18 @@ export function deriveThreadExecution(
     });
   }
 
+  const bgTaskCount = effectiveThread?.pendingBackgroundTasks?.length ?? 0;
+  const subagentCount = effectiveThread?.runningSubagentCount ?? 0;
+  const pendingBackgroundCount = Math.max(bgTaskCount, subagentCount);
+  const isWaitingForBackground = pendingBackgroundCount > 0;
+
   const isWaiting =
     activeRun?.status === "waiting" ||
     pendingApprovals.length > 0 ||
     pendingUserInputs.length > 0 ||
     effectiveThread?.status === "waiting" ||
-    Boolean(effectiveThread?.pendingRuntimeRequest);
+    Boolean(effectiveThread?.pendingRuntimeRequest) ||
+    isWaitingForBackground;
 
   const isWorking =
     (activeRun !== null && WORKING_RUN_STATUSES.has(activeRun.status)) ||
@@ -407,7 +441,7 @@ export function deriveThreadExecution(
   const latestRunError = rawError && !hasMatchingErrorItem ? rawError : null;
 
   const latestTerminalNotice =
-    !isWorking && !isWaiting && !latestRunError
+    !isWorking && !isWaiting && !isWaitingForBackground && !latestRunError
       ? latestNonQueuedRun?.status === "interrupted" || effectiveThread?.status === "interrupted"
         ? "Run interrupted."
         : latestNonQueuedRun?.status === "cancelled" || effectiveThread?.status === "cancelled"
@@ -430,6 +464,8 @@ export function deriveThreadExecution(
     interruptibleRun,
     isWorking,
     isWaiting,
+    isWaitingForBackground,
+    pendingBackgroundCount,
     isHeldQueue,
     queuedMessages,
     pendingApprovals,
@@ -572,10 +608,14 @@ function applyTextDelta(
   return { ...next, items: nextItems, updatedAt: event.updatedAt ?? projection.updatedAt };
 }
 
-class WorkspaceStore {
+export class WorkspaceStore {
   private connectionGen = 0;
+  private serverConfigRev = 0;
   private archiveSnapshotLoaded = false;
-  private pendingRouteThreadId: string | null = null;
+  private pendingRoutePrimaryId: string | null = null;
+  private pendingRouteSecondaryId: string | null = null;
+  private preZenState: { sidebarOpen: boolean; inspectorOpen: boolean; activePane: PaneId } | null = null;
+  private preMaximized: SavedLayout | null = null;
   private injectionNonce = 0;
   private state: WorkspaceState;
   private listeners = new Set<() => void>();
@@ -583,6 +623,8 @@ class WorkspaceStore {
   private unsubShell: (() => void) | null = null;
   private lastResync = new Map<string, number>();
   private pendingResync = new Map<string, ReturnType<typeof setTimeout>>();
+  private scriptTimers = new Set<ReturnType<typeof setTimeout>>();
+  private inFlightFamilies = new Map<string, Promise<void>>();
   private pendingRollbacks = new Map<string, { threadId: string; checkpointId: string }>();
   private threadSubs = new Map<string, () => void>();
   private unsubServerConfig: (() => void) | null = null;
@@ -622,6 +664,12 @@ class WorkspaceStore {
       primaryThreadId: route.primary,
       secondaryThreadId: route.secondary,
       activePane: "primary",
+      previousPane: null,
+      activeRegion: "transcript",
+      focusRequest: null,
+      splitRatio: 0.5,
+      maximized: false,
+      edgeHint: null,
       lastThreadPane: "primary",
       vimMode: "NORMAL",
       sidebarOpen: true,
@@ -643,10 +691,12 @@ class WorkspaceStore {
       inspectorTab: "diff",
       inspectorCursor: 0,
       inspectorFileToOpen: null,
+      fileToOpenNonce: 0,
       inspectorFilesMode: "tree",
       inspectorGrepQuery: "",
       browserPendingUrl: null,
       activeModal: null,
+      deleteTargetThreadId: null,
       modalTargetThreadId: null,
       theme,
       toasts: [],
@@ -667,24 +717,42 @@ class WorkspaceStore {
     const prev = this.state;
     const next = typeof updater === "function" ? updater(prev) : { ...prev, ...updater };
     if (next === prev) return;
-    const activePane = next.activePane === "secondary" && !next.secondaryThreadId ? "primary" : next.activePane;
+    let activePane = next.activePane;
+    if (activePane === "sidebar" && !next.sidebarOpen) activePane = next.lastThreadPane;
+    if (activePane === "inspector" && !next.inspectorOpen) activePane = next.lastThreadPane;
+    if (activePane === "secondary" && !next.secondaryThreadId) activePane = "primary";
     const lastThreadPane = !next.secondaryThreadId ? "primary"
       : activePane === "primary" || activePane === "secondary" ? activePane : next.lastThreadPane;
+    const paneChanged = activePane !== prev.activePane;
     const primaryChanged = next.primaryThreadId !== prev.primaryThreadId;
     const secondaryChanged = next.secondaryThreadId !== prev.secondaryThreadId;
-    const itemCursorByPane =
-      primaryChanged || secondaryChanged
-        ? {
-            primary: primaryChanged ? LATEST_ROW : next.itemCursorByPane.primary,
-            secondary: secondaryChanged ? LATEST_ROW : next.itemCursorByPane.secondary,
-          }
-        : next.itemCursorByPane;
-    this.state =
-      activePane === next.activePane &&
-      lastThreadPane === next.lastThreadPane &&
-      itemCursorByPane === next.itemCursorByPane
-        ? next
-        : { ...next, activePane, lastThreadPane, itemCursorByPane };
+    const threadsChanged = primaryChanged || secondaryChanged;
+    const regionChanged = paneChanged || (activePane === "inspector" && next.inspectorTab !== prev.inspectorTab)
+      || (activePane === "primary" && primaryChanged) || (activePane === "secondary" && secondaryChanged);
+    const layoutChanged = threadsChanged || next.sidebarOpen !== prev.sidebarOpen || next.inspectorOpen !== prev.inspectorOpen;
+    // Follow a conversation across a swap or promotion. Restoring a saved layout supplies its own cursors.
+    const itemCursorByPane = threadsChanged && next.itemCursorByPane === prev.itemCursorByPane
+      ? { primary: cursorForThread(prev, next.primaryThreadId), secondary: cursorForThread(prev, next.secondaryThreadId) }
+      : next.itemCursorByPane;
+    const requested = next.focusRequest !== prev.focusRequest && next.focusRequest?.pane === activePane;
+    const activeRegion = regionChanged && !requested ? defaultRegion(activePane, next.inspectorTab) : next.activeRegion;
+    const clearHint = layoutChanged || regionChanged || activeRegion !== prev.activeRegion;
+    const clearDelete = next.activeModal !== "delete-thread" && next.deleteTargetThreadId !== null;
+    // Most updates are streaming content and need no further state copy.
+    this.state = activePane !== next.activePane || lastThreadPane !== next.lastThreadPane ||
+      regionChanged || layoutChanged || clearDelete || (clearHint && next.edgeHint)
+      ? {
+          ...next,
+          activePane,
+          lastThreadPane,
+          previousPane: paneChanged ? prev.activePane : next.previousPane,
+          activeRegion,
+          focusRequest: regionChanged && !requested ? null : next.focusRequest,
+          edgeHint: clearHint ? null : next.edgeHint,
+          itemCursorByPane,
+          deleteTargetThreadId: clearDelete ? null : next.deleteTargetThreadId,
+        }
+      : next;
     for (const listener of this.listeners) listener();
   }
 
@@ -754,7 +822,6 @@ class WorkspaceStore {
   }
 
   async connectRemote(httpBaseUrl: string, token?: string): Promise<void> {
-    saveRemoteConfig(httpBaseUrl, token ?? "");
     const label = new URL(httpBaseUrl).host;
     const live = new T3LiveBackend({
       mode: "remote",
@@ -768,7 +835,10 @@ class WorkspaceStore {
       },
     });
     await this.attachBackend(live);
-    if (this.backend === live) this.pushToast(`Connected to ${label}`, "success");
+    if (this.backend === live) {
+      saveRemoteConfig(httpBaseUrl, token ?? "");
+      this.pushToast(`Connected to ${label}`, "success");
+    }
   }
 
   async connectDemo(): Promise<void> {
@@ -819,10 +889,13 @@ class WorkspaceStore {
       },
     });
 
+    const configRevAtCall = this.serverConfigRev;
     adapter
       .getServerConfig()
       .then((serverConfig) => {
-        if (gen !== this.connectionGen) return adapter.disconnect();
+        if (gen !== this.connectionGen) return;
+        if (this.serverConfigRev !== configRevAtCall) return;
+        this.serverConfigRev += 1;
         this.setState({ serverConfig });
       })
       .catch(() => {});
@@ -834,6 +907,7 @@ class WorkspaceStore {
 
     this.unsubServerConfig = adapter.subscribeServerConfig?.((serverConfig) => {
       if (gen !== this.connectionGen) return;
+      this.serverConfigRev += 1;
       this.setState({ serverConfig });
     }) ?? null;
   }
@@ -845,8 +919,11 @@ class WorkspaceStore {
   }
 
   private teardownBackend(): void {
+    this.serverConfigRev = 0;
     this.archiveSnapshotLoaded = false;
-    this.pendingRouteThreadId = null;
+    this.pendingRoutePrimaryId = null;
+    this.pendingRouteSecondaryId = null;
+    this.inFlightFamilies.clear();
     this.pendingRollbacks.clear();
     this.cancelTextDeltaFlush();
     this.pendingTextDeltas.clear();
@@ -859,25 +936,44 @@ class WorkspaceStore {
     this.lastResync.clear();
     for (const timer of this.pendingResync.values()) clearTimeout(timer);
     this.pendingResync.clear();
+    for (const timer of this.scriptTimers) clearTimeout(timer);
+    this.scriptTimers.clear();
     this.backend?.disconnect();
     this.backend = null;
-    this.setState({ olderSettled: null, loadingOlderSettled: false });
+    this.preMaximized = null;
+    this.setState({ olderSettled: null, loadingOlderSettled: false, maximized: false });
   }
 
   private handleShellEvent(event: ShellEvent): void {
     if (event.kind === "archive.snapshot") {
       this.archiveSnapshotLoaded = true;
-      const pending = this.pendingRouteThreadId;
-      this.pendingRouteThreadId = null;
+      const pendingPrimary = this.pendingRoutePrimaryId;
+      const pendingSecondary = this.pendingRouteSecondaryId;
+      this.pendingRoutePrimaryId = null;
+      this.pendingRouteSecondaryId = null;
       this.setState((prev) => {
         const active = new Set(prev.threads.map((t) => t.id));
         const archivedThreads = event.threads.filter((t) => !active.has(t.id));
-        if (!pending || prev.primaryThreadId !== pending || active.has(pending) ||
-            archivedThreads.some((t) => t.id === pending)) return { ...prev, archivedThreads };
-        const primaryThreadId = prev.threads[0]?.id ?? null;
-        const secondaryThreadId = primaryThreadId && prev.secondaryThreadId !== primaryThreadId ? prev.secondaryThreadId : null;
-        writeHashRoute(primaryThreadId, secondaryThreadId);
-        return { ...prev, archivedThreads, primaryThreadId, secondaryThreadId };
+        const knownIds = new Set([...active, ...archivedThreads.map((t) => t.id)]);
+        let primaryThreadId = prev.primaryThreadId;
+        let secondaryThreadId = prev.secondaryThreadId;
+        let changed = false;
+        if (pendingPrimary && primaryThreadId === pendingPrimary && !knownIds.has(pendingPrimary)) {
+          primaryThreadId = prev.threads[0]?.id ?? archivedThreads[0]?.id ?? null;
+          changed = true;
+        }
+        if (pendingSecondary && secondaryThreadId === pendingSecondary && !knownIds.has(pendingSecondary)) {
+          secondaryThreadId = null;
+          changed = true;
+        }
+        if (secondaryThreadId && secondaryThreadId === primaryThreadId) {
+          secondaryThreadId = null;
+          changed = true;
+        }
+        if (changed) writeHashRoute(primaryThreadId, secondaryThreadId);
+        return changed
+          ? { ...prev, archivedThreads, primaryThreadId, secondaryThreadId }
+          : { ...prev, archivedThreads };
       });
       this.syncThreadSubscriptions();
       return;
@@ -890,15 +986,21 @@ class WorkspaceStore {
         const nextArchived = (archivedThreads.length > 0 ? archivedThreads : prev.archivedThreads)
           .filter((t) => !active.has(t.id));
         const allIds = new Set([...threads.map((t) => t.id), ...nextArchived.map((t) => t.id)]);
-        this.pendingRouteThreadId = !this.archiveSnapshotLoaded && prev.primaryThreadId && !allIds.has(prev.primaryThreadId)
-          ? prev.primaryThreadId : null;
+        this.pendingRoutePrimaryId =
+          !this.archiveSnapshotLoaded && prev.primaryThreadId && !allIds.has(prev.primaryThreadId)
+            ? prev.primaryThreadId
+            : null;
+        this.pendingRouteSecondaryId =
+          !this.archiveSnapshotLoaded && prev.secondaryThreadId && !allIds.has(prev.secondaryThreadId)
+            ? prev.secondaryThreadId
+            : null;
         const primaryThreadId =
-          prev.primaryThreadId && (this.pendingRouteThreadId || allIds.has(prev.primaryThreadId))
+          prev.primaryThreadId && (this.pendingRoutePrimaryId || allIds.has(prev.primaryThreadId))
             ? prev.primaryThreadId
             : threads[0]?.id ?? nextArchived[0]?.id ?? null;
         const secondaryThreadId =
           prev.secondaryThreadId &&
-          allIds.has(prev.secondaryThreadId) &&
+          (this.pendingRouteSecondaryId || allIds.has(prev.secondaryThreadId)) &&
           prev.secondaryThreadId !== primaryThreadId
             ? prev.secondaryThreadId
             : null;
@@ -1027,13 +1129,40 @@ class WorkspaceStore {
       }
       const projections = { ...prev.projections };
       delete projections[threadId];
+      const threadFamilies = { ...prev.threadFamilies };
+      delete threadFamilies[threadId];
+      for (const [id, family] of Object.entries(threadFamilies)) {
+        threadFamilies[id] = removeThreadFromList(family, threadId);
+      }
+      const saved = this.preMaximized;
+      const archived = archivedThreads !== prev.archivedThreads;
+      const index = (archived ? prev.archivedThreads : prev.threads).findIndex(t => t.id === threadId);
+      const remaining = archived ? archivedThreads : threads;
+      const nearest = remaining[index]?.id ?? remaining[index - 1]?.id ?? threads[0]?.id ?? archivedThreads[0]?.id ?? null;
+      let savedSurvivor: string | null = null;
+      if (saved && (saved.primaryThreadId === threadId || saved.secondaryThreadId === threadId)) {
+        savedSurvivor = saved.primaryThreadId === threadId ? saved.secondaryThreadId : saved.primaryThreadId;
+        this.preMaximized = {
+          ...saved,
+          primaryThreadId: savedSurvivor ?? nearest,
+          secondaryThreadId: null,
+          lastThreadPane: "primary",
+          activePane: saved.activePane === "secondary" ? "primary" : saved.activePane,
+          itemCursorByPane: { primary: cursorForThread(saved, savedSurvivor), secondary: LATEST_ROW },
+        };
+      }
       const primaryThreadId = prev.primaryThreadId === threadId
-        ? threads[0]?.id ?? prev.secondaryThreadId ?? null
+        ? prev.secondaryThreadId ?? savedSurvivor ?? nearest
         : prev.primaryThreadId;
       const secondaryThreadId = prev.secondaryThreadId === threadId || prev.secondaryThreadId === primaryThreadId
         ? null : prev.secondaryThreadId;
       writeHashRoute(primaryThreadId, secondaryThreadId);
-      return { ...prev, threads, archivedThreads, projections, primaryThreadId, secondaryThreadId };
+      return {
+        ...prev, threads, archivedThreads, projections, threadFamilies, primaryThreadId, secondaryThreadId,
+        ...(this.preMaximized && savedSurvivor && primaryThreadId === savedSurvivor && prev.primaryThreadId === threadId &&
+          { itemCursorByPane: this.preMaximized.itemCursorByPane }),
+        ...(prev.deleteTargetThreadId === threadId && { activeModal: null, modalTargetThreadId: null }),
+      };
     });
     this.syncThreadSubscriptions();
   }
@@ -1186,11 +1315,15 @@ class WorkspaceStore {
     for (const id of wanted) {
       if (!this.threadSubs.has(id)) {
         const gen = this.connectionGen;
+        let active = true;
         const unsub = backend.subscribeThread(id, (ev) => {
-          if (gen !== this.connectionGen) return;
+          if (!active || gen !== this.connectionGen) return;
           this.handleThreadEvent(id, ev);
         });
-        this.threadSubs.set(id, unsub);
+        this.threadSubs.set(id, () => {
+          active = false;
+          unsub();
+        });
       }
     }
   }
@@ -1277,12 +1410,11 @@ class WorkspaceStore {
           : latestNonQueued && latestNonQueued.status !== "rolled_back"
             ? (latestNonQueued.status === "completed" ? "idle" : (latestNonQueued.status as ThreadShell["status"]))
             : existing.thread.status;
-        const lastErrorPatch =
-          event.run.status === "failed" && (event.run.failure?.message || event.run.error)
-            ? { lastError: event.run.failure?.message || event.run.error || null }
-            : event.run.status !== "queued" && event.run.status !== "failed"
-              ? { lastError: null }
-              : {};
+        const lastErrorPatch = latestNonQueued
+          ? latestNonQueued.status === "failed"
+            ? { lastError: latestNonQueued.failure?.message || latestNonQueued.error || null }
+            : { lastError: null }
+          : {};
         const nextThread: ThreadShell = {
           ...existing.thread,
           status: nextStatus,
@@ -1314,8 +1446,18 @@ class WorkspaceStore {
       if (event.kind === "runtime-request.upserted") {
         const nextRequests = upsert(existing.runtimeRequests, event.request);
         const firstPending = nextRequests.find((r) => r.status === "pending");
+        const pendingRuntimeRequest = firstPending
+          ? { id: firstPending.id, kind: firstPending.kind, createdAt: firstPending.createdAt }
+          : null;
+        const activeRes = patchThreadInList(prev.threads, threadId, { pendingRuntimeRequest });
+        const threads = activeRes.list;
+        const archivedThreads = activeRes.found
+          ? prev.archivedThreads
+          : patchThreadInList(prev.archivedThreads, threadId, { pendingRuntimeRequest }).list;
         return {
           ...prev,
+          threads,
+          archivedThreads,
           projections: {
             ...prev.projections,
             [threadId]: {
@@ -1323,9 +1465,7 @@ class WorkspaceStore {
               runtimeRequests: nextRequests,
               thread: {
                 ...existing.thread,
-                pendingRuntimeRequest: firstPending
-                  ? { id: firstPending.id, kind: firstPending.kind, createdAt: firstPending.createdAt }
-                  : null,
+                pendingRuntimeRequest,
               },
             },
           },
@@ -1413,34 +1553,134 @@ class WorkspaceStore {
     this.setState({ activePane });
   }
 
-  openThread(threadId: string, options?: { split?: boolean; focus?: boolean }): void {
-    this.setState((prev) => {
-      let primaryThreadId = prev.primaryThreadId;
-      let secondaryThreadId = prev.secondaryThreadId;
-      let activePane = prev.activePane;
+  private get layout(): WorkspaceLayout {
+    const { sidebarOpen, secondaryThreadId, inspectorOpen } = this.state;
+    return { sidebarOpen, hasSecondary: !!secondaryThreadId, inspectorOpen };
+  }
 
-      if (options?.split) {
-        if (!primaryThreadId) {
-          primaryThreadId = threadId;
-          activePane = "primary";
-        } else if (primaryThreadId === threadId) {
-          activePane = "primary";
-        } else {
-          secondaryThreadId = threadId;
-          activePane = "secondary";
-        }
-      } else if (prev.activePane === "secondary" && prev.secondaryThreadId) {
-        secondaryThreadId = threadId;
-        if (options?.focus !== false) activePane = "secondary";
-      } else {
-        primaryThreadId = threadId;
-        if (options?.focus !== false) activePane = "primary";
+  private focusPatch(pane: PaneId, region = defaultRegion(pane, this.state.inspectorTab)) {
+    return {
+      activePane: pane,
+      activeRegion: region,
+      focusRequest: { pane, region, nonce: ++this.injectionNonce },
+      edgeHint: null,
+    };
+  }
+
+  focusDirection(direction: Direction): { moved: boolean; pane: PaneId; edgeHint: string | null } {
+    const { activePane, activeRegion } = this.state;
+    let edgeHint: string | null;
+    if (direction === "left" || direction === "right") {
+      const result = resolveHorizontalFocus(this.layout, activePane, direction);
+      if (result.moved) {
+        this.setState(this.focusPatch(result.nextPane));
+        return { moved: true, pane: result.nextPane, edgeHint: null };
       }
+      edgeHint = result.edgeHint;
+    } else {
+      const region = resolveVerticalFocus(activeRegion, direction);
+      if (region !== activeRegion) {
+        this.setState(this.focusPatch(activePane, region));
+        return { moved: true, pane: activePane, edgeHint: null };
+      }
+      edgeHint = direction === "up" ? "Top of pane" : "Bottom of pane";
+    }
+    this.setState({ edgeHint: edgeHint ? { side: direction, text: edgeHint, nonce: ++this.injectionNonce } : null });
+    return { moved: false, pane: activePane, edgeHint };
+  }
 
-      writeHashRoute(primaryThreadId, secondaryThreadId);
-      return { ...prev, primaryThreadId, secondaryThreadId, activePane };
+  cyclePane(direction: 1 | -1): PaneId {
+    const pane = resolveCycleFocus(this.layout, this.state.activePane, direction);
+    if (pane !== this.state.activePane) this.setState(this.focusPatch(pane));
+    return pane;
+  }
+
+  focusPane(pane: PaneId, region?: PaneRegion): boolean {
+    if (pane === "secondary" && !this.state.secondaryThreadId) {
+      this.pushToast("No split · Ctrl+w v");
+      return false;
+    }
+    const narrow = typeof window !== "undefined" && window.innerWidth < 1040;
+    this.setState({
+      ...this.focusPatch(pane, region),
+      ...(pane === "sidebar" && { sidebarOpen: true, zenMode: false, ...(narrow && { inspectorOpen: false }) }),
+      ...(pane === "inspector" && { inspectorOpen: true, zenMode: false, ...(narrow && { sidebarOpen: false }) }),
     });
+    return true;
+  }
+
+  focusPreviousPane(): boolean {
+    const { previousPane } = this.state;
+    return previousPane !== null && this.focusPane(previousPane);
+  }
+
+  setActiveRegion(activeRegion: PaneRegion): void {
+    if (activeRegion !== this.state.activeRegion) this.setState({ activeRegion, focusRequest: null });
+  }
+
+  requestFocus(pane: PaneId, region?: PaneRegion): void {
+    this.focusPane(pane, region);
+  }
+
+  setSplitRatio(ratio: number): void {
+    if (!Number.isNaN(ratio)) this.setState({ splitRatio: Math.min(0.75, Math.max(0.25, ratio)) });
+  }
+
+  equalizeSplits(): void {
+    this.setSplitRatio(0.5);
+  }
+
+  private setThreadLayout(patch: Partial<WorkspaceState>): void {
+    this.setState(patch);
+    writeHashRoute(this.state.primaryThreadId, this.state.secondaryThreadId);
     this.syncThreadSubscriptions();
+  }
+
+  swapSplits(): void {
+    const { primaryThreadId, secondaryThreadId, lastThreadPane, activePane, activeRegion } = this.state;
+    if (!primaryThreadId || !secondaryThreadId) {
+      this.pushToast("No split · Ctrl+w v");
+      return;
+    }
+    const other = lastThreadPane === "primary" ? "secondary" : "primary";
+    this.setThreadLayout({
+      primaryThreadId: secondaryThreadId,
+      secondaryThreadId: primaryThreadId,
+      lastThreadPane: other,
+      ...(activePane === lastThreadPane && this.focusPatch(other, activeRegion)),
+    });
+  }
+
+  toggleMaximized(): void {
+    if (this.preMaximized) {
+      const restore = this.preMaximized;
+      this.preMaximized = null;
+      this.setThreadLayout({
+        ...restore, maximized: false,
+        ...this.focusPatch(restore.activePane, restore.activeRegion),
+      });
+      return;
+    }
+    const { sidebarOpen, inspectorOpen, secondaryThreadId, primaryThreadId, splitRatio,
+      activePane, lastThreadPane, itemCursorByPane, activeRegion, inspectorTab } = this.state;
+    this.preMaximized = { sidebarOpen, inspectorOpen, secondaryThreadId, primaryThreadId, splitRatio,
+      activePane, lastThreadPane, itemCursorByPane, activeRegion, inspectorTab };
+    this.setThreadLayout({
+      maximized: true, sidebarOpen: false, inspectorOpen: false,
+      primaryThreadId: this.getFocusedThreadId(), secondaryThreadId: null,
+      ...this.focusPatch("primary", activePane === lastThreadPane ? activeRegion : "transcript"),
+    });
+  }
+
+  openThread(threadId: string, options?: { split?: boolean; focus?: boolean }): void {
+    const { primaryThreadId, secondaryThreadId, lastThreadPane } = this.state;
+    const existing = threadId === primaryThreadId ? "primary" : threadId === secondaryThreadId ? "secondary" : null;
+    const opposite = lastThreadPane === "primary" ? "secondary" : "primary";
+    const pane = existing ?? (options?.split && primaryThreadId ? opposite : lastThreadPane);
+    this.setThreadLayout({
+      ...(pane === "primary" ? { primaryThreadId: threadId } : { secondaryThreadId: threadId }),
+      ...(options?.focus !== false && this.focusPatch(pane)),
+    });
     void this.loadThreadFamily(threadId);
     void this.backend?.updateThread(threadId, { type: "visit" }).catch(() => {});
   }
@@ -1448,61 +1688,70 @@ class WorkspaceStore {
   splitVertical(): void {
     const { threads, primaryThreadId, secondaryThreadId } = this.state;
     if (secondaryThreadId) {
-      this.setState({ activePane: "secondary" });
+      this.focusPane("secondary");
       return;
     }
-    const candidate = threads.find((t) => t.id !== primaryThreadId) ?? threads[0];
-    if (!candidate) {
+    const candidate = threads.find((t) => t.id !== primaryThreadId);
+    if (!candidate || !primaryThreadId) {
       this.pushToast("No second thread available to split", "warning");
       return;
     }
-    this.setState((prev) => {
-      writeHashRoute(prev.primaryThreadId, candidate.id);
-      const narrow = typeof window !== "undefined" && window.innerWidth < 1040;
-      return {
-        ...prev,
-        secondaryThreadId: candidate.id,
-        sidebarOpen: narrow ? false : prev.sidebarOpen,
-        activePane: "secondary",
-        lastThreadPane: "secondary",
-      };
+    const narrow = typeof window !== "undefined" && window.innerWidth < 1040;
+    this.setThreadLayout({
+      secondaryThreadId: candidate.id,
+      ...(narrow && { sidebarOpen: false }),
+      ...this.focusPatch("secondary"),
     });
-    this.syncThreadSubscriptions();
   }
 
   closeSplit(): void {
-    const { secondaryThreadId, activePane, inspectorOpen } = this.state;
-    if (activePane === "inspector" && inspectorOpen) {
-      this.setState({ inspectorOpen: false, activePane: this.state.lastThreadPane });
+    this.closePane(this.state.activePane);
+  }
+
+  closePane(pane: PaneId): void {
+    const { secondaryThreadId, lastThreadPane } = this.state;
+    if (pane === "sidebar" || pane === "inspector") {
+      this.setState({
+        ...(pane === "sidebar" ? { sidebarOpen: false } : { inspectorOpen: false }),
+        ...this.focusPatch(lastThreadPane),
+      });
       return;
     }
-    if (secondaryThreadId) {
-      this.setState((prev) => {
-        const nextPrimary = activePane === "primary" ? prev.secondaryThreadId : prev.primaryThreadId;
-        writeHashRoute(nextPrimary, null);
-        return {
-          ...prev,
-          primaryThreadId: nextPrimary,
-          secondaryThreadId: null,
-          activePane: "primary",
-          lastThreadPane: "primary",
-        };
-      });
-      this.syncThreadSubscriptions();
-    } else if (inspectorOpen) {
-      this.setState({ inspectorOpen: false, activePane: "primary" });
+    if (!secondaryThreadId) {
+      if (pane === "primary") this.pushToast("Only one thread pane");
+      return;
     }
+    this.setThreadLayout({
+      ...(pane === "primary" && { primaryThreadId: secondaryThreadId }),
+      secondaryThreadId: null,
+      ...this.focusPatch("primary"),
+    });
   }
 
   toggleZenMode(): void {
     this.setState((prev) => {
-      const nextZen = !prev.zenMode;
+      if (!prev.zenMode) {
+        this.preZenState = {
+          sidebarOpen: prev.sidebarOpen,
+          inspectorOpen: prev.inspectorOpen,
+          activePane: prev.activePane,
+        };
+        return {
+          ...prev,
+          zenMode: true,
+          sidebarOpen: false,
+          inspectorOpen: false,
+          activePane: prev.lastThreadPane,
+        };
+      }
+      const restore = this.preZenState;
+      this.preZenState = null;
       return {
         ...prev,
-        zenMode: nextZen,
-        sidebarOpen: nextZen ? false : true,
-        inspectorOpen: nextZen ? false : prev.inspectorOpen,
-        activePane: "primary",
+        zenMode: false,
+        sidebarOpen: restore?.sidebarOpen ?? true,
+        inspectorOpen: restore?.inspectorOpen ?? prev.inspectorOpen,
+        activePane: restore?.activePane ?? prev.lastThreadPane,
       };
     });
   }
@@ -1525,7 +1774,10 @@ class WorkspaceStore {
     const backend = this.backend;
     if (!backend) return;
     const serverConfig = await backend.getServerConfig(true);
-    if (this.backend === backend) this.setState({serverConfig});
+    if (this.backend === backend) {
+      this.serverConfigRev += 1;
+      this.setState({ serverConfig });
+    }
   }
 
   async setThreadGroupsEnabled(enabled: boolean): Promise<void> {
@@ -1536,10 +1788,15 @@ class WorkspaceStore {
     }
     try {
       await backend.updateServerSettings({ threadGroupsEnabled: enabled });
+      if (this.backend !== backend) return;
       const serverConfig = await backend.getServerConfig(true);
-      if (this.backend === backend) this.setState({ serverConfig });
+      if (this.backend === backend) {
+        this.serverConfigRev += 1;
+        this.setState({ serverConfig });
+      }
       this.pushToast(enabled ? "Thread groups enabled" : "Thread groups disabled", "success");
     } catch (err) {
+      if (this.backend !== backend) return;
       this.pushToast(
         `Could not update Thread groups: ${err instanceof Error ? err.message : String(err)}`,
         "error",
@@ -1661,7 +1918,7 @@ class WorkspaceStore {
           inspectorTab: tab,
           sidebarOpen: !closing && narrow ? false : prev.sidebarOpen,
           zenMode: false,
-          activePane: !closing ? "inspector" : prev.lastThreadPane,
+          activePane: !closing ? "inspector" : prev.activePane === "inspector" ? prev.lastThreadPane : prev.activePane,
           focusTerminalNonce: !closing && tab === "terminal" ? prev.focusTerminalNonce + 1 : prev.focusTerminalNonce,
         };
       }
@@ -1670,7 +1927,7 @@ class WorkspaceStore {
         ...prev,
         inspectorOpen: nextOpen,
         sidebarOpen: nextOpen && narrow ? false : prev.sidebarOpen,
-        activePane: nextOpen ? "inspector" : prev.lastThreadPane,
+        activePane: nextOpen ? "inspector" : prev.activePane === "inspector" ? prev.lastThreadPane : prev.activePane,
       };
     });
   }
@@ -1681,6 +1938,7 @@ class WorkspaceStore {
       ...prev,
       inspectorTab,
       inspectorOpen: true,
+      zenMode: false,
       inspectorCursor: 0,
       sidebarOpen: narrow ? false : prev.sidebarOpen,
       focusTerminalNonce: inspectorTab === "terminal" ? prev.focusTerminalNonce + 1 : prev.focusTerminalNonce,
@@ -1717,6 +1975,7 @@ class WorkspaceStore {
       inspectorTab: "files",
       inspectorFilesMode: "tree",
       inspectorFileToOpen: relativePath,
+      fileToOpenNonce: prev.fileToOpenNonce + 1,
       sidebarOpen: narrow ? false : prev.sidebarOpen,
       activePane: "inspector",
     }));
@@ -1806,17 +2065,28 @@ class WorkspaceStore {
     }));
   }
 
-  async loadThreadFamily(threadId: string | null): Promise<void> {
+  loadThreadFamily(threadId: string | null): Promise<void> {
     const backend = this.backend;
-    if (!backend?.getThreadFamily || !threadId) return;
-    try {
-      const family = await backend.getThreadFamily(threadId);
-      if (this.backend !== backend) return;
-      this.setState((prev) => ({
-        ...prev,
-        threadFamilies: { ...prev.threadFamilies, [threadId]: family },
-      }));
-    } catch {}
+    if (!backend?.getThreadFamily || !threadId) return Promise.resolve();
+    const existing = this.inFlightFamilies.get(threadId);
+    if (existing) return existing;
+    const task = backend
+      .getThreadFamily(threadId)
+      .then((family) => {
+        if (this.backend !== backend) return;
+        this.setState((prev) => ({
+          ...prev,
+          threadFamilies: { ...prev.threadFamilies, [threadId]: family },
+        }));
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (this.inFlightFamilies.get(threadId) === task) {
+          this.inFlightFamilies.delete(threadId);
+        }
+      });
+    this.inFlightFamilies.set(threadId, task);
+    return task;
   }
 
   getThreadById(threadId: string | null): ThreadShell | null {
@@ -1844,6 +2114,7 @@ class WorkspaceStore {
     const backend = this.backend;
     if (!backend) return null;
     const full = await backend.getTurnItem(threadId, itemId).catch(() => null);
+    if (this.backend !== backend) return null;
     if (full) {
       this.handleThreadEvent(threadId, { kind: "item.upserted", item: full });
     }
@@ -1927,8 +2198,10 @@ class WorkspaceStore {
     this.patchThreadLocal(threadId, { snoozedUntil, snoozedAt: new Date().toISOString() });
     try {
       await backend.snoozeThread(threadId, snoozedUntil);
+      if (this.backend !== backend) return;
       this.pushToast("Thread snoozed", "success");
     } catch (err) {
+      if (this.backend !== backend) return;
       if (prevPatch) this.patchThreadLocal(threadId, prevPatch);
       this.pushToast(`Snooze failed: ${err instanceof Error ? err.message : String(err)}`, "error");
     }
@@ -1942,8 +2215,10 @@ class WorkspaceStore {
     this.patchThreadLocal(threadId, { snoozedUntil: null, snoozedAt: null });
     try {
       await backend.unsnoozeThread(threadId);
+      if (this.backend !== backend) return;
       this.pushToast("Thread woken up", "success");
     } catch (err) {
+      if (this.backend !== backend) return;
       if (prevPatch) this.patchThreadLocal(threadId, prevPatch);
       this.pushToast(`Unsnooze failed: ${err instanceof Error ? err.message : String(err)}`, "error");
     }
@@ -1957,8 +2232,10 @@ class WorkspaceStore {
     this.patchThreadLocal(threadId, { autoSettleDisabledAt: enabled ? null : new Date().toISOString() });
     try {
       await backend.setAutoSettle(threadId, enabled);
+      if (this.backend !== backend) return;
       this.pushToast(enabled ? "Auto-settle enabled" : "Auto-settle paused", "success");
     } catch (err) {
+      if (this.backend !== backend) return;
       this.patchThreadLocal(threadId, { autoSettleDisabledAt: prevVal });
       this.pushToast(`Auto-settle update failed: ${err instanceof Error ? err.message : String(err)}`, "error");
     }
@@ -1977,6 +2254,7 @@ class WorkspaceStore {
     try {
       await backend.setThreadTag(threadId, clean, tagged);
     } catch (err) {
+      if (this.backend !== backend) return;
       this.patchThreadLocal(threadId, { tags: prevTags });
       this.pushToast(`Tag update failed: ${err instanceof Error ? err.message : String(err)}`, "error");
     }
@@ -2087,18 +2365,28 @@ class WorkspaceStore {
     }
   }
 
-  async moveThreadWorkspace(threadId: string, target: ThreadWorkspaceDestination): Promise<void> {
+  async browseFilesystem(partialPath: string, cwd?: string) {
+    return this.backend?.browseFilesystem?.(partialPath, cwd);
+  }
+
+  async moveThreadWorkspace(threadId: string, target: ThreadWorkspaceDestination): Promise<MutationResult> {
     const backend = this.backend;
-    if (!backend?.moveThreadWorkspace) return;
+    if (!backend?.moveThreadWorkspace) return { ok: false, error: "Moving threads is unavailable" };
     try {
       const moved = await backend.moveThreadWorkspace(threadId, target);
-      if (this.backend !== backend) return;
-      if (moved.projectId) {
-        this.patchThreadLocal(threadId, { projectId: moved.projectId, worktreePath: null });
+      if (this.backend !== backend) return { ok: false, error: "Connection changed" };
+      if (moved.projectId || moved.cwd) {
+        this.patchThreadLocal(threadId, {
+          ...(moved.projectId && { projectId: moved.projectId }),
+          worktreePath: moved.cwd || null,
+        });
       }
       this.pushToast("Moved thread workspace", "success");
+      return { ok: true };
     } catch (err) {
-      this.pushToast(`Move workspace failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+      const error = err instanceof Error ? err.message : String(err);
+      this.pushToast(`Move workspace failed: ${error}`, "error");
+      return { ok: false, error };
     }
   }
 
@@ -2136,9 +2424,14 @@ class WorkspaceStore {
     }
   }
 
-  requestEditQueuedRun(threadId: string, runId: string): void {
+  requestEditQueuedRun(threadId: string, runId: string, paneId?: PaneId): void {
     this.setState({
-      editQueuedRequest: { threadId, runId, nonce: ++this.injectionNonce },
+      editQueuedRequest: {
+        threadId,
+        runId,
+        nonce: ++this.injectionNonce,
+        ...(paneId ? { paneId } : {}),
+      },
     });
   }
 
@@ -2210,11 +2503,12 @@ class WorkspaceStore {
     decision: ApprovalDecision,
     feedback?: string,
     answers?: Record<string, string | ReadonlyArray<string>>,
+    filesByQuestion?: Record<string, readonly ChatAttachmentInput[]>,
   ): Promise<void> {
     const backend = this.backend;
     if (!backend) return;
     try {
-      await backend.respondToRequest(threadId, requestId, decision, feedback, answers);
+      await backend.respondToRequest(threadId, requestId, decision, feedback, answers, filesByQuestion);
       const outcome = decision === "decline" ? "Declined" : decision === "cancel" ? "Cancelled" : "Approved";
       this.pushToast(answers ? "Submitted answer" : outcome, "success");
     } catch (err) {
@@ -2280,13 +2574,19 @@ class WorkspaceStore {
     this.setState({ focusComposerRequest: null });
   }
 
-  toggleVoice(threadId?: string): void {
+  toggleVoice(threadId?: string, paneId?: PaneId): void {
     const targetId = threadId ?? this.getFocusedThreadId();
     if (!targetId) {
       this.pushToast("Open a thread to use voice dictation", "warning");
       return;
     }
-    this.setState({ voiceToggleRequest: { threadId: targetId, nonce: ++this.injectionNonce } });
+    this.setState({
+      voiceToggleRequest: {
+        threadId: targetId,
+        nonce: ++this.injectionNonce,
+        ...(paneId ? { paneId } : {}),
+      },
+    });
   }
 
   clearVoiceToggleRequest(nonce: number): void {
@@ -2331,23 +2631,35 @@ class WorkspaceStore {
     const backend = this.backend;
     if (!backend) return;
     // Wait briefly for PTY attachment on freshly opened terminal drawer
-    setTimeout(() => {
+    const timer = setTimeout(() => {
+      this.scriptTimers.delete(timer);
+      if (this.backend !== backend) return;
       void backend.writeTerminal(threadId, `${script.command}\r`).catch((err) => {
+        if (this.backend !== backend) return;
         this.pushToast(`Script error: ${err instanceof Error ? err.message : String(err)}`, "error");
       });
     }, 350);
+    this.scriptTimers.add(timer);
     this.pushToast(`Running "${script.name}"`, "info");
   }
 
-  async deleteThread(threadId: string): Promise<void> {
+  requestDeleteThread(threadId: string): void {
+    this.setState({ activeModal: "delete-thread", deleteTargetThreadId: threadId, modalTargetThreadId: threadId });
+  }
+
+  async deleteThread(threadId: string): Promise<MutationResult> {
     const backend = this.backend;
-    if (!backend) return;
+    if (!backend) return { ok: false, error: "Not connected" };
     try {
       await backend.deleteThread(threadId);
-      if (this.backend === backend) this.removeThread(threadId);
+      if (this.backend !== backend) return { ok: false, error: "Connection changed" };
+      this.removeThread(threadId);
       this.pushToast("Deleted thread", "info");
+      return { ok: true };
     } catch (err) {
-      this.pushToast(`Delete failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+      const error = err instanceof Error ? err.message : String(err);
+      this.pushToast(`Delete failed: ${error}`, "error");
+      return { ok: false, error };
     }
   }
 

@@ -108,4 +108,69 @@ describe("EffectRpcSocket", () => {
     expect(JSON.parse(ws.sent[2]!)).toEqual({ _tag: "Interrupt", requestId: "1" });
     client.close();
   });
+
+  it("stops delivering remaining chunk values after unsubscribe inside handler", async () => {
+    const client = new EffectRpcSocket("ws://127.0.0.1:3773/ws");
+    const connecting = client.connect();
+    const ws = MockWebSocket.instances[0]!;
+    ws.open();
+    await connecting;
+
+    const received: number[] = [];
+    let unsub: (() => void) | undefined;
+    unsub = client.subscribe<number>("stream", {}, (item) => {
+      received.push(item);
+      if (item === 1) unsub?.();
+    });
+
+    ws.receive({ _tag: "Chunk", requestId: "1", values: [1, 2, 3] });
+    expect(received).toEqual([1]);
+    client.close();
+  });
+
+  it("gates onDisconnect on opened && !closed", async () => {
+    const onDisconnect = vi.fn();
+    const failed = new EffectRpcSocket("ws://127.0.0.1:3773/ws", { onDisconnect });
+    const connecting = failed.connect();
+    MockWebSocket.instances[0]!.close(1006, "refused");
+    await expect(connecting).rejects.toThrow("refused");
+    expect(onDisconnect).not.toHaveBeenCalled();
+
+    const ok = new EffectRpcSocket("ws://127.0.0.1:3773/ws", { onDisconnect });
+    const connecting2 = ok.connect();
+    const ws2 = MockWebSocket.instances[1]!;
+    ws2.open();
+    await connecting2;
+    ws2.close(1006, "dropped");
+    expect(onDisconnect).toHaveBeenCalledWith("dropped");
+  });
+
+  it("closes a half-open socket when no inbound frame arrives after Ping", async () => {
+    vi.useFakeTimers();
+    try {
+      const client = new EffectRpcSocket("ws://127.0.0.1:3773/ws");
+      const connecting = client.connect();
+      const ws = MockWebSocket.instances[0]!;
+      ws.open();
+      await connecting;
+
+      // 5s idle triggers first Ping.
+      vi.advanceTimersByTime(5_000);
+      expect(JSON.parse(ws.sent[0]!)).toEqual({ _tag: "Ping" });
+      expect(ws.readyState).toBe(MockWebSocket.OPEN);
+
+      // Inbound Pong resets the liveness window.
+      vi.advanceTimersByTime(15_000);
+      ws.receive({ _tag: "Pong" });
+      vi.advanceTimersByTime(15_000);
+      expect(ws.readyState).toBe(MockWebSocket.OPEN);
+
+      // 20s after the next Ping without inbound traffic closes the socket.
+      vi.advanceTimersByTime(15_000);
+      expect(ws.readyState).toBe(MockWebSocket.CLOSED);
+      client.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

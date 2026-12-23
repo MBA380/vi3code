@@ -5,9 +5,11 @@ import {
   AlertCircle,
   Archive,
   BellOff,
+  Bot,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  CircleDashed,
   Clock,
   ExternalLink,
   FolderGit2,
@@ -31,13 +33,16 @@ import {
   SplitSquareHorizontal,
   SquarePen,
   Tag,
+  Trash2,
   Ungroup,
 } from "lucide-react";
 import { orderKeyForTimestamp, orderKeysBetween } from "../protocol/orderKeys";
 import { getThreadGroupTint } from "../protocol/threadGroups";
 import type { OlderSettledThreadsInfo, ProjectShell, ThreadGroup, ThreadShell } from "../protocol/types";
-import { SIDEBAR_FILTERS, isThreadAttention, isThreadRunning, workspaceStore } from "../state/store";
+import { SIDEBAR_FILTERS, isThreadAttention, isThreadRunning, useWorkspaceSelector, workspaceStore } from "../state/store";
+import { getProjectMonogram, isScratchProject, resolveModelDisplay } from "../utils/display";
 import type { SidebarFilter, SidebarViewMode } from "../vim/types";
+import { ProviderGlyph } from "./ProviderGlyph";
 import { ThreadGroupBadgeIcon } from "./ThreadGroupBadgeIcon";
 
 export type SidebarSection = "pinned" | "active" | "working" | "snoozed" | "settled" | "archived" | "tree";
@@ -89,9 +94,19 @@ export function isListedSidebarThread(thread: ThreadShell): boolean {
   return true;
 }
 
+export function getThreadBackgroundCount(thread: ThreadShell): number {
+  return Math.max(thread.pendingBackgroundTasks?.length ?? 0, thread.runningSubagentCount ?? 0);
+}
+
+export function isThreadWaitingOnChildren(thread: ThreadShell): boolean {
+  return getThreadBackgroundCount(thread) > 0 && !thread.pendingRuntimeRequest;
+}
+
 /** Matches upstream `isThreadWorking` (`threadInbox.ts`): running and NOT waiting on user input/approval. */
 export function isSidebarWorkingThread(thread: ThreadShell): boolean {
-  if (thread.pendingRuntimeRequest || thread.status === "waiting") return false;
+  if (thread.pendingRuntimeRequest) return false;
+  if (isThreadWaitingOnChildren(thread)) return true;
+  if (thread.status === "waiting") return false;
   return isThreadRunning(thread);
 }
 
@@ -538,38 +553,50 @@ const WorkingElapsed: React.FC<{ readonly thread: ThreadShell }> = ({ thread }) 
   return <>{formatWorkingElapsed(thread, now)}</>;
 };
 
-const MONOGRAM_COLORS = [
-  "bg-amber-500/20 text-amber-300 border-amber-500/30",
-  "bg-purple-500/20 text-purple-300 border-purple-500/30",
-  "bg-sky-500/20 text-sky-300 border-sky-500/30",
-  "bg-emerald-500/20 text-emerald-300 border-emerald-500/30",
-  "bg-rose-500/20 text-rose-300 border-rose-500/30",
-];
+function formatWaitingElapsed(thread: ThreadShell, nowMs: number): string {
+  const start =
+    parseMs(thread.pendingBackgroundTasks?.[0]?.startedAt) ||
+    parseMs(thread.activityRunStartedAt) ||
+    parseMs(thread.latestRunStartedAt) ||
+    parseMs(thread.latestRunRequestedAt) ||
+    parseMs(thread.updatedAt);
+  if (!start) return "…";
+  return formatRelativeAge(start, nowMs) || "1s";
+}
+
+const WaitingElapsed: React.FC<{ readonly thread: ThreadShell }> = ({ thread }) => {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const tick = () => {
+      if (!document.hidden) setNow(Date.now());
+    };
+    const interval = setInterval(tick, 10_000);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, []);
+  return <>{formatWaitingElapsed(thread, now)}</>;
+};
 
 function projectMonogram(project: ProjectShell | undefined): {
   letters: string;
   title: string;
   isScratch: boolean;
-  tone: string;
+  style?: React.CSSProperties;
 } {
-  const title = project?.title?.trim() ?? "";
-  const isScratch =
-    !title ||
-    title.toLowerCase() === "scratch" ||
-    title.toLowerCase() === "no project" ||
-    project?.workspaceRoot?.includes("/.t3/scratch");
-  if (isScratch) {
-    return { letters: "", title: "No project", isScratch: true, tone: "" };
+  if (isScratchProject(project)) {
+    return { letters: "", title: "No project", isScratch: true };
   }
-  const words = title.split(/[\s_-]+/).filter(Boolean);
-  const letters =
-    words.length >= 2
-      ? `${words[0]![0]}${words[1]![0]}`.toUpperCase()
-      : title.slice(0, 2).toUpperCase();
-  let hash = 0;
-  for (let i = 0; i < title.length; i++) hash = (hash * 31 + title.charCodeAt(i)) | 0;
-  const tone = MONOGRAM_COLORS[Math.abs(hash) % MONOGRAM_COLORS.length]!;
-  return { letters, title, isScratch: false, tone };
+  const title = project!.title.trim();
+  const mono = getProjectMonogram(project);
+  return {
+    letters: mono.initials,
+    title,
+    isScratch: false,
+    style: { backgroundColor: mono.bg, color: mono.fg, borderColor: mono.border },
+  };
 }
 
 const filterLabels: Record<SidebarFilter, string> = {
@@ -647,8 +674,10 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   loadingOlderSettled = false,
   onToggleSnoozedShelf,
 }) => {
+  const providers = useWorkspaceSelector((s) => s.serverConfig?.providers);
   const remainingOlderSettled = (olderSettled?.counts ?? []).reduce((sum, c) => sum + c.count, 0);
   const asideRef = React.useRef<HTMLElement | null>(null);
+  const contextMenuRef = React.useRef<HTMLDivElement | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [contextMenu, setContextMenu] = useState<SidebarContextMenuState>(null);
   const [selectedIds, setSelectedIds] = useState<ReadonlyArray<string>>([]);
@@ -712,6 +741,24 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         e.preventDefault();
         e.stopPropagation();
         close();
+        return;
+      }
+      if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "j" || e.key === "k") {
+        const menu = contextMenuRef.current;
+        if (!menu) return;
+        const items = Array.from(menu.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])'));
+        if (items.length === 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const pos = items.indexOf(document.activeElement as HTMLElement);
+        const down = e.key === "ArrowDown" || e.key === "j";
+        const nextIdx =
+          pos < 0
+            ? down
+              ? 0
+              : items.length - 1
+            : (pos + (down ? 1 : -1) + items.length) % items.length;
+        items[nextIdx]?.focus();
       }
     };
     window.addEventListener("pointerdown", close);
@@ -722,6 +769,16 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("resize", close);
     };
+  }, [contextMenu]);
+
+  React.useLayoutEffect(() => {
+    if (!contextMenu) return;
+    const el = contextMenuRef.current;
+    if (!el) return;
+    const left = Math.max(8, Math.min(contextMenu.x, window.innerWidth - el.offsetWidth - 8));
+    const top = Math.max(8, Math.min(contextMenu.y, window.innerHeight - el.offsetHeight - 8));
+    el.style.left = `${left}px`;
+    el.style.top = `${top}px`;
   }, [contextMenu]);
 
   const executeDrop = (drag: SidebarDragState, target: Exclude<SidebarDropTarget, null>) => {
@@ -744,10 +801,22 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
 
     const section: "pinned" | "active" =
       target.kind === "group" ? target.section : target.targetSection;
-    const sectionRows = visibleThreadRows.filter(
-      (r) => r.section === section && !dragIdSet.has(r.thread.id),
-    );
-    const remaining = sectionRows.map((r) => r.thread);
+    // Include hidden members of collapsed groups so drops near/onto a collapsed group keep exact section ordering.
+    const remaining: ThreadShell[] = [];
+    const seenIds = new Set<string>();
+    for (const r of rows) {
+      if (r.kind === "group" && r.section === section) {
+        for (const m of r.members) {
+          if (dragIdSet.has(m.id) || seenIds.has(m.id)) continue;
+          seenIds.add(m.id);
+          remaining.push(m);
+        }
+      } else if (r.kind === "thread" && r.section === section) {
+        if (dragIdSet.has(r.thread.id) || seenIds.has(r.thread.id)) continue;
+        seenIds.add(r.thread.id);
+        remaining.push(r.thread);
+      }
+    }
 
     // Ensure deterministic keys in pinned section when some pinned threads lack pinOrderKey
     let backfillKeys: Array<{ threadId: string; orderKey: string }> | undefined;
@@ -997,12 +1066,17 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     const isPrimary = thread.id === primaryThreadId;
     const isSecondary = thread.id === secondaryThreadId;
     const working = isSidebarWorkingThread(thread);
-    const waiting = Boolean(thread.pendingRuntimeRequest || thread.status === "waiting");
+    const bgCount = getThreadBackgroundCount(thread);
+    const waitingOnChildren = bgCount > 0 && !thread.pendingRuntimeRequest;
+    const waiting = Boolean(thread.pendingRuntimeRequest || (thread.status === "waiting" && !waitingOnChildren));
     const attention = isThreadAttention(thread);
     const snoozed = isThreadSnoozed(thread, nowMs);
     const settled = Boolean(thread.settledAt);
     const tags = thread.tags ?? [];
     const mono = projectMonogram(row.project);
+    const modelDisplay = thread.modelSelection
+      ? resolveModelDisplay(thread.modelSelection, providers)
+      : null;
     const pr = thread.linkedPullRequest ?? thread.branchPullRequest;
     const ageMs = settled ? settledTimestampMs(thread) : activeReturnMs(thread);
     const ageText = formatRelativeAge(ageMs, nowMs);
@@ -1182,7 +1256,8 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             <span className="w-4 h-4 rounded border border-dashed border-[var(--text-muted)]/50 inline-block shrink-0" />
           ) : (
             <span
-              className={`w-4 h-4 rounded border text-[9px] font-mono font-bold inline-flex items-center justify-center shrink-0 ${mono.tone}`}
+              style={mono.style}
+              className="w-4 h-4 rounded border text-[9px] font-mono font-bold inline-flex items-center justify-center shrink-0"
             >
               {mono.letters}
             </span>
@@ -1206,6 +1281,11 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                 >
                   Wake
                 </button>
+              </span>
+            ) : waitingOnChildren ? (
+              <span className="inline-flex items-center gap-1 text-[var(--text-secondary)]">
+                <CircleDashed size={12} aria-label="Waiting on subagents" className="shrink-0" />
+                <span>Waiting <WaitingElapsed thread={thread} /></span>
               </span>
             ) : working ? (
               <span className="inline-flex items-center gap-1 text-[var(--accent)]">
@@ -1288,7 +1368,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
               {pr.number ? `#${pr.number}` : "PR"}
             </span>
           )}
-          <div className="ml-auto flex items-center gap-1 shrink-0">
+          <div className="ml-auto flex items-center gap-1.5 shrink-0">
             {isPrimary && secondaryThreadId && (
               <span className="px-1 rounded bg-[var(--accent-soft)] text-[var(--accent)] text-[9px] font-bold">
                 P1
@@ -1299,6 +1379,25 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                 P2
               </span>
             )}
+            {bgCount > 0 && (
+              <span
+                title={`${bgCount} running background ${bgCount === 1 ? "task" : "tasks"}`}
+                className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-[var(--bg-status)] border border-[var(--border)] text-[10px] font-mono text-[var(--text-secondary)]"
+              >
+                <Bot size={11} className="shrink-0 opacity-85" />
+                <span>{bgCount}</span>
+              </span>
+            )}
+            {modelDisplay && (
+              <span title={modelDisplay.modelLabel} className="inline-flex items-center shrink-0 opacity-85">
+                <ProviderGlyph
+                  providerId={modelDisplay.providerId}
+                  driverKind={modelDisplay.driverKind}
+                  label={modelDisplay.providerLabel}
+                  size={12}
+                />
+              </span>
+            )}
             {section === "settled" && (
               <CheckCircle2 className="w-3 h-3 text-[var(--text-muted)]/70" />
             )}
@@ -1306,7 +1405,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         </div>
 
         {/* Hover quick actions */}
-        <div className="invisible group-hover:visible absolute right-2 bottom-1.5 flex items-center gap-1 transition-opacity">
+        <div className="opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto absolute right-2 bottom-1.5 flex items-center gap-1 rounded-md bg-[var(--bg-elevated)]/95 p-0.5 transition-opacity">
           {threadGroupsEnabled && (
             <button
               type="button"
@@ -1334,6 +1433,19 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           >
             <Archive size={11} />
           </button>
+          {thread.archivedAt && (
+            <button
+              type="button"
+              title="Delete thread…"
+              onClick={(e) => {
+                e.stopPropagation();
+                workspaceStore.requestDeleteThread(thread.id);
+              }}
+              className="p-1 rounded-md bg-[var(--bg-status)] border border-[var(--border)] text-[var(--red)]/85 hover:text-[var(--red)] hover:bg-[var(--red-soft)] cursor-pointer"
+            >
+              <Trash2 size={11} />
+            </button>
+          )}
           <button
             type="button"
             title="Open in vertical split (v)"
@@ -1353,13 +1465,15 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   return (
     <aside
       ref={asideRef}
+      data-pane="sidebar"
+      data-active={active ? "true" : "false"}
       onClick={() => workspaceStore.setActivePane("sidebar")}
       className={`${
         overlay
           ? "absolute inset-y-0 z-30 shadow-2xl left-0 w-[min(86vw,320px)]"
           : "w-[244px] xl:w-[280px] max-w-[42vw]"
       } shrink-0 flex flex-col bg-[var(--bg-sidebar)] border-r transition-colors select-none ${
-        active ? "border-r-[var(--border-focus)]" : "border-r-[var(--border)]"
+        active ? "border-r-[var(--border-focus)]/70" : "border-r-[var(--border)]"
       }`}
     >
       {/* Top Bar — matches T3 Code's 52px titlebar overlay + clickable Search / Filter / New Thread */}
@@ -1665,7 +1779,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       )}
 
       {/* Bottom Utility Bar — Settings/Connection, Branches, Add Project, Archived */}
-      <div className="h-10 px-2.5 border-t border-[var(--border)] flex items-center gap-1 text-[var(--text-muted)] shrink-0">
+      <div className="h-10 min-w-0 overflow-hidden px-1.5 xl:px-2.5 border-t border-[var(--border)] flex items-center gap-0.5 xl:gap-1 text-[var(--text-muted)] shrink-0">
         <button
           type="button"
           title="Settings (Space ,)"
@@ -1691,11 +1805,9 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         <button
           type="button"
           title="Add Project (Space P)"
-          onClick={async (e) => {
+          onClick={(e) => {
             e.stopPropagation();
-            const picked = await window.desktopBridge?.pickFolder?.().catch(() => null);
-            if (picked) await workspaceStore.addProject(picked);
-            else workspaceStore.setActiveModal("add-project");
+            workspaceStore.setActiveModal("add-project");
           }}
           className="p-1.5 rounded-md hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
         >
@@ -1719,16 +1831,16 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             e.stopPropagation();
             workspaceStore.setSidebarFilter(filter === "archived" ? "all" : "archived");
           }}
-          className={`ml-auto px-2 py-1 rounded-md font-mono text-[10.5px] cursor-pointer transition-colors flex items-center gap-1 ${
+          className={`ml-auto shrink-0 px-1.5 xl:px-2 py-1 rounded-md font-mono text-[10.5px] cursor-pointer transition-colors flex items-center gap-1 ${
             filter === "archived"
               ? "bg-[var(--accent-soft)] text-[var(--accent)]"
               : "hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
           }`}
         >
           <Archive size={13} />
-          <span>Archive</span>
+          <span className="hidden xl:inline">Archive</span>
         </button>
-        <button title="Hide sidebar (Space e)" className="p-1.5 rounded-md hover:bg-[var(--bg-hover)]"
+        <button title="Hide sidebar (Space e)" className="shrink-0 p-1.5 rounded-md hover:bg-[var(--bg-hover)]"
           onClick={e => { e.stopPropagation(); workspaceStore.toggleSidebar(); }}>
           <PanelLeft size={15} />
         </button>
@@ -1737,11 +1849,12 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       {contextMenu &&
         createPortal(
           <div
+            ref={contextMenuRef}
             role="menu"
-            className="fixed z-[130] w-56 rounded-xl border border-[var(--border)] bg-[var(--bg-panel)] text-[var(--text-primary)] shadow-2xl p-1 text-[12.5px]"
+            className="fixed z-[130] w-56 max-h-[calc(100dvh-16px)] overflow-y-auto rounded-xl border border-[var(--border)] bg-[var(--bg-panel)] text-[var(--text-primary)] shadow-2xl p-1 text-[12.5px]"
             style={{
-              left: Math.min(contextMenu.x, Math.max(8, window.innerWidth - 232)),
-              top: Math.min(contextMenu.y, Math.max(8, window.innerHeight - 380)),
+              left: Math.max(8, Math.min(contextMenu.x, window.innerWidth - 232)),
+              top: Math.max(8, Math.min(contextMenu.y, window.innerHeight - 380)),
             }}
             onPointerDown={(e) => e.stopPropagation()}
           >
@@ -1861,6 +1974,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                           <button
                             key={preset}
                             type="button"
+                            role="menuitem"
                             title={`Snooze: ${title}`}
                             className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border)] text-[10.5px] font-mono text-[var(--text-secondary)] hover:text-[var(--accent)] hover:border-[var(--accent)] cursor-pointer"
                             onClick={() => {
@@ -1958,6 +2072,23 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                   <Archive size={13} />
                   <span>{allArchived ? "Restore" : "Archive"}{suffix}</span>
                 </button>
+                {!multi && (
+                  <>
+                    <div className="my-1 border-t border-[var(--border)]" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--red-soft)] cursor-pointer text-left text-[var(--red)]"
+                      onClick={() => {
+                        setContextMenu(null);
+                        workspaceStore.requestDeleteThread(single.id);
+                      }}
+                    >
+                      <Trash2 size={13} />
+                      <span>Delete thread…</span>
+                    </button>
+                  </>
+                )}
               </>
               );
             })() : (

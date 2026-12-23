@@ -37,7 +37,7 @@ export function suggestionRunId(thread: ThreadShell | null, projection?: ThreadP
   // The shell supplies those until live run events update the projection.
   const runs = projection.runs ?? [];
   let latest: ThreadRunRecord | undefined;
-  let latestEnd = -Infinity;
+  let latestEnd: number | null = null;
   let shellRun: ThreadRunRecord | undefined;
   let detailRun: ThreadRunRecord | undefined;
   for (const run of runs) {
@@ -53,8 +53,15 @@ export function suggestionRunId(thread: ThreadShell | null, projection?: ThreadP
     )
       return null;
     // A reordered queue can finish in a different order than it was created.
-    const end = run.completedAt ? Date.parse(run.completedAt) : Infinity;
-    if (!latest || end > latestEnd || (end === latestEnd && run.ordinal > latest.ordinal)) {
+    // Fall back to ordinal when completedAt is missing or invalid.
+    const parsedEnd = run.completedAt ? Date.parse(run.completedAt) : NaN;
+    const end = Number.isFinite(parsedEnd) ? parsedEnd : null;
+    if (
+      !latest ||
+      (end !== null && latestEnd !== null
+        ? end > latestEnd || (end === latestEnd && run.ordinal > latest.ordinal)
+        : run.ordinal > latest.ordinal)
+    ) {
       latest = run;
       latestEnd = end;
     }

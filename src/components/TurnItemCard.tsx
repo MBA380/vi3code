@@ -25,9 +25,14 @@ import {
   CircleAlert,
   Copy,
   ClipboardList,
+  Download,
+  FileAudio,
   FileCode2,
   FileSearch,
+  FileText,
+  Film,
   Globe,
+  Image as ImageIcon,
   Info,
   LoaderCircle,
   RotateCcw,
@@ -163,6 +168,158 @@ function AssetImage({
   );
 }
 
+function formatAttachmentSize(bytes?: number): string | null {
+  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes <= 0) return null;
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+}
+
+function directAttachmentUrl(a: TurnItemAttachment): string | undefined {
+  return (
+    a.url ||
+    a.dataUrl ||
+    (a.path && /^(https?:|data:|blob:)/i.test(a.path) ? a.path : undefined)
+  );
+}
+
+function useResolvedAttachmentUrl(a: TurnItemAttachment): string | null | undefined {
+  const fallback = directAttachmentUrl(a);
+  const [url, setUrl] = React.useState<string | null | undefined>(fallback);
+  const attachmentId = a.id;
+  const fileName = a.name;
+  const mimeType = a.mimeType;
+  React.useEffect(() => {
+    if (!attachmentId) {
+      setUrl(fallback ?? null);
+      return;
+    }
+    let active = true;
+    setUrl(fallback);
+    const request = workspaceStore.getBackend()?.createAssetUrl({
+      _tag: "attachment",
+      attachmentId,
+      fileName,
+      mimeType,
+      disposition: "inline",
+    });
+    void Promise.resolve(request)
+      .catch(() => null)
+      .then((src) => {
+        if (!active) return;
+        setUrl(src || fallback || null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [attachmentId, fileName, mimeType, fallback]);
+  return url;
+}
+
+function AssetVideo({ attachment }: { attachment: TurnItemAttachment }) {
+  const url = useResolvedAttachmentUrl(attachment);
+  const title = attachment.name || attachment.path || "Video";
+  const sizeLabel = formatAttachmentSize(attachment.sizeBytes);
+  if (!url) {
+    return (
+      <span className="inline-flex items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--bg-panel)] px-3 py-2 text-xs text-[var(--text-secondary)]">
+        <Film size={14} className="shrink-0 text-[var(--accent)]" />
+        <span className="truncate max-w-[220px]">{title}</span>
+        <span className="text-[var(--text-muted)]">· {url === null ? "unavailable" : "loading…"}</span>
+      </span>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-1 max-w-full">
+      <video
+        controls
+        playsInline
+        preload="metadata"
+        src={url}
+        aria-label={title}
+        className="max-h-64 max-w-full rounded-xl border border-[var(--border)] bg-black/40"
+      />
+      <div className="flex items-center gap-1.5 px-1 text-[11px] text-[var(--text-muted)]">
+        <Film size={12} className="shrink-0" />
+        <span className="truncate max-w-[280px]">{title}</span>
+        {sizeLabel && <span className="shrink-0 font-mono">· {sizeLabel}</span>}
+      </div>
+    </div>
+  );
+}
+
+function AssetFileCard({ attachment }: { attachment: TurnItemAttachment }) {
+  const url = useResolvedAttachmentUrl(attachment);
+  const title = attachment.name || attachment.path || "Attachment";
+  const sizeLabel = formatAttachmentSize(attachment.sizeBytes);
+  const isVideo = attachment.mimeType?.startsWith("video/");
+  const Icon = isVideo ? Film : attachment.mimeType?.startsWith("audio/") ? FileAudio : FileText;
+  const content = (
+    <>
+      <Icon size={15} className="shrink-0 text-[var(--accent)]" />
+      <span className="min-w-0 flex-1 truncate font-medium text-[var(--text-primary)]">{title}</span>
+      {sizeLabel && <span className="shrink-0 font-mono text-[10.5px] text-[var(--text-muted)]">{sizeLabel}</span>}
+      {url && <Download size={12} className="shrink-0 text-[var(--text-muted)]" />}
+    </>
+  );
+  if (url) {
+    return (
+      <a
+        href={url}
+        target="_blank"
+        rel="noopener noreferrer"
+        download={attachment.name}
+        onClick={(e) => e.stopPropagation()}
+        className="inline-flex max-w-[300px] items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--bg-panel)] px-3 py-2 text-xs hover:border-[var(--accent)]/60 hover:bg-[var(--bg-hover)] transition-colors"
+      >
+        {content}
+      </a>
+    );
+  }
+  return (
+    <span className="inline-flex max-w-[300px] items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--bg-panel)] px-3 py-2 text-xs">
+      {content}
+    </span>
+  );
+}
+
+const INLINE_REF_RE = /\[(Image|File):\s*([^;\]]+?)(?:;\s*ref=[^\]]+)?\]/g;
+
+function renderUserMessageText(text: string): React.ReactNode {
+  if (!text || (!text.includes("[Image:") && !text.includes("[File:"))) return text;
+  const nodes: React.ReactNode[] = [];
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  INLINE_REF_RE.lastIndex = 0;
+  while ((match = INLINE_REF_RE.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      nodes.push(text.slice(lastIndex, match.index));
+    }
+    const kind = match[1];
+    const name = match[2]!.trim();
+    const ext = name.toLowerCase();
+    const isImg = kind === "Image" || /\.(png|jpe?g|gif|webp|svg|avif|bmp|ico)$/.test(ext);
+    const isVid = !isImg && /\.(mp4|mov|webm|mkv|avi|m4v)$/.test(ext);
+    const isAud = !isImg && !isVid && /\.(mp3|wav|m4a|ogg|flac|aac|opus)$/.test(ext);
+    const Icon = isImg ? ImageIcon : isVid ? Film : isAud ? FileAudio : FileText;
+    nodes.push(
+      <span
+        key={`ref-${match.index}`}
+        title={match[0]}
+        className="inline-flex items-center gap-1 align-middle mx-0.5 rounded-md border border-[var(--border)] bg-[var(--bg-panel)]/90 px-1.5 py-0.5 text-[12px] font-medium text-[var(--text-secondary)] max-w-[260px]"
+      >
+        <Icon size={12} className="shrink-0 text-[var(--accent)]" />
+        <span className="truncate">{name}</span>
+      </span>,
+    );
+    lastIndex = match.index + match[0].length;
+  }
+  if (nodes.length === 0) return text;
+  if (lastIndex < text.length) nodes.push(text.slice(lastIndex));
+  return nodes;
+}
+
 function AttachmentGallery({
   threadId,
   attachments,
@@ -175,23 +332,24 @@ function AttachmentGallery({
   const imageEntries = attachments
     .map((a, i) => ({ a, i, title: a.name || a.path || "Image" }))
     .filter(({ a }) => a.type === "image" || a.mimeType?.startsWith("image/"));
-  const galleryImages: LightboxImage[] = imageEntries
-    .map(({ a, i, title }) => {
-      const src =
-        resolvedUrls[i] ||
-        a.dataUrl ||
-        (a.path && /^(https?:|data:)/i.test(a.path) ? a.path : undefined);
-      return src ? { src, alt: title } : null;
-    })
-    .filter((entry): entry is LightboxImage => entry !== null);
+  const galleryImages: LightboxImage[] = [];
+  const lightboxIndexByAttachmentIdx = new Map<number, number>();
+  for (const { a, i, title } of imageEntries) {
+    const src = resolvedUrls[i] || directAttachmentUrl(a);
+    if (src) {
+      lightboxIndexByAttachmentIdx.set(i, galleryImages.length);
+      galleryImages.push({ src, alt: title });
+    }
+  }
 
   return (
     <div className="mt-2 flex flex-wrap gap-2">
       {attachments.map((a, i) => {
         if (a.mimeType?.startsWith("audio/")) return <AudioNote key={a.id ?? i} file={a}/>;
+        if (a.mimeType?.startsWith("video/")) return <AssetVideo key={a.id ?? i} attachment={a} />;
         const title = a.name || a.path || "Attachment";
         if (a.type === "image" || a.mimeType?.startsWith("image/")) {
-          const fallback = a.dataUrl || (a.path && /^(https?:|data:)/i.test(a.path) ? a.path : undefined);
+          const fallback = directAttachmentUrl(a);
           if (a.id)
             return (
               <AssetImage
@@ -209,9 +367,9 @@ function AttachmentGallery({
                   if (!src) return;
                   setResolvedUrls((prev) => (prev[i] === src ? prev : { ...prev, [i]: src }));
                 }}
-                onOpen={(src) => {
-                  const foundIdx = galleryImages.findIndex((img) => img.src === src);
-                  setLightboxIdx(foundIdx >= 0 ? foundIdx : 0);
+                onOpen={() => {
+                  const idx = lightboxIndexByAttachmentIdx.get(i);
+                  setLightboxIdx(idx !== undefined ? idx : 0);
                 }}
               />
             );
@@ -220,14 +378,7 @@ function AttachmentGallery({
               <Media key={i} threadId={threadId} src={a.path} alt={title} />
             );
         }
-        return (
-          <span
-            key={i}
-            className="rounded border border-[var(--border)] px-2 py-1 text-xs"
-          >
-            {title}
-          </span>
-        );
+        return <AssetFileCard key={a.id ?? i} attachment={a} />;
       })}
       {lightboxIdx !== null && galleryImages.length > 0 && (
         <ImageLightbox
@@ -260,10 +411,9 @@ function SecretRequest({
         return field ? [field.name, input.value] : null;
       }).filter((entry): entry is [string, string] => entry !== null),
     );
-    form.reset();
     setBusy(true);
     try {
-      await workspaceStore.answerSecretRequest(
+      const ok = await workspaceStore.answerSecretRequest(
         threadId,
         item.id,
         decline
@@ -272,6 +422,7 @@ function SecretRequest({
             ? { type: "save", values }
             : { type: "save", secret: values.secret },
       );
+      if (ok) form.reset();
     } finally {
       setBusy(false);
     }
@@ -442,7 +593,9 @@ const statusPill =
   "rounded-full bg-[var(--bg-elevated)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]";
 
 function renderDiffSnippet(diffStr: string) {
-  const lines = diffStr.split("\n").slice(0, 60);
+  const allLines = diffStr.split("\n");
+  const lines = allLines.slice(0, 60);
+  const remaining = allLines.length - lines.length;
   return (
     <pre className="mt-2 rounded bg-[var(--bg-status)] border border-[var(--border)] p-2.5 text-[11px] leading-relaxed font-mono overflow-x-auto">
       {lines.map((line, i) => {
@@ -460,6 +613,11 @@ function renderDiffSnippet(diffStr: string) {
           </span>
         );
       })}
+      {remaining > 0 && (
+        <span className="block pt-1 text-[var(--text-muted)] italic">
+          … {remaining} more lines — open Diff tab
+        </span>
+      )}
     </pre>
   );
 }
@@ -566,11 +724,11 @@ export const TurnItemCard: React.FC<TurnItemCardProps> = React.memo(function Tur
           <AudioNote file={item.attachments![0]!} />
         ) : (
           <div
-            className={`max-w-[82%] rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border)]/70 px-4 py-2.5 text-[14px] leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap break-words cursor-pointer transition-colors ${
+            className={`vi-user-bubble max-w-[82%] rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border)]/80 px-4 py-2.5 text-[14px] leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap break-words cursor-pointer transition-colors ${
               selected ? "ring-1 ring-[var(--border-focus)]" : ""
             }`}
           >
-            {item.text}
+            {renderUserMessageText(item.text)}
             {!!item.attachments?.length && (
               <AttachmentGallery
                 threadId={threadId}

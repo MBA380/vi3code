@@ -1,13 +1,19 @@
 import { inputDirection } from "../vim/navigation";
 import React, { useEffect, useRef, useState } from "react";
 import {
+  AlertCircle,
   ArrowLeft,
   Check,
+  ChevronDown,
+  ChevronRight,
   ChevronUp,
+  CornerLeftUp,
+  Folder,
   FolderGit2,
   FolderPlus,
   GitBranch,
   Keyboard,
+  LoaderCircle,
   Plug,
   Plus,
   RotateCcw,
@@ -15,11 +21,13 @@ import {
   Shield,
   Star,
   Tag,
+  Trash2,
   X,
 } from "lucide-react";
 import type {
   BranchRefInfo,
   ConnectionState,
+  FilesystemBrowseEntry,
   ModelSelection,
   ProjectShell,
   ProviderModelOption,
@@ -36,6 +44,7 @@ import { ProviderGlyph } from "./ProviderGlyph";
 export { ProviderGlyph };
 import { detectDesktopBootstrap } from "../protocol/t3Connection";
 import { RUNTIME_MODE_LABELS, loadSavedRemoteConfig, workspaceStore } from "../state/store";
+import { getProjectMonogram, isScratchProject } from "../utils/display";
 import { ALL_KEYBINDINGS_REFERENCE } from "../vim/keyEngine";
 
 interface ModalShellProps {
@@ -44,15 +53,27 @@ interface ModalShellProps {
   readonly onClose: () => void;
   readonly wide?: boolean;
   readonly helpKeys?: boolean;
+  readonly initialFocus?: "input" | "panel";
+  readonly onEscape?: () => boolean;
   readonly children: React.ReactNode;
 }
 
 interface ModalDialogProps extends Pick<ModalShellProps, "title" | "onClose" | "children"> {
   readonly className: string;
   readonly helpBody?: React.RefObject<HTMLDivElement | null>;
+  readonly initialFocus?: "input" | "panel";
+  readonly onEscape?: () => boolean;
 }
 
-const ModalDialog: React.FC<ModalDialogProps> = ({ title, onClose, children, className, helpBody }) => {
+const ModalDialog: React.FC<ModalDialogProps> = ({
+  title,
+  onClose,
+  children,
+  className,
+  helpBody,
+  initialFocus = "input",
+  onEscape,
+}) => {
   const panelRef = useRef<HTMLDivElement>(null);
   // Capture focus before React commits any autoFocus inputs.
   const previousFocusRef = useRef(document.activeElement as HTMLElement | null);
@@ -62,7 +83,7 @@ const ModalDialog: React.FC<ModalDialogProps> = ({ title, onClose, children, cla
       const panel = panelRef.current;
       if (panel && !panel.contains(document.activeElement)) {
         const field = panel.querySelector<HTMLElement>("input:not([disabled],[type=hidden]), textarea:not([disabled])");
-        (helpBody ? panel : field ?? panel).focus({ preventScroll: true });
+        (helpBody || initialFocus === "panel" ? panel : field ?? panel).focus({ preventScroll: true });
       }
     });
     return () => {
@@ -96,6 +117,7 @@ const ModalDialog: React.FC<ModalDialogProps> = ({ title, onClose, children, cla
       } else if (key === "Escape" || (event.ctrlKey && key === "[") || (help && (key === "q" || key === "?"))) {
         event.preventDefault();
         event.stopPropagation();
+        if ((key === "Escape" || (event.ctrlKey && key === "[")) && onEscape?.()) return;
         onClose();
       } else if (helpBody?.current && (top || key === "G" || key === "Home" || key === "End" ||
           key === "PageDown" || key === "PageUp" || (event.ctrlKey && (key === "d" || key === "u")))) {
@@ -113,7 +135,7 @@ const ModalDialog: React.FC<ModalDialogProps> = ({ title, onClose, children, cla
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [helpBody, onClose]);
+  }, [helpBody, onClose, onEscape]);
 
   return (
     <div
@@ -135,13 +157,24 @@ const ModalDialog: React.FC<ModalDialogProps> = ({ title, onClose, children, cla
   );
 };
 
-const ModalShell: React.FC<ModalShellProps> = ({ title, icon, onClose, wide, helpKeys, children }) => {
+const ModalShell: React.FC<ModalShellProps> = ({
+  title,
+  icon,
+  onClose,
+  wide,
+  helpKeys,
+  initialFocus,
+  onEscape,
+  children,
+}) => {
   const bodyRef = useRef<HTMLDivElement>(null);
   return (
     <ModalDialog
       title={title}
       onClose={onClose}
       helpBody={helpKeys ? bodyRef : undefined}
+      initialFocus={initialFocus}
+      onEscape={onEscape}
       className={`w-full ${wide ? "max-w-3xl" : "max-w-lg"} rounded-xl border border-[var(--border-focus)]/70 bg-[var(--bg-sidebar)] shadow-2xl overflow-hidden`}
     >
       <div className="px-4 py-2.5 border-b border-[var(--border)] bg-[var(--bg-elevated)] flex items-center gap-2">
@@ -149,6 +182,7 @@ const ModalShell: React.FC<ModalShellProps> = ({ title, icon, onClose, wide, hel
         <h2 className="font-mono font-semibold text-xs text-[var(--text-primary)]">{title}</h2>
         <button
           type="button"
+          aria-label="Close"
           onClick={onClose}
           className="ml-auto p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
         >
@@ -160,23 +194,14 @@ const ModalShell: React.FC<ModalShellProps> = ({ title, icon, onClose, wide, hel
   );
 };
 
-// Match the sidebar's project initials and deterministic color assignment.
-const projectColors = [
-  "bg-amber-500/20 text-amber-300 border-amber-500/30",
-  "bg-purple-500/20 text-purple-300 border-purple-500/30",
-  "bg-sky-500/20 text-sky-300 border-sky-500/30",
-  "bg-emerald-500/20 text-emerald-300 border-emerald-500/30",
-  "bg-rose-500/20 text-rose-300 border-rose-500/30",
-];
-
 function ProjectBadge({ title }: { title: string }) {
-  const words = title.split(/[\s_-]+/).filter(Boolean);
-  const letters = words.length >= 2 ? words[0][0] + words[1][0] : title.slice(0, 2);
-  let hash = 0;
-  for (let i = 0; i < title.length; i++) hash = (hash * 31 + title.charCodeAt(i)) | 0;
+  const mono = getProjectMonogram({ title });
   return (
-    <span className={`w-6 h-6 rounded-md border text-[10px] font-mono font-bold flex items-center justify-center shrink-0 ${projectColors[Math.abs(hash) % projectColors.length]}`}>
-      {letters.toUpperCase()}
+    <span
+      style={{ backgroundColor: mono.bg, color: mono.fg, borderColor: mono.border }}
+      className="w-6 h-6 rounded-md border text-[10px] font-mono font-bold flex items-center justify-center shrink-0"
+    >
+      {mono.initials}
     </span>
   );
 }
@@ -201,10 +226,6 @@ interface NewThreadProps extends DialogProps {
 
 export const NewThreadModal: React.FC<NewThreadProps> = ({ open, ...props }) =>
   open ? <ProjectPicker {...props} /> : null;
-
-function isScratchProject({ title, workspaceRoot }: ProjectShell) {
-  return ["scratch", "no project"].includes((title ?? "").trim().toLowerCase()) || (workspaceRoot ?? "").includes("/.t3/scratch");
-}
 
 function ProjectPicker({ defaultWorktree, projects, group, onClose }: Omit<NewThreadProps, "open">) {
   const [override, setWorktree] = useState<boolean|undefined>(defaultWorktree || undefined);
@@ -551,6 +572,7 @@ export const ModelPickerModal: React.FC<{
   const cycleRailTab = (direction: 1 | -1) => {
     const idx = railTabs.indexOf(activeTab);
     const next = railTabs[(((idx + direction) % railTabs.length) + railTabs.length) % railTabs.length]!;
+    setQuery("");
     setActiveTab(next);
     setCursor(0);
     setFocusPane("models");
@@ -637,6 +659,13 @@ export const ModelPickerModal: React.FC<{
     <ModalDialog
       title="Select Model"
       onClose={onClose}
+      onEscape={() => {
+        if (runtimeMenuOpen) {
+          setRuntimeMenuOpen(false);
+          return true;
+        }
+        return false;
+      }}
       className="w-full max-w-[600px] rounded-2xl border border-[var(--border)] bg-[var(--bg-panel)] shadow-2xl overflow-hidden flex flex-col"
     >
       {/* Main 3-Column Body — fixed height prevents modal jumping when hovering between models */}
@@ -1386,82 +1415,442 @@ interface DialogProps {
   readonly onClose: () => void;
 }
 
+function isRootDir(p: string): boolean {
+  const trimmed = p.trim();
+  return !trimmed || trimmed === "/" || /^[a-zA-Z]:[\\/]?$/.test(trimmed);
+}
+
+function getParentDir(p: string): string | null {
+  const trimmed = p.trim();
+  if (isRootDir(trimmed)) return null;
+  const isWin = /^[a-zA-Z]:[\\/]/.test(trimmed);
+  const normalized = trimmed.replace(/[\\/]+$/, "");
+  if (isWin) {
+    const idx = Math.max(normalized.lastIndexOf("\\"), normalized.lastIndexOf("/"));
+    if (idx <= 2) return `${normalized.slice(0, 2)}\\`;
+    return normalized.slice(0, idx);
+  }
+  const idx = normalized.lastIndexOf("/");
+  return idx <= 0 ? "/" : normalized.slice(0, idx);
+}
+
 export const AddProjectModal: React.FC<DialogProps> = ({ open, onClose }) => {
-  const [create, setCreate] = useState(false);
+  const [mode, setMode] = useState<"local" | "new">("local");
   const [path, setPath] = useState("");
+  const [parentPath, setParentPath] = useState("");
+  const [entries, setEntries] = useState<ReadonlyArray<FilesystemBrowseEntry>>([]);
+  const [loading, setLoading] = useState(false);
+  const [browseError, setBrowseError] = useState<string | null>(null);
+  const [cursor, setCursor] = useState(0);
   const [name, setName] = useState("");
+  const pathInputRef = useRef<HTMLInputElement | null>(null);
+  const nameInputRef = useRef<HTMLInputElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const reqSeqRef = useRef(0);
+  const skipNextDebounceRef = useRef(false);
+
+  const runBrowse = React.useCallback(async (target: string, syncInput: boolean) => {
+    const seq = ++reqSeqRef.current;
+    setLoading(true);
+    setBrowseError(null);
+    try {
+      const res = await workspaceStore.browseFilesystem(target);
+      if (seq !== reqSeqRef.current) return false;
+      if (!res) {
+        setEntries([]);
+        setBrowseError("Directory browsing is unavailable — type or paste a path above.");
+        return false;
+      }
+      setParentPath(res.parentPath);
+      setEntries(res.entries);
+      setCursor(0);
+      if (syncInput && res.parentPath) {
+        skipNextDebounceRef.current = true;
+        setPath(res.parentPath);
+      }
+      return true;
+    } catch (err) {
+      if (seq !== reqSeqRef.current) return false;
+      setEntries([]);
+      setBrowseError(err instanceof Error ? err.message : "Unable to read directory");
+      return false;
+    } finally {
+      if (seq === reqSeqRef.current) setLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
-    setCreate(false);
+    if (!open) {
+      reqSeqRef.current++;
+      return;
+    }
+    setMode("local");
     setName("");
+    setEntries([]);
+    setParentPath("");
+    setBrowseError(null);
+    setCursor(0);
+    skipNextDebounceRef.current = true;
     setPath("");
-  }, [open]);
+
+    let active = true;
+    void (async () => {
+      const ok = await runBrowse("~", true);
+      if (!active) return;
+      if (!ok) {
+        const rootOk = await runBrowse("/", true);
+        if (active && !rootOk) {
+          skipNextDebounceRef.current = true;
+          setPath("/");
+          setParentPath("/");
+        }
+      }
+      requestAnimationFrame(() => pathInputRef.current?.focus({ preventScroll: true }));
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [open, runBrowse]);
+
+  useEffect(() => {
+    if (!open || mode !== "local") return;
+    if (skipNextDebounceRef.current) {
+      skipNextDebounceRef.current = false;
+      return;
+    }
+    const target = path.trim() || "/";
+    const timer = setTimeout(() => {
+      void runBrowse(target, false);
+    }, 100);
+    return () => clearTimeout(timer);
+  }, [open, mode, path, runBrowse]);
+
+  const upDir = parentPath ? getParentDir(parentPath) : null;
+  type BrowseRow =
+    | { readonly kind: "up"; readonly fullPath: string }
+    | { readonly kind: "dir"; readonly entry: FilesystemBrowseEntry };
+  const rows: BrowseRow[] = [
+    ...(upDir ? [{ kind: "up" as const, fullPath: upDir }] : []),
+    ...entries.map((entry) => ({ kind: "dir" as const, entry })),
+  ];
+  const clampedCursor = Math.min(cursor, Math.max(0, rows.length - 1));
+
+  useEffect(() => {
+    if (!open || mode !== "local" || !listRef.current) return;
+    const el = listRef.current.querySelector<HTMLElement>(`[data-dir-idx="${clampedCursor}"]`);
+    el?.scrollIntoView({ block: "nearest" });
+  }, [open, mode, clampedCursor, rows.length]);
+
   if (!open) return null;
-  const valid = create ? name.trim() : path.trim();
+
+  const isLocal = mode === "local";
+  const canAdd = isLocal ? Boolean(path.trim()) : Boolean(name.trim());
+
+  const submitAdd = () => {
+    if (isLocal) {
+      const target = path.trim();
+      if (!target) return;
+      void workspaceStore.addProject(target, name.trim() || undefined);
+      onClose();
+    } else {
+      const trimmedName = name.trim();
+      if (!trimmedName) return;
+      void workspaceStore.createNewProject(trimmedName);
+      onClose();
+    }
+  };
+
+  const navigateTo = (target: string) => {
+    skipNextDebounceRef.current = true;
+    setPath(target);
+    void runBrowse(target, true);
+    pathInputRef.current?.focus({ preventScroll: true });
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.nativeEvent.isComposing) return;
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+      e.preventDefault();
+      e.stopPropagation();
+      submitAdd();
+      return;
+    }
+    if (!isLocal) return;
+    if (e.target === nameInputRef.current) return;
+
+    const step = inputDirection(e);
+    if (step && rows.length > 0) {
+      e.preventDefault();
+      e.stopPropagation();
+      setCursor((clampedCursor + step + rows.length) % rows.length);
+      return;
+    }
+    if (e.key === "Enter" && rows[clampedCursor]) {
+      e.preventDefault();
+      e.stopPropagation();
+      const row = rows[clampedCursor]!;
+      navigateTo(row.kind === "up" ? row.fullPath : row.entry.fullPath);
+      return;
+    }
+    if (e.key === "Backspace" && upDir) {
+      const target = e.target;
+      if (
+        !(target instanceof HTMLInputElement) ||
+        (target.selectionStart === 0 && target.selectionEnd === 0)
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        navigateTo(upDir);
+      }
+    }
+  };
+
   return (
-    <ModalShell title="Add project" icon={<FolderPlus size={15} />} onClose={onClose}>
-      <form
-        className="space-y-3 font-mono text-xs"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (!valid) return;
-          if (create) void workspaceStore.createNewProject(name.trim());
-          else void workspaceStore.addProject(path.trim(), name.trim() || undefined);
-          onClose();
-        }}
-      >
-        <div className="flex gap-2">
-          {["Open Existing Folder", "Create New Project"].map((label, i) => (
-            <button
-              key={label}
-              type="button"
-              className={pill}
-              aria-pressed={create === !!i}
-              onClick={() => setCreate(!!i)}
-            >
-              {label}
-            </button>
-          ))}
+    <ModalDialog
+      title="Add project"
+      onClose={onClose}
+      className="w-full max-w-[560px] rounded-2xl border border-[var(--border)] bg-[var(--bg-panel)] shadow-2xl overflow-hidden flex flex-col"
+    >
+      <div onKeyDown={handleKeyDown} className="flex flex-col min-h-0">
+        {/* Header */}
+        <div className="px-4 py-3 border-b border-[var(--border)] flex items-center gap-2.5 shrink-0">
+          <FolderPlus size={16} className="text-[var(--accent)] shrink-0" />
+          <h2 className="text-[14px] font-semibold text-[var(--text-primary)]">Add project</h2>
+          <button
+            type="button"
+            aria-label="Close"
+            onClick={onClose}
+            className="ml-auto p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
-        {!create && (
-          <div className="flex gap-2">
-            <input
-              autoFocus
-              className={field}
-              value={path}
-              onChange={(e) => setPath(e.target.value)}
-              placeholder="Workspace folder path"
-            />
-            {window.desktopBridge?.pickFolder && (
+
+        {/* Segmented Mode Toggle */}
+        <div className="px-4 pt-3 pb-2 shrink-0">
+          <div className="inline-flex p-0.5 rounded-xl bg-[var(--bg-app)]/70 border border-[var(--border)]">
+            {([
+              ["local", "Local folder"],
+              ["new", "New project"],
+            ] as const).map(([value, label]) => (
               <button
-                className={pill}
+                key={value}
                 type="button"
-                onClick={async () => {
-                  try {
-                    const picked = await window.desktopBridge?.pickFolder?.({ initialPath: path || undefined });
-                    if (picked) setPath(picked);
-                  } catch (err) {
-                    workspaceStore.pushToast(String(err), "error");
-                  }
+                aria-pressed={mode === value}
+                onClick={() => {
+                  setMode(value);
+                  requestAnimationFrame(() =>
+                    (value === "local" ? pathInputRef.current : nameInputRef.current)?.focus({
+                      preventScroll: true,
+                    }),
+                  );
                 }}
+                className={`px-3 py-1.5 rounded-lg text-[12.5px] font-medium transition-colors cursor-pointer ${
+                  mode === value
+                    ? "bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-sm"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                }`}
               >
-                Browse
+                {label}
               </button>
-            )}
+            ))}
           </div>
+        </div>
+
+        {isLocal ? (
+          <div className="px-4 pb-3 space-y-2.5 min-h-0 flex-1 flex flex-col">
+            {/* Path Input Bar + Add Button */}
+            <div className="flex items-center gap-2">
+              <div className="flex-1 min-w-0 flex items-center gap-2 px-3 h-9 rounded-xl border border-[var(--border)] bg-[var(--bg-app)]/60 focus-within:border-[var(--border-focus)]/80">
+                <Folder size={14} className="text-[var(--text-muted)] shrink-0" />
+                <input
+                  ref={pathInputRef}
+                  autoFocus
+                  type="text"
+                  aria-label="Folder path"
+                  value={path}
+                  onChange={(e) => setPath(e.target.value)}
+                  placeholder="/path/to/project"
+                  spellCheck={false}
+                  className="flex-1 min-w-0 bg-transparent font-mono text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
+                />
+                {loading && <LoaderCircle size={13} className="text-[var(--accent)] animate-spin shrink-0" />}
+              </div>
+              <button
+                type="button"
+                disabled={!canAdd}
+                onClick={submitAdd}
+                className="h-9 px-3 rounded-xl bg-[var(--accent)] text-[#0b0e14] font-semibold text-[12.5px] inline-flex items-center gap-1.5 shrink-0 disabled:opacity-40 cursor-pointer hover:brightness-110 transition-all"
+              >
+                <span>Add</span>
+                <kbd className="px-1 py-0.5 rounded bg-black/20 font-mono text-[10px] leading-none">
+                  Ctrl+↵
+                </kbd>
+              </button>
+            </div>
+
+            {/* Directories List */}
+            <div className="space-y-1">
+              <div className="px-1 flex items-center justify-between text-[11px] font-medium text-[var(--text-muted)]">
+                <span>Directories</span>
+                {parentPath && (
+                  <span className="font-mono text-[10.5px] truncate max-w-[340px]" title={parentPath}>
+                    {parentPath}
+                  </span>
+                )}
+              </div>
+              <div
+                ref={listRef}
+                role="listbox"
+                aria-label="Directories"
+                className="h-[260px] overflow-y-auto rounded-xl border border-[var(--border)] bg-[var(--bg-app)]/45 p-1 space-y-0.5"
+              >
+                {browseError && (
+                  <div className="mx-1 mt-1 px-2.5 py-2 rounded-lg border border-[var(--red)]/35 bg-[var(--red-soft)] text-[12px] text-[var(--red)] flex items-start gap-2">
+                    <AlertCircle size={14} className="shrink-0 mt-0.5" />
+                    <span className="min-w-0 break-words">
+                      Unable to read directory: {browseError}
+                    </span>
+                  </div>
+                )}
+
+                {rows.map((row, idx) => {
+                  const isActive = idx === clampedCursor;
+                  if (row.kind === "up") {
+                    return (
+                      <button
+                        key="..up"
+                        data-dir-idx={idx}
+                        type="button"
+                        role="option"
+                        aria-selected={isActive}
+                        onMouseMove={() => setCursor(idx)}
+                        onClick={() => navigateTo(row.fullPath)}
+                        className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-left text-[13px] transition-colors cursor-pointer ${
+                          isActive
+                            ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
+                            : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                        }`}
+                      >
+                        <CornerLeftUp size={14} className="text-[var(--text-muted)] shrink-0" />
+                        <span className="font-mono">..</span>
+                      </button>
+                    );
+                  }
+                  return (
+                    <button
+                      key={row.entry.fullPath}
+                      data-dir-idx={idx}
+                      type="button"
+                      role="option"
+                      aria-selected={isActive}
+                      onMouseMove={() => setCursor(idx)}
+                      onClick={() => navigateTo(row.entry.fullPath)}
+                      className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-left text-[13px] transition-colors cursor-pointer ${
+                        isActive
+                          ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
+                          : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                      }`}
+                    >
+                      <Folder size={14} className="text-[var(--accent)]/85 shrink-0" />
+                      <span className="truncate font-mono text-[12.5px]">{row.entry.name}</span>
+                    </button>
+                  );
+                })}
+
+                {!loading && !browseError && entries.length === 0 && (
+                  <div className="px-3 py-8 text-center text-[12.5px] text-[var(--text-muted)]">
+                    No subdirectories
+                  </div>
+                )}
+
+                {loading && rows.length === 0 && (
+                  <div className="px-3 py-8 flex items-center justify-center gap-2 text-[12.5px] text-[var(--text-muted)]">
+                    <LoaderCircle size={14} className="animate-spin text-[var(--accent)]" />
+                    <span>Reading directories…</span>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Optional Name Row */}
+            <input
+              ref={nameInputRef}
+              type="text"
+              aria-label="Optional project name"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Optional project name (defaults to folder name)"
+              className="w-full h-9 px-3 rounded-xl border border-[var(--border)] bg-[var(--bg-app)]/45 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--border-focus)]/80"
+            />
+          </div>
+        ) : (
+          <form
+            className="px-4 pb-4 pt-2 space-y-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              submitAdd();
+            }}
+          >
+            <div className="space-y-1.5">
+              <label className="block text-[12px] font-medium text-[var(--text-secondary)]">
+                Project name
+              </label>
+              <input
+                ref={nameInputRef}
+                autoFocus
+                type="text"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="my-new-project"
+                className="w-full h-10 px-3 rounded-xl border border-[var(--border)] bg-[var(--bg-app)]/60 text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--border-focus)]/80"
+              />
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={!canAdd}
+                className="h-9 px-4 rounded-xl bg-[var(--accent)] text-[#0b0e14] font-semibold text-[12.5px] disabled:opacity-40 cursor-pointer hover:brightness-110 transition-all"
+              >
+                Create project
+              </button>
+            </div>
+          </form>
         )}
-        <input
-          key={String(create)}
-          autoFocus={create}
-          className={field}
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          placeholder={create ? "Project name" : "Optional title"}
-        />
-        <button className={pill} disabled={!valid}>
-          {create ? "Create project" : "Open folder"}
-        </button>
-      </form>
-    </ModalShell>
+
+        {/* Footer Bar */}
+        <div className="px-4 py-2.5 border-t border-[var(--border)] bg-[var(--bg-sidebar)]/60 flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)] shrink-0">
+          {isLocal ? (
+            <span className="truncate">
+              ↑↓ Navigate · Enter Open · Backspace Up · Ctrl+↵ Add · Esc Close
+            </span>
+          ) : (
+            <span className="truncate">Enter Create · Esc Close</span>
+          )}
+          {isLocal && window.desktopBridge?.pickFolder && (
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  const picked = await window.desktopBridge?.pickFolder?.({
+                    initialPath: path.trim() || undefined,
+                  });
+                  if (picked) {
+                    navigateTo(picked);
+                  }
+                } catch (err) {
+                  workspaceStore.pushToast(String(err), "error");
+                }
+              }}
+              className="shrink-0 px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] text-[11.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
+            >
+              Browse…
+            </button>
+          )}
+        </div>
+      </div>
+    </ModalDialog>
   );
 };
 
@@ -1764,179 +2153,448 @@ export const ThreadTagsModal: React.FC<{
   );
 };
 
+export const ConfirmDeleteThreadModal: React.FC<{
+  readonly open: boolean;
+  readonly thread: ThreadShell | null;
+  readonly project: ProjectShell | null;
+  readonly onClose: () => void;
+}> = ({ open, thread, project, onClose }) => {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const cancelRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (!open || !thread) return;
+    setBusy(false);
+    setError(null);
+    const frame = requestAnimationFrame(() => {
+      cancelRef.current?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [open, thread?.id]);
+
+  if (!open || !thread) return null;
+
+  const projectLabel = isScratchProject(project) ? "No project" : project!.title;
+  const subtitle = thread.branch ? `${projectLabel} · ${thread.branch}` : projectLabel;
+
+  const handleDelete = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await workspaceStore.deleteThread(thread.id);
+      if (res.ok) {
+        onClose();
+      } else {
+        setError(res.error || "Failed to delete thread.");
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <ModalDialog
+      title="Delete thread?"
+      onClose={onClose}
+      initialFocus="panel"
+      className="w-full max-w-[460px] rounded-2xl border border-[var(--red)]/40 bg-[var(--bg-panel)] shadow-2xl overflow-hidden flex flex-col"
+    >
+      <div className="px-5 pt-4 pb-3 flex items-start gap-3">
+        <div className="w-9 h-9 rounded-xl bg-[var(--red-soft)] border border-[var(--red)]/30 flex items-center justify-center shrink-0">
+          <Trash2 className="w-4 h-4 text-[var(--red)]" />
+        </div>
+        <div className="min-w-0 flex-1">
+          <h2 className="text-[15px] font-semibold text-[var(--text-primary)]">Delete thread?</h2>
+          <p className="mt-1 text-[13px] font-medium text-[var(--text-primary)] break-words">
+            “{thread.title}”
+          </p>
+          <p className="mt-0.5 text-[11.5px] font-mono text-[var(--text-muted)] truncate">
+            {subtitle}
+          </p>
+        </div>
+        <button
+          type="button"
+          aria-label="Close"
+          onClick={onClose}
+          className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer shrink-0"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+
+      <div className="px-5 pb-4 space-y-3">
+        <p className="text-[12.5px] leading-relaxed text-[var(--text-secondary)]">
+          This permanently deletes the thread and its conversation history. This cannot be undone.
+        </p>
+
+        {error && (
+          <div className="px-3 py-2 rounded-xl border border-[var(--red)]/40 bg-[var(--red-soft)] text-[12px] text-[var(--red)] flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span className="min-w-0 break-words">{error}</span>
+          </div>
+        )}
+      </div>
+
+      <div className="px-5 py-3 border-t border-[var(--border)] bg-[var(--bg-sidebar)]/60 flex items-center justify-between gap-2">
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => {
+            void workspaceStore.updateThread(thread.id, { type: "archive", archived: true });
+            onClose();
+          }}
+          className="text-[12px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-40 cursor-pointer"
+        >
+          Archive instead
+        </button>
+        <div className="flex items-center gap-2">
+          <button
+            ref={cancelRef}
+            type="button"
+            onClick={onClose}
+            className="h-8 px-3 rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] text-[12.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] focus:outline-none focus:ring-2 focus:ring-[var(--border-focus)] cursor-pointer"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleDelete()}
+            className="h-8 px-3 rounded-lg bg-[var(--red)] text-[var(--bg-status)] text-[12.5px] font-semibold hover:brightness-110 disabled:opacity-50 cursor-pointer transition-all"
+          >
+            {busy ? "Deleting…" : error ? "Retry delete" : "Delete permanently"}
+          </button>
+        </div>
+      </div>
+    </ModalDialog>
+  );
+};
+
 export const MoveWorkspaceModal: React.FC<{
   readonly open: boolean;
   readonly thread: ThreadShell | null;
   readonly projects: ReadonlyArray<ProjectShell>;
   readonly onClose: () => void;
 }> = ({ open, thread, projects, onClose }) => {
+  const [query, setQuery] = useState("");
   const [cursor, setCursor] = useState(0);
+  const [customOpen, setCustomOpen] = useState(false);
   const [customPath, setCustomPath] = useState("");
+  const [focusArea, setFocusArea] = useState<"search" | "custom">("search");
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const activeRef = useRef<HTMLButtonElement | null>(null);
+  const searchRef = useRef<HTMLInputElement | null>(null);
+  const customInputRef = useRef<HTMLInputElement | null>(null);
 
   const nonScratchProjects = projects.filter((p) => !isScratchProject(p));
+  const isThreadScratch = thread
+    ? nonScratchProjects.every((p) => p.id !== thread.projectId)
+    : false;
+
+  const trimmed = query.trim().toLowerCase();
   type RowOption =
-    | { readonly kind: "project"; readonly project: ProjectShell; readonly target: ThreadWorkspaceDestination }
-    | { readonly kind: "scratch"; readonly target: ThreadWorkspaceDestination };
+    | {
+        readonly kind: "project";
+        readonly project: ProjectShell;
+        readonly target: ThreadWorkspaceDestination;
+        readonly isCurrent: boolean;
+      }
+    | {
+        readonly kind: "scratch";
+        readonly target: ThreadWorkspaceDestination;
+        readonly isCurrent: boolean;
+      };
+
   const options: RowOption[] = [
-    ...nonScratchProjects.map((project) => ({
-      kind: "project" as const,
-      project,
-      target: { type: "project", projectId: project.id } as const,
-    })),
-    { kind: "scratch" as const, target: { type: "scratch" } as const },
+    ...nonScratchProjects
+      .filter((p) => !trimmed || `${p.title} ${p.workspaceRoot}`.toLowerCase().includes(trimmed))
+      .map((project) => ({
+        kind: "project" as const,
+        project,
+        target: { type: "project", projectId: project.id } as const,
+        isCurrent: thread ? project.id === thread.projectId : false,
+      })),
+    ...(!trimmed || "no project scratch".includes(trimmed)
+      ? [
+          {
+            kind: "scratch" as const,
+            target: { type: "scratch" } as const,
+            isCurrent: isThreadScratch,
+          },
+        ]
+      : []),
   ];
 
   useEffect(() => {
     if (!open || !thread) return;
+    setQuery("");
+    setCustomOpen(false);
     setCustomPath("");
+    setFocusArea("search");
     setBusy(false);
-    const currentIdx = options.findIndex(
-      (opt) => opt.kind === "project" && opt.project.id === thread.projectId,
-    );
-    setCursor(currentIdx >= 0 ? currentIdx : 0);
+    setError(null);
+    const firstValid = options.findIndex((opt) => !opt.isCurrent);
+    setCursor(firstValid >= 0 ? firstValid : 0);
+    const frame = requestAnimationFrame(() => searchRef.current?.focus({ preventScroll: true }));
+    return () => cancelAnimationFrame(frame);
   }, [open, thread?.id]);
 
   const clampedCursor = Math.min(cursor, Math.max(0, options.length - 1));
   useEffect(() => {
-    if (!open) return;
+    if (!open || focusArea !== "search") return;
     activeRef.current?.scrollIntoView({ block: "nearest" });
-  }, [open, clampedCursor]);
+  }, [open, focusArea, clampedCursor, options.length]);
 
   if (!open || !thread) return null;
 
   const move = async (target: ThreadWorkspaceDestination) => {
     if (busy) return;
     setBusy(true);
+    setError(null);
     try {
-      await workspaceStore.moveThreadWorkspace(thread.id, target);
-      onClose();
+      const res = await workspaceStore.moveThreadWorkspace(thread.id, target);
+      if (res.ok) {
+        onClose();
+      } else {
+        setError(res.error || "Failed to move thread workspace.");
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.nativeEvent.isComposing || e.target instanceof HTMLInputElement) return;
-    const step = inputDirection(e);
-    if (step && options.length > 0) {
-      e.preventDefault();
-      setCursor((clampedCursor + step + options.length) % options.length);
-    } else if (e.key === "Enter" && options[clampedCursor]) {
-      e.preventDefault();
-      void move(options[clampedCursor]!.target);
+  const handleEscape = () => {
+    if (focusArea === "custom") {
+      if (customPath.trim()) {
+        setCustomPath("");
+      } else {
+        setCustomOpen(false);
+      }
+      setFocusArea("search");
+      searchRef.current?.focus({ preventScroll: true });
+      return true;
     }
+    return false;
   };
 
   return (
-    <ModalShell
+    <ModalDialog
       title="Move to project"
-      icon={<FolderGit2 size={15} className="text-[var(--accent)]" />}
       onClose={onClose}
+      onEscape={handleEscape}
+      className="w-full max-w-[520px] rounded-2xl border border-[var(--border)] bg-[var(--bg-panel)] shadow-2xl overflow-hidden flex flex-col"
     >
-      <div className="space-y-3 font-mono text-xs" onKeyDown={handleKeyDown}>
-        <p className="text-[var(--text-muted)] truncate">{thread.title}</p>
-
-        <div className="max-h-64 overflow-y-auto space-y-1">
-          {options.map((opt, idx) => {
-            const isCurrent =
-              opt.kind === "project"
-                ? opt.project.id === thread.projectId
-                : nonScratchProjects.every((p) => p.id !== thread.projectId);
-            const isActive = idx === clampedCursor;
-            return (
-              <button
-                key={opt.kind === "project" ? opt.project.id : "scratch"}
-                type="button"
-                ref={isActive ? activeRef : undefined}
-                disabled={busy}
-                onMouseEnter={() => setCursor(idx)}
-                onClick={() => void move(opt.target)}
-                className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left transition-colors cursor-pointer disabled:opacity-50 ${
-                  isActive
-                    ? "bg-[var(--bg-active)] ring-1 ring-[var(--border-focus)]"
-                    : "hover:bg-[var(--bg-hover)]"
-                }`}
-              >
-                {opt.kind === "project" ? (
-                  <ProjectBadge title={opt.project.title.trim()} />
-                ) : (
-                  <span className="w-6 h-6 rounded-md border border-dashed border-[var(--text-muted)]/60 shrink-0" />
-                )}
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[12.5px] font-medium text-[var(--text-primary)]">
-                    {opt.kind === "project" ? opt.project.title : "No project (Scratch)"}
-                  </span>
-                  {opt.kind === "project" && (
-                    <span className="block truncate text-[10.5px] text-[var(--text-muted)]">
-                      {opt.project.workspaceRoot}
-                    </span>
-                  )}
-                </span>
-                {isCurrent && (
-                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)] shrink-0">
-                    Current
-                  </span>
-                )}
-              </button>
-            );
-          })}
+      {/* Header */}
+      <div className="px-4 py-3 border-b border-[var(--border)] flex items-center gap-2.5 shrink-0">
+        <FolderGit2 size={16} className="text-[var(--accent)] shrink-0" />
+        <div className="min-w-0 flex-1">
+          <h2 className="text-[14px] font-semibold text-[var(--text-primary)] leading-tight">
+            Move to project
+          </h2>
+          <p className="text-[11.5px] text-[var(--text-muted)] truncate">{thread.title}</p>
         </div>
-
-        <form
-          className="pt-2 border-t border-[var(--border)] flex gap-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            const clean = customPath.trim();
-            if (!clean) return;
-            void move({ type: "directory", path: clean });
-          }}
+        <button
+          type="button"
+          aria-label="Close"
+          onClick={onClose}
+          className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer shrink-0"
         >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+
+      {/* Searchable Filter Input */}
+      <div className="px-3.5 py-2.5 border-b border-[var(--border)] shrink-0">
+        <div className="flex items-center gap-2 px-2.5 h-8 rounded-lg border border-[var(--border)] bg-[var(--bg-app)]/55 focus-within:border-[var(--border-focus)]/80">
+          <Search size={14} className="text-[var(--text-muted)] shrink-0" />
           <input
+            ref={searchRef}
+            autoFocus
             type="text"
-            className={field}
-            value={customPath}
-            onChange={(e) => setCustomPath(e.target.value)}
+            aria-label="Filter projects"
+            value={query}
+            onFocus={() => setFocusArea("search")}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setCursor(0);
+              setFocusArea("search");
+            }}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
               const step = inputDirection(e);
               if (step && options.length > 0) {
                 e.preventDefault();
+                e.stopPropagation();
                 setCursor((clampedCursor + step + options.length) % options.length);
+              } else if (e.key === "Enter") {
+                e.preventDefault();
+                e.stopPropagation();
+                const picked = options[clampedCursor];
+                if (picked && !picked.isCurrent) void move(picked.target);
               }
             }}
-            placeholder="Or move to directory path…"
+            placeholder="Filter projects…"
+            className="flex-1 min-w-0 bg-transparent text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
           />
-          <button
-            type="submit"
-            disabled={busy || !customPath.trim()}
-            className={`${pill} shrink-0 disabled:opacity-40`}
-          >
-            Move
-          </button>
-        </form>
-
-        <div className="pt-2 border-t border-[var(--border)] flex items-center justify-between gap-2">
-          <button
-            type="button"
-            disabled={busy}
-            onClick={async () => {
-              setBusy(true);
-              try {
-                await workspaceStore.createProjectFromThread(thread.id);
-                onClose();
-              } finally {
-                setBusy(false);
-              }
-            }}
-            className={`${pill} inline-flex items-center gap-1.5`}
-          >
-            <FolderPlus size={13} />
-            <span>Create new project from this thread</span>
-          </button>
-          <span className="text-[10px] text-[var(--text-muted)]">↑ ↓ Enter</span>
         </div>
       </div>
-    </ModalShell>
+
+      {/* Error Banner */}
+      {error && (
+        <div className="mx-3.5 mt-2.5 px-3 py-2 rounded-xl border border-[var(--red)]/40 bg-[var(--red-soft)] text-[12px] text-[var(--red)] flex items-start gap-2 shrink-0">
+          <AlertCircle size={14} className="shrink-0 mt-0.5" />
+          <span className="min-w-0 break-words">{error}</span>
+        </div>
+      )}
+
+      {/* Project List */}
+      <div className="px-2 py-2 max-h-72 overflow-y-auto space-y-0.5">
+        {options.map((opt, idx) => {
+          const isHighlighted = focusArea === "search" && idx === clampedCursor;
+          return (
+            <button
+              key={opt.kind === "project" ? opt.project.id : "scratch"}
+              type="button"
+              ref={isHighlighted ? activeRef : undefined}
+              disabled={busy || opt.isCurrent}
+              onMouseMove={() => {
+                if (focusArea === "search") setCursor(idx);
+              }}
+              onClick={() => {
+                if (!opt.isCurrent) void move(opt.target);
+              }}
+              className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left transition-colors ${
+                opt.isCurrent
+                  ? "opacity-55 cursor-default"
+                  : busy
+                    ? "opacity-50 cursor-wait"
+                    : "cursor-pointer"
+              } ${
+                isHighlighted
+                  ? opt.isCurrent
+                    ? "bg-[var(--bg-elevated)]/70"
+                    : "bg-[var(--bg-active)]"
+                  : opt.isCurrent
+                    ? ""
+                    : "hover:bg-[var(--bg-hover)]"
+              }`}
+            >
+              {opt.kind === "project" ? (
+                <ProjectBadge title={opt.project.title.trim()} />
+              ) : (
+                <span className="w-6 h-6 rounded-md border border-dashed border-[var(--text-muted)]/60 shrink-0" />
+              )}
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-[13px] font-medium text-[var(--text-primary)]">
+                  {opt.kind === "project" ? opt.project.title : "No project (Scratch)"}
+                </span>
+                {opt.kind === "project" && (
+                  <span className="block truncate text-[11px] font-mono text-[var(--text-muted)]">
+                    {opt.project.workspaceRoot}
+                  </span>
+                )}
+              </span>
+              {opt.isCurrent && (
+                <span className="text-[10.5px] font-medium px-2 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] shrink-0">
+                  Current
+                </span>
+              )}
+            </button>
+          );
+        })}
+        {options.length === 0 && (
+          <p className="px-3 py-6 text-center text-[12.5px] text-[var(--text-muted)]">
+            No matching projects
+          </p>
+        )}
+      </div>
+
+      {/* Collapsible Custom Directory Row */}
+      <div className="px-3 py-2 border-t border-[var(--border)] bg-[var(--bg-app)]/30 shrink-0">
+        <button
+          type="button"
+          aria-expanded={customOpen}
+          onClick={() => {
+            const next = !customOpen;
+            setCustomOpen(next);
+            if (next) {
+              setFocusArea("custom");
+              requestAnimationFrame(() => customInputRef.current?.focus({ preventScroll: true }));
+            } else {
+              setFocusArea("search");
+              searchRef.current?.focus({ preventScroll: true });
+            }
+          }}
+          className="w-full flex items-center gap-1.5 px-1 py-1 text-[12px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+        >
+          {customOpen ? (
+            <ChevronDown size={13} className="shrink-0" />
+          ) : (
+            <ChevronRight size={13} className="shrink-0" />
+          )}
+          <span>Move to custom directory…</span>
+        </button>
+
+        {customOpen && (
+          <form
+            className="mt-2 flex items-center gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const clean = customPath.trim();
+              if (clean) void move({ type: "directory", path: clean });
+            }}
+          >
+            <input
+              ref={customInputRef}
+              type="text"
+              aria-label="Custom directory path"
+              value={customPath}
+              onFocus={() => setFocusArea("custom")}
+              onBlur={() => setFocusArea("search")}
+              onChange={(e) => setCustomPath(e.target.value)}
+              placeholder="/path/to/directory"
+              spellCheck={false}
+              className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-[var(--border)] bg-[var(--bg-app)]/70 font-mono text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--border-focus)]/80"
+            />
+            <button
+              type="submit"
+              disabled={busy || !customPath.trim()}
+              className="h-8 px-3 rounded-lg bg-[var(--accent)] text-[#0b0e14] text-[12px] font-semibold shrink-0 disabled:opacity-40 cursor-pointer hover:brightness-110 transition-all"
+            >
+              Move
+            </button>
+          </form>
+        )}
+      </div>
+
+      {/* Footer */}
+      <div className="px-3.5 py-2.5 border-t border-[var(--border)] bg-[var(--bg-sidebar)]/60 flex items-center justify-between gap-2 shrink-0">
+        <button
+          type="button"
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            try {
+              await workspaceStore.createProjectFromThread(thread.id);
+              onClose();
+            } finally {
+              setBusy(false);
+            }
+          }}
+          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] text-[11.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40 cursor-pointer transition-colors"
+        >
+          <FolderPlus size={13} />
+          <span>Create new project from this thread</span>
+        </button>
+        <span className="text-[11px] text-[var(--text-muted)] shrink-0">↑↓ · Enter · Esc</span>
+      </div>
+    </ModalDialog>
   );
 };

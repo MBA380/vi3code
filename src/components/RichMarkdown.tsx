@@ -56,10 +56,10 @@ export function ImageLightbox({
       aria-label={label}
       onKeyDown={(e) => {
         e.stopPropagation();
-        if (e.key === "ArrowLeft" || e.key === "h") {
+        if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "ArrowLeft" || e.key === "h")) {
           e.preventDefault();
           step(-1);
-        } else if (e.key === "ArrowRight" || e.key === "l") {
+        } else if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "ArrowRight" || e.key === "l")) {
           e.preventDefault();
           step(1);
         } else if (e.key === "Escape") {
@@ -185,6 +185,7 @@ function loadMermaid() {
       startOnLoad: false,
       theme: "dark",
       securityLevel: "strict",
+      suppressErrorRendering: true,
     });
     return mermaid;
   });
@@ -402,18 +403,15 @@ const components: Components = {
   },
   pre({ node, children }) {
     const code = node?.children[0];
-    if (code?.type !== "element" || code.children[0]?.type !== "text")
-      return <pre>{children}</pre>;
-    const language = String(code.properties?.className ?? "").replace(
-      /^language-/,
-      "",
-    );
-    return (
-      <Block
-        code={code.children[0].value.replace(/\n$/, "")}
-        language={language}
-      />
-    );
+    if (code?.type !== "element") return <pre>{children}</pre>;
+    const first = code.children[0];
+    if (first && first.type !== "text") return <pre>{children}</pre>;
+    const rawClass = code.properties?.className;
+    const classes = Array.isArray(rawClass) ? rawClass.map(String) : [String(rawClass ?? "")];
+    const langClass = classes.find((c) => c.startsWith("language-")) ?? "";
+    const language = langClass.replace(/^language-/, "");
+    const text = first?.type === "text" ? first.value.replace(/\n$/, "") : "";
+    return <Block code={text} language={language} />;
   },
   img: function InlineMedia({ src, alt }) {
     const { threadId } = useContext(Context);

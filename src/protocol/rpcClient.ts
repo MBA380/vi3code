@@ -99,6 +99,7 @@ export class EffectRpcSocket {
   private readonly pending = new Map<string, PendingEntry>();
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private lastInboundMs = 0;
+  private pingSentAtMs: number | null = null;
   private closed = false;
   private readonly onDisconnect?: (reason: string) => void;
 
@@ -116,6 +117,7 @@ export class EffectRpcSocket {
         return;
       }
       let settled = false;
+      let opened = false;
       const ws = new WebSocket(this.socketUrl);
       this.ws = ws;
 
@@ -129,7 +131,9 @@ export class EffectRpcSocket {
 
       ws.addEventListener("open", () => {
         clearTimeout(timer);
+        opened = true;
         this.lastInboundMs = Date.now();
+        this.pingSentAtMs = null;
         this.startHeartbeat();
         if (!settled) {
           settled = true;
@@ -139,6 +143,7 @@ export class EffectRpcSocket {
 
       ws.addEventListener("message", (event) => {
         this.lastInboundMs = Date.now();
+        this.pingSentAtMs = null;
         this.handleRawMessage(event.data);
       });
 
@@ -153,13 +158,14 @@ export class EffectRpcSocket {
       ws.addEventListener("close", (ev) => {
         clearTimeout(timer);
         this.stopHeartbeat();
+        if (this.ws === ws) this.ws = null;
         const reason = ev.reason || `WebSocket closed (code ${ev.code})`;
         if (!settled) {
           settled = true;
           reject(new Error(reason));
         }
         this.failAllPending(new Error(reason));
-        if (!this.closed) {
+        if (opened && !this.closed) {
           this.onDisconnect?.(reason);
         }
       });
@@ -169,16 +175,19 @@ export class EffectRpcSocket {
   close(): void {
     this.closed = true;
     this.stopHeartbeat();
+    const ws = this.ws;
+    this.ws = null;
     for (const [id, entry] of this.pending.entries()) {
-      if (entry.kind === "stream") {
-        this.sendRaw({ _tag: "Interrupt", requestId: id });
+      if (entry.kind === "stream" && ws && ws.readyState === WebSocket.OPEN) {
+        try {
+          ws.send(JSON.stringify({ _tag: "Interrupt", requestId: id }));
+        } catch {}
       }
     }
     this.failAllPending(new Error("Client disconnected"));
-    if (this.ws && this.ws.readyState <= WebSocket.OPEN) {
-      this.ws.close(1000, "client close");
+    if (ws && ws.readyState <= WebSocket.OPEN) {
+      ws.close(1000, "client close");
     }
-    this.ws = null;
   }
 
   call<T = unknown>(tag: string, payload: Record<string, unknown> = {}): Promise<T> {
@@ -275,6 +284,7 @@ export class EffectRpcSocket {
           } catch (err) {
             console.error("[vi3code rpc] stream handler error:", err);
           }
+          if (this.pending.get(reqId) !== entry) break;
         }
         continue;
       }
@@ -317,15 +327,24 @@ export class EffectRpcSocket {
   private startHeartbeat(): void {
     this.stopHeartbeat();
     this.pingTimer = setInterval(() => {
-      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-      const idleMs = Date.now() - this.lastInboundMs;
+      const ws = this.ws;
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      const now = Date.now();
+      if (this.pingSentAtMs !== null && now - this.pingSentAtMs >= 20_000) {
+        this.stopHeartbeat();
+        ws.close(4000, "Heartbeat timed out");
+        return;
+      }
+      const idleMs = now - this.lastInboundMs;
       if (idleMs >= 5_000) {
+        if (this.pingSentAtMs === null) this.pingSentAtMs = now;
         this.sendRaw({ _tag: "Ping" });
       }
     }, 5_000);
   }
 
   private stopHeartbeat(): void {
+    this.pingSentAtMs = null;
     if (this.pingTimer !== null) {
       clearInterval(this.pingTimer);
       this.pingTimer = null;

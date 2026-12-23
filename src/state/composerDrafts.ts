@@ -134,10 +134,13 @@ export function questionFlow(key: string, prompt: PendingUserInputView) {
       edit({ ...next, attachments: value.attachments });
     },
     select(value: string) {
-      const next = togglePendingUserInputOptionSelection(question, current, value);
-      if (next === current) return false;
+      const latest = read();
+      if (latest.sending) return false;
+      const base = Object.hasOwn(latest.answers, question.id) ? latest.answers[question.id] : current;
+      const next = togglePendingUserInputOptionSelection(question, base, value);
+      if (next === base) return false;
       // As in T3, preserve composition when a choice replaces a typed answer.
-      restore(key, current);
+      restore(key, base);
       edit(next);
       return true;
     },

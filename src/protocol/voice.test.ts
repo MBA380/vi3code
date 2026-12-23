@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+  PcmVoiceRecorder,
   concatFloat32Chunks,
   decodeDataUrlBytes,
   encodeSpeechPcmRequest,
@@ -73,4 +74,53 @@ it("decodes data URL WAV bytes and parses PCM samples and duration without Offli
   expect(parsed!.duration).toBeCloseTo(1.0, 3);
   expect(parsed!.samples.length).toBe(16_000);
   expect(Math.max(...waveform(parsed!.samples, 40))).toBeGreaterThan(0.5);
+});
+
+it("rejects mismatched WAV audioFormat and bitsPerSample pairs", () => {
+  const wav = encodeWav(new Float32Array([0, 0.5]));
+  const view = new DataView(wav.buffer);
+  // PCM format 1 with 32-bit sample width is invalid for parseWavPcm.
+  view.setUint16(34, 32, true);
+  expect(parseWavPcm(wav)).toBeNull();
+  // Float format 3 with 16-bit sample width is invalid.
+  view.setUint16(20, 3, true);
+  view.setUint16(34, 16, true);
+  expect(parseWavPcm(wav)).toBeNull();
+});
+
+it("stops tracks if PcmVoiceRecorder is cancelled while awaiting getUserMedia or AudioContext fails", async () => {
+  const stop = vi.fn();
+  let resolveStream: ((s: unknown) => void) | undefined;
+  const origNav = globalThis.navigator;
+  const origWin = globalThis.window;
+  vi.stubGlobal("navigator", {
+    mediaDevices: {
+      getUserMedia: () => new Promise((resolve) => { resolveStream = resolve; }),
+    },
+  });
+  vi.stubGlobal("window", {
+    AudioContext: class {
+      constructor() {
+        throw new Error("ctx boom");
+      }
+    },
+  });
+  try {
+    const rec = new PcmVoiceRecorder();
+    const startPromise = rec.start();
+    await rec.cancel();
+    resolveStream?.({ getTracks: () => [{ stop }] });
+    await startPromise;
+    expect(stop).toHaveBeenCalledTimes(1);
+
+    stop.mockClear();
+    const rec2 = new PcmVoiceRecorder();
+    const start2 = rec2.start();
+    resolveStream?.({ getTracks: () => [{ stop }] });
+    await expect(start2).rejects.toThrow("ctx boom");
+    expect(stop).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.stubGlobal("navigator", origNav);
+    vi.stubGlobal("window", origWin);
+  }
 });

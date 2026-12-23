@@ -69,13 +69,28 @@ describe("normal mode", () => {
     ":": { type: "mode.command" },
     "/": { type: "mode.search" },
     "Ctrl+w v": { type: "workspace.splitVertical" },
-    "Ctrl+w h": { type: "focus.pane", direction: "left" },
+    "Ctrl+w h": { type: "focus.direction", direction: "left" },
     "Ctrl+w c": { type: "workspace.closeSplit" },
     "Ctrl+w q": { type: "workspace.closeSplit" },
-    "Ctrl+w o": { type: "workspace.toggleZen" },
-    "Ctrl+w Ctrl+w": { type: "focus.pane", direction: "down" },
-    "Ctrl+w w": { type: "focus.pane", direction: "down" },
-    "Ctrl+w W": { type: "focus.pane", direction: "up" },
+    "Ctrl+w j": { type: "focus.direction", direction: "down" },
+    "Ctrl+w k": { type: "focus.direction", direction: "up" },
+    "Ctrl+w l": { type: "focus.direction", direction: "right" },
+    "Ctrl+w o": { type: "workspace.maximize" },
+    "Ctrl+w x": { type: "workspace.swapSplits" },
+    "Ctrl+w =": { type: "workspace.equalizeSplits" },
+    "Ctrl+w Ctrl+w": { type: "focus.cycle", direction: 1 },
+    "Ctrl+w w": { type: "focus.cycle", direction: 1 },
+    "Ctrl+w W": { type: "focus.cycle", direction: -1 },
+    "Ctrl+w p": { type: "focus.previous" },
+    "Ctrl+w 1": { type: "focus.paneById", pane: "sidebar" },
+    "Ctrl+w 2": { type: "focus.paneById", pane: "primary" },
+    "Ctrl+w 3": { type: "focus.paneById", pane: "secondary" },
+    "Ctrl+w 4": { type: "focus.paneById", pane: "inspector" },
+    "Ctrl+h": { type: "focus.direction", direction: "left" },
+    "Alt+h": { type: "focus.direction", direction: "left" },
+    "Alt+l": { type: "focus.direction", direction: "right" },
+    "Space M": { type: "thread.moveProject" },
+    "Space D": { type: "thread.delete" },
     "2 3 G": { type: "cursor.line", index: 22 },
     "4 g g": { type: "cursor.line", index: 3 },
     "2 [ u": { type: "cursor.jumpSection", kind: "prompt", direction: -1, count: 2 },
@@ -86,10 +101,10 @@ describe("normal mode", () => {
     H: { type: "cursor.viewport", position: "start" },
     M: { type: "cursor.viewport", position: "center" },
     L: { type: "cursor.viewport", position: "end" },
-    "g Ctrl+h": { type: "focus.pane", direction: "left" },
-    "Ctrl+j": { type: "focus.pane", direction: "down" },
-    "Ctrl+k": { type: "focus.pane", direction: "up" },
-    "Ctrl+l": { type: "focus.pane", direction: "right" },
+    "g Ctrl+h": { type: "focus.direction", direction: "left" },
+    "Ctrl+j": { type: "focus.direction", direction: "down" },
+    "Ctrl+k": { type: "focus.direction", direction: "up" },
+    "Ctrl+l": { type: "focus.direction", direction: "right" },
     "Space i": { type: "modal.open", modal: "details" },
     "Space U": { type: "modal.open", modal: "usage-report" },
     "Space u": { type: "modal.open", modal: "usage" },
@@ -106,6 +121,16 @@ describe("normal mode", () => {
     const action = { type: "workspace.selectThreadIndex", index } as const;
     bindings("sidebar", { ["Alt+" + index]: action, ["g " + index]: action });
   }
+  it.each([["KeyH", "˙", "left"], ["KeyL", "¬", "right"]])("handles Option on %s", (code, key, direction) => {
+    const event = { code, key, altKey: true, ctrlKey: false, metaKey: false, shiftKey: false };
+    for (const physicalKey of [code, undefined]) {
+      expect(processNormalKey(INITIAL_KEY_ENGINE_STATE, { ...event, code: physicalKey }, "sidebar").action)
+        .toEqual({ type: "focus.direction", direction });
+    }
+    for (const modifier of ["ctrlKey", "metaKey", "shiftKey"]) {
+      expect(processNormalKey(INITIAL_KEY_ENGINE_STATE, { ...event, [modifier]: true }, "sidebar").consumed).toBe(false);
+    }
+  });
   it("publishes hints and waits for the second key", () => {
     expect(press("Space")).toMatchObject({
       action: null, consumed: true, state: { leaderActive: true, hints: LEADER_HINTS },
@@ -114,9 +139,14 @@ describe("normal mode", () => {
       { key: "b", label: "Browser Preview" }, { key: "g", label: "Project Grep" },
       { key: "G", label: "Git Branches" }, { key: "P", label: "Add Project" },
       { key: "/", label: "Search All Threads" },
+      { key: "M", label: "Move thread to project" }, { key: "D", label: "Delete thread" },
     ]));
     expect(G_PREFIX_HINTS).toContainEqual({ key: "b", label: "Browser Preview" });
     expect(press("Ctrl+w").state.hints).toEqual(CTRL_W_HINTS);
+    expect(CTRL_W_HINTS.map(h => h.key)).toEqual(expect.arrayContaining(["Ctrl+w", "w", "W", "p", "1", "2", "3", "4", "x", "=", "o"]));
+    for (const { key } of CTRL_W_HINTS) expect(press("Ctrl+w " + key).action).not.toBeNull();
+    expect(ALL_KEYBINDINGS_REFERENCE.find(s => s.category === "Normal")?.bindings.map(h => h.key))
+      .toEqual(expect.arrayContaining(["Alt+h", "Alt+l"]));
     expect(press("g").state.hints).toEqual(G_PREFIX_HINTS);
     expect(press("1 0").state.countBuffer).toBe("10");
   });
@@ -172,6 +202,8 @@ describe("pane bindings", () => {
       i: { type: "mode.insert", position: "end" }, I: { type: "mode.insert", position: "start" },
       a: { type: "mode.insert", position: "end" }, o: { type: "mode.insert", position: "end" },
       S: { type: "thread.stop" }, "Ctrl+c": { type: "thread.stop" },
+      "Ctrl+Enter": { type: "thread.sendQueuedNow" },
+      "Meta+Enter": { type: "thread.sendQueuedNow" },
       A: { type: "thread.approve" }, D: { type: "thread.decline" },
       "y y": { type: "thread.yank" }, Y: { type: "thread.yank" },
       "Ctrl+f": { type: "search.transcript" }, N: { type: "search.next", direction: -1 },
@@ -256,6 +288,7 @@ describe("Ex commands", () => {
     expect(parseExCommand(":connect ws://host")).toEqual({ kind: "connect", url: "ws://host" });
     expect(parseExCommand(":mode plan")).toEqual(parseExCommand(":plan"));
     expect(parseExCommand(":mode default")).toEqual(parseExCommand(":default"));
+    expect(parseExCommand(":mode")).toEqual({ kind: "mode", mode: "" });
   });
   it.each(["", ":bad arg", ":rename", ":mode auto", ":theme red", ":archive extra"])(
     "returns original invalid command %s", raw => {
@@ -264,6 +297,7 @@ describe("Ex commands", () => {
   );
   it("filters suggestions by command prefix", () => {
     expect(filterExCommands(":")).toEqual(EX_COMMANDS);
+    expect(filterExCommands(":delete")[0].description).toBe("Delete thread permanently");
     expect(filterExCommands(":Te").map(item => item.name).sort()).toEqual(["term", "terminal"]);
     expect(filterExCommands("theme gru").map(item => item.name)).toEqual(["theme"]);
     expect(filterExCommands("zzz")).toEqual([]);
@@ -282,9 +316,9 @@ describe("Ex commands", () => {
     expect(parseExCommand(":wake")).toEqual({ kind: "thread", action: "wake" });
     expect(parseExCommand(":unsnooze")).toEqual({ kind: "thread", action: "wake" });
     expect(parseExCommand(":tag bug")).toEqual({ kind: "thread", action: "tag", arg: "bug" });
-    expect(parseExCommand(":tag")).toEqual({ kind: "unknown", raw: ":tag" });
+    expect(parseExCommand(":tag")).toEqual({ kind: "thread", action: "tag", arg: "" });
     expect(parseExCommand(":untag bug")).toEqual({ kind: "thread", action: "untag", arg: "bug" });
-    expect(parseExCommand(":untag")).toEqual({ kind: "unknown", raw: ":untag" });
+    expect(parseExCommand(":untag")).toEqual({ kind: "thread", action: "untag", arg: "" });
     expect(parseExCommand(":move-project")).toEqual({ kind: "thread", action: "move-workspace" });
     expect(parseExCommand(":move")).toEqual({ kind: "thread", action: "move-workspace" });
     expect(parseExCommand(":force-stop")).toEqual({ kind: "thread", action: "force-stop" });

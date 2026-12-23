@@ -107,4 +107,35 @@ describe("checkForUpdate", () => {
     });
     expect(result.status).toBe("available");
   });
+
+  it("keys cached update checks by repo as well as currentVersion", async () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => { store.set(k, v); },
+      removeItem: (k: string) => { store.delete(k); },
+    });
+    try {
+      const fetchMock = vi.fn().mockImplementation(async (url: string) =>
+        new Response(
+          JSON.stringify({
+            tag_name: url.includes("repo-a") ? "v0.2.0" : "v0.5.0",
+            name: "release",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+      const a = await checkForUpdate({ currentVersion: "0.1.0", repo: "org/repo-a", fetchImpl: fetchMock, now: 1000 });
+      expect(a.status === "available" && a.update.latestVersion).toBe("0.2.0");
+      const aCached = await checkForUpdate({ currentVersion: "0.1.0", repo: "org/repo-a", fetchImpl: fetchMock, now: 2000 });
+      expect(aCached.status === "available" && aCached.update.latestVersion).toBe("0.2.0");
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      const b = await checkForUpdate({ currentVersion: "0.1.0", repo: "org/repo-b", fetchImpl: fetchMock, now: 2000 });
+      expect(b.status === "available" && b.update.latestVersion).toBe("0.5.0");
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

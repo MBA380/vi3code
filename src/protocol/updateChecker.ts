@@ -16,6 +16,7 @@ export type UpdateCheckResult =
 interface CachedCheck {
   readonly checkedAt: number;
   readonly currentVersion: string;
+  readonly repo?: string;
   readonly result: UpdateCheckResult;
 }
 
@@ -191,7 +192,7 @@ export function clearDismissedUpdateVersion(): void {
   }
 }
 
-function readCachedCheck(currentVersion: string, now: number): UpdateCheckResult | null {
+function readCachedCheck(currentVersion: string, repo: string, now: number): UpdateCheckResult | null {
   try {
     const raw = localStorage.getItem(CACHE_KEY);
     if (!raw) return null;
@@ -200,6 +201,7 @@ function readCachedCheck(currentVersion: string, now: number): UpdateCheckResult
       !parsed ||
       typeof parsed.checkedAt !== "number" ||
       parsed.currentVersion !== normalizeVersion(currentVersion) ||
+      parsed.repo !== repo ||
       now - parsed.checkedAt > UPDATE_CHECK_TTL_MS ||
       parsed.result?.status === "error"
     ) {
@@ -211,12 +213,13 @@ function readCachedCheck(currentVersion: string, now: number): UpdateCheckResult
   }
 }
 
-function writeCachedCheck(currentVersion: string, result: UpdateCheckResult, now: number): void {
+function writeCachedCheck(currentVersion: string, repo: string, result: UpdateCheckResult, now: number): void {
   if (result.status === "error") return;
   try {
     const entry: CachedCheck = {
       checkedAt: now,
       currentVersion: normalizeVersion(currentVersion),
+      repo,
       result,
     };
     localStorage.setItem(CACHE_KEY, JSON.stringify(entry));
@@ -242,7 +245,7 @@ export async function checkForUpdate(
   const now = options.now ?? Date.now();
 
   if (!options.force) {
-    const cached = readCachedCheck(currentVersion, now);
+    const cached = readCachedCheck(currentVersion, repo, now);
     if (cached) return cached;
   }
 
@@ -262,7 +265,7 @@ export async function checkForUpdate(
         currentVersion,
         latestVersion: null,
       };
-      writeCachedCheck(currentVersion, result, now);
+      writeCachedCheck(currentVersion, repo, result, now);
       return result;
     }
 
@@ -275,7 +278,7 @@ export async function checkForUpdate(
 
     const payload: unknown = await response.json();
     const result = parseReleasePayload(payload, currentVersion, repo);
-    writeCachedCheck(currentVersion, result, now);
+    writeCachedCheck(currentVersion, repo, result, now);
     return result;
   } catch (err) {
     return {

@@ -192,6 +192,7 @@ export class PcmVoiceRecorder {
   private processor: ScriptProcessorNode | null = null;
   private chunks: Float32Array[] = [];
   private sampleRate = SPEECH_SAMPLE_RATE;
+  private cancelled = false;
 
   async start(
     onLevel?: (levels: number[]) => void,
@@ -203,6 +204,7 @@ export class PcmVoiceRecorder {
     ) {
       throw new Error("Microphone capture is unavailable in this browser.");
     }
+    this.cancelled = false;
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: {
         ...(deviceId ? { deviceId: { ideal: deviceId } } : {}),
@@ -212,35 +214,48 @@ export class PcmVoiceRecorder {
         autoGainControl: true,
       },
     });
-    this.stream = stream;
-    const AudioCtx =
-      window.AudioContext ??
-      (window as unknown as { webkitAudioContext: typeof AudioContext })
-        .webkitAudioContext;
-    const ctx = new AudioCtx({ sampleRate: SPEECH_SAMPLE_RATE });
-    this.ctx = ctx;
-    this.sampleRate = ctx.sampleRate || SPEECH_SAMPLE_RATE;
-    this.chunks = [];
-
-    const source = ctx.createMediaStreamSource(stream);
-    const processor = ctx.createScriptProcessor(1024, 1, 1);
-    processor.onaudioprocess = (event) => {
-      const channel = event.inputBuffer.getChannelData(0);
-      if (onLevel) {
-        const values = Array.from({ length: 4 }, (_, i) => {
-          let sum = 0;
-          for (const v of channel.subarray(i * 256, (i + 1) * 256))
-            sum += v * v;
-          return Math.min(1, Math.sqrt(sum / 256) * 7);
-        });
-        onLevel(values);
+    if (this.cancelled) {
+      for (const track of stream.getTracks()) {
+        try {
+          track.stop();
+        } catch {}
       }
-      this.chunks.push(new Float32Array(channel));
-    };
-    source.connect(processor);
-    processor.connect(ctx.destination);
-    this.source = source;
-    this.processor = processor;
+      return;
+    }
+    this.stream = stream;
+    try {
+      const AudioCtx =
+        window.AudioContext ??
+        (window as unknown as { webkitAudioContext: typeof AudioContext })
+          .webkitAudioContext;
+      const ctx = new AudioCtx({ sampleRate: SPEECH_SAMPLE_RATE });
+      this.ctx = ctx;
+      this.sampleRate = ctx.sampleRate || SPEECH_SAMPLE_RATE;
+      this.chunks = [];
+
+      const source = ctx.createMediaStreamSource(stream);
+      const processor = ctx.createScriptProcessor(1024, 1, 1);
+      processor.onaudioprocess = (event) => {
+        const channel = event.inputBuffer.getChannelData(0);
+        if (onLevel) {
+          const values = Array.from({ length: 4 }, (_, i) => {
+            let sum = 0;
+            for (const v of channel.subarray(i * 256, (i + 1) * 256))
+              sum += v * v;
+            return Math.min(1, Math.sqrt(sum / 256) * 7);
+          });
+          onLevel(values);
+        }
+        this.chunks.push(new Float32Array(channel));
+      };
+      source.connect(processor);
+      processor.connect(ctx.destination);
+      this.source = source;
+      this.processor = processor;
+    } catch (err) {
+      await this.cleanup();
+      throw err;
+    }
   }
 
   async stop(): Promise<Float32Array> {
@@ -251,6 +266,7 @@ export class PcmVoiceRecorder {
   }
 
   async cancel(): Promise<void> {
+    this.cancelled = true;
     await this.cleanup();
   }
 
@@ -373,10 +389,12 @@ export function parseWavPcm(bytes: Uint8Array): { samples: Float32Array; duratio
   }
 
   if (dataOffset < 0 || dataSize <= 0) return null;
-  const bytesPerSample = bitsPerSample / 8;
-  if ((audioFormat !== 1 && audioFormat !== 3) || (bytesPerSample !== 2 && bytesPerSample !== 4)) {
+  const isPcm16 = audioFormat === 1 && bitsPerSample === 16;
+  const isFloat32 = audioFormat === 3 && bitsPerSample === 32;
+  if (!isPcm16 && !isFloat32) {
     return null;
   }
+  const bytesPerSample = bitsPerSample / 8;
   const frameBytes = bytesPerSample * channels;
   const frameCount = Math.floor(dataSize / frameBytes);
   if (frameCount <= 0) return null;
@@ -384,9 +402,9 @@ export function parseWavPcm(bytes: Uint8Array): { samples: Float32Array; duratio
   const samples = new Float32Array(frameCount);
   for (let i = 0; i < frameCount; i++) {
     const pos = dataOffset + i * frameBytes;
-    if (audioFormat === 3 && bytesPerSample === 4) {
+    if (isFloat32) {
       samples[i] = view.getFloat32(pos, true);
-    } else if (bytesPerSample === 2) {
+    } else {
       samples[i] = view.getInt16(pos, true) / 32768;
     }
   }

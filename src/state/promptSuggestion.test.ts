@@ -68,6 +68,15 @@ describe("follow-up suggestions", () => {
     expect(suggestionRunId(thread, { ...detail, runs: [{ ...first, status: "rolled_back" }] })).toBeNull();
   });
 
+  it("falls back to ordinal when completedAt is missing or invalid", () => {
+    const noTs1: ThreadRunRecord = { id: "r1", ordinal: 1, status: "completed" };
+    const noTs2: ThreadRunRecord = { id: "r2", ordinal: 2, status: "completed", completedAt: "invalid" };
+    const withTs3: ThreadRunRecord = { id: "r3", ordinal: 3, status: "completed", completedAt: "2026-12-22T10:00:00Z" };
+    const t = { id: "t", status: "idle", latestRunId: "r2" } as ThreadShell;
+    expect(suggestionRunId(t, { ...detail, runs: [noTs2, noTs1] })).toBe("r2");
+    expect(suggestionRunId({ ...t, latestRunId: "r3" }, { ...detail, runs: [noTs1, withTs3, noTs2] })).toBe("r3");
+  });
+
   it("buffers early delivery, survives a late previous prediction, and clears on null or unmount", () => {
     const subscriptions: Array<(s: PromptSuggestion | null) => void> = [];
     const stop = vi.fn();

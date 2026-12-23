@@ -12,7 +12,7 @@ import {
   ContextMeter,
   MachineLoad,
 } from "./DetailWidgets";
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   BellOff,
   Bot,
@@ -294,6 +294,13 @@ export const ThreadContextRail: React.FC<ThreadContextRailProps> = React.memo(({
   const [addingScript, setAddingScript] = useState(false);
   const [scriptName, setScriptName] = useState("");
   const [scriptCommand, setScriptCommand] = useState("");
+  const copyTimerRef = useRef<number | undefined>(undefined);
+
+  useEffect(() => {
+    return () => {
+      window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   const family = useMemo(() => partitionThreadFamily(thread, familyCandidates), [thread, familyCandidates]);
 
@@ -330,7 +337,8 @@ export const ThreadContextRail: React.FC<ThreadContextRailProps> = React.memo(({
     }
     setCopiedPath(true);
     workspaceStore.pushToast(`Copied ${cwd}`, "info");
-    setTimeout(() => setCopiedPath(false), 1500);
+    window.clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = window.setTimeout(() => setCopiedPath(false), 1500);
   };
 
   const handleAddScript = async (e: React.FormEvent) => {
@@ -538,6 +546,21 @@ export const ThreadContextRail: React.FC<ThreadContextRailProps> = React.memo(({
               type="text"
               value={scriptName}
               onChange={(e) => setScriptName(e.target.value)}
+              onFocus={() => workspaceStore.setVimMode("INSERT")}
+              onBlur={() => {
+                if (workspaceStore.getState().vimMode === "INSERT") {
+                  workspaceStore.setVimMode("NORMAL");
+                }
+              }}
+              onKeyDown={(e) => {
+                e.stopPropagation();
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setAddingScript(false);
+                  e.currentTarget.blur();
+                  workspaceStore.setVimMode("NORMAL");
+                }
+              }}
               placeholder="Script name (e.g. Dev)"
               autoFocus
               className="w-full px-2 py-1 rounded bg-[var(--bg-app)] border border-[var(--border)] text-[11px] font-mono text-[var(--text-primary)] outline-none focus:border-[var(--border-focus)]"
@@ -546,6 +569,21 @@ export const ThreadContextRail: React.FC<ThreadContextRailProps> = React.memo(({
               type="text"
               value={scriptCommand}
               onChange={(e) => setScriptCommand(e.target.value)}
+              onFocus={() => workspaceStore.setVimMode("INSERT")}
+              onBlur={() => {
+                if (workspaceStore.getState().vimMode === "INSERT") {
+                  workspaceStore.setVimMode("NORMAL");
+                }
+              }}
+              onKeyDown={(e) => {
+                e.stopPropagation();
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setAddingScript(false);
+                  e.currentTarget.blur();
+                  workspaceStore.setVimMode("NORMAL");
+                }
+              }}
               placeholder="Command (e.g. pnpm dev)"
               className="w-full px-2 py-1 rounded bg-[var(--bg-app)] border border-[var(--border)] text-[11px] font-mono text-[var(--text-primary)] outline-none focus:border-[var(--border-focus)]"
             />
@@ -599,38 +637,60 @@ export const ThreadContextRail: React.FC<ThreadContextRailProps> = React.memo(({
         {/* Linked PR & Issues (shown when present) */}
         {(pr || issues.length > 0) && (
           <div className="vi-detail-section space-y-1">
-            {pr && (
-              <a
-                href={pr.url || "#"}
-                target="_blank"
-                rel="noreferrer"
-                onClick={(e) => e.stopPropagation()}
-                className="flex items-center gap-2 px-2 py-1.5 rounded-lg bg-[var(--bg-panel)]/70 border border-[var(--border)]/80 hover:border-[var(--accent)]/60 text-[12px] text-[var(--text-primary)] transition-colors"
-              >
-                <GitPullRequest className="w-3.5 h-3.5 text-[var(--green)] shrink-0" />
-                <span className="truncate flex-1">
-                  {pr.number ? `#${pr.number} ` : ""}
-                  {pr.title || "Pull Request"}
-                </span>
-                <ExternalLink className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
-              </a>
+            {pr &&
+              (pr.url && /^https?:\/\//i.test(pr.url) ? (
+                <a
+                  href={pr.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  onClick={(e) => e.stopPropagation()}
+                  className="flex items-center gap-2 px-2 py-1.5 rounded-lg bg-[var(--bg-panel)]/70 border border-[var(--border)]/80 hover:border-[var(--accent)]/60 text-[12px] text-[var(--text-primary)] transition-colors"
+                >
+                  <GitPullRequest className="w-3.5 h-3.5 text-[var(--green)] shrink-0" />
+                  <span className="truncate flex-1">
+                    {pr.number ? `#${pr.number} ` : ""}
+                    {pr.title || "Pull Request"}
+                  </span>
+                  <ExternalLink className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+                </a>
+              ) : (
+                <div className="flex items-center gap-2 px-2 py-1.5 rounded-lg bg-[var(--bg-panel)]/70 border border-[var(--border)]/80 text-[12px] text-[var(--text-primary)]">
+                  <GitPullRequest className="w-3.5 h-3.5 text-[var(--green)] shrink-0" />
+                  <span className="truncate flex-1">
+                    {pr.number ? `#${pr.number} ` : ""}
+                    {pr.title || "Pull Request"}
+                  </span>
+                </div>
+              ))}
+            {issues.map((issue, i) =>
+              issue.url && /^https?:\/\//i.test(issue.url) ? (
+                <a
+                  key={`${issue.displayKey ?? i}`}
+                  href={issue.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  onClick={(e) => e.stopPropagation()}
+                  className="flex items-center gap-2 px-2 py-1 rounded-md hover:bg-[var(--bg-hover)] text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                  <Tag className="w-3 h-3 text-[var(--purple)] shrink-0" />
+                  <span className="truncate">
+                    {issue.displayKey ? `${issue.displayKey} · ` : ""}
+                    {issue.title || "Issue"}
+                  </span>
+                </a>
+              ) : (
+                <div
+                  key={`${issue.displayKey ?? i}`}
+                  className="flex items-center gap-2 px-2 py-1 rounded-md text-[11.5px] text-[var(--text-secondary)]"
+                >
+                  <Tag className="w-3 h-3 text-[var(--purple)] shrink-0" />
+                  <span className="truncate">
+                    {issue.displayKey ? `${issue.displayKey} · ` : ""}
+                    {issue.title || "Issue"}
+                  </span>
+                </div>
+              ),
             )}
-            {issues.map((issue, i) => (
-              <a
-                key={`${issue.displayKey ?? i}`}
-                href={issue.url || "#"}
-                target="_blank"
-                rel="noreferrer"
-                onClick={(e) => e.stopPropagation()}
-                className="flex items-center gap-2 px-2 py-1 rounded-md hover:bg-[var(--bg-hover)] text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              >
-                <Tag className="w-3 h-3 text-[var(--purple)] shrink-0" />
-                <span className="truncate">
-                  {issue.displayKey ? `${issue.displayKey} · ` : ""}
-                  {issue.title || "Issue"}
-                </span>
-              </a>
-            ))}
           </div>
         )}
       </>
@@ -1021,6 +1081,16 @@ export const ThreadContextRail: React.FC<ThreadContextRailProps> = React.memo(({
           <SlidersHorizontal size={14} />
           Choose what to show
         </button>
+        <div className="mt-2 pt-2 border-t border-[var(--border)]/60">
+          <button
+            type="button"
+            onClick={() => workspaceStore.requestDeleteThread(thread.id)}
+            className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-[12px] text-[var(--red)]/85 hover:text-[var(--red)] hover:bg-[var(--red-soft)] transition-colors cursor-pointer text-left"
+          >
+            <Trash2 className="w-3.5 h-3.5 shrink-0" />
+            <span>Delete thread…</span>
+          </button>
+        </div>
       </div>
     </aside>
   );

@@ -165,4 +165,63 @@ describe("browserVimium", () => {
       { type: "nextTab" },
     ]);
   });
+
+  it("does not append digits to countBuf while a chord prefix is pending and queries empty contenteditable", () => {
+    const listeners = new Map<string, (e: unknown) => void>();
+    const scrolls: Array<{ left: number; top: number; behavior: string }> = [];
+    const script = buildBrowserVimiumScript("tok-2");
+    expect(script).toContain("[contenteditable='true'], [contenteditable='']");
+
+    const fakeWindow: Record<string, unknown> = {
+      innerWidth: 1200,
+      innerHeight: 800,
+      addEventListener(type: string, fn: (e: unknown) => void) {
+        listeners.set(type, fn);
+      },
+      removeEventListener(type: string) {
+        listeners.delete(type);
+      },
+      getComputedStyle() {
+        return { overflowX: "auto", overflowY: "auto" };
+      },
+      scrollBy(opts: { left: number; top: number; behavior: string }) {
+        scrolls.push(opts);
+      },
+    };
+    const fakeDocument = {
+      activeElement: null,
+      body: {},
+      documentElement: {},
+      scrollingElement: {},
+      elementFromPoint() {
+        return null;
+      },
+    };
+    new Function("window", "document", "console", "setTimeout", "clearTimeout", script)(
+      fakeWindow,
+      fakeDocument,
+      { debug() {} },
+      () => 1,
+      () => {},
+    );
+    const onKeyDown = listeners.get("keydown")!;
+    const press = (key: string) =>
+      onKeyDown({
+        key,
+        isComposing: false,
+        ctrlKey: false,
+        metaKey: false,
+        altKey: false,
+        shiftKey: false,
+        preventDefault() {},
+        stopImmediatePropagation() {},
+      });
+
+    // 2g3 should abort the g chord cleanly and not leave countBuf=23.
+    press("2");
+    press("g");
+    press("3");
+    press("j");
+    expect(scrolls).toEqual([{ left: 0, top: 64, behavior: "smooth" }]);
+  });
 });

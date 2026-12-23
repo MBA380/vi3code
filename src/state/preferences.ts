@@ -51,22 +51,31 @@ export function setRawAudio(on: boolean) {
     // Storage may be unavailable or restricted.
   }
 }
-export async function loadPreferences() {
+let webStorageDirty = false;
+function readLocalStorage(): DevicePreferences {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(LOCAL) ?? "{}");
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+async function reloadPreferences() {
   if (window.desktopBridge?.getClientSettings) {
     snapshot = (await window.desktopBridge.getClientSettings()) ?? {};
-  } else {
-    try {
-      const parsed = JSON.parse(localStorage.getItem(LOCAL) ?? "{}");
-      snapshot = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
-    } catch {
-      snapshot = {};
-    }
+  } else if (!webStorageDirty) {
+    snapshot = readLocalStorage();
   }
   listeners.forEach((fn) => fn());
 }
-// The desktop bridge writes a complete client settings object. Serialize patches
-// and re-read before writing so adjacent toggles preserve unrelated preferences.
+// The desktop bridge writes a complete client settings object. Serialize loads
+// and patches and re-read before writing so adjacent calls preserve unrelated preferences.
 let writes = Promise.resolve();
+export function loadPreferences() {
+  const load = writes.then(() => reloadPreferences());
+  writes = load.catch(() => {});
+  return load;
+}
 export function updatePreferences(patch: DevicePreferences) {
   const write = writes.then(() => persist(patch));
   writes = write.catch(() => {});
@@ -79,14 +88,20 @@ async function persist(patch: DevicePreferences) {
       ...(await bridge.getClientSettings()),
       ...patch,
     });
+    await reloadPreferences();
   } else {
+    const stored = readLocalStorage();
+    const merged = webStorageDirty ? { ...stored, ...snapshot, ...patch } : { ...stored, ...patch };
+    snapshot = merged;
     try {
-      localStorage.setItem(LOCAL, JSON.stringify({ ...snapshot, ...patch }));
+      localStorage.setItem(LOCAL, JSON.stringify(merged));
+      webStorageDirty = false;
     } catch {
-      // Storage may be unavailable or restricted.
+      webStorageDirty = true;
+      // Storage may be unavailable or restricted; keep merged snapshot in memory.
     }
+    listeners.forEach((fn) => fn());
   }
-  await loadPreferences();
 }
 
 export function projectGroupKey(

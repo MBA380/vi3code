@@ -2,9 +2,9 @@ import React, { Suspense, useEffect, useMemo, useRef, useState, useSyncExternalS
 import type { Terminal as XTerm } from "@xterm/xterm";
 import { Globe, FileDiff, FolderTree, RefreshCw, Terminal as TerminalIcon, X } from "lucide-react";
 import type { TerminalSummaryInfo, DiffPreviewData, BranchCommitInfo, VcsStatusInfo } from "../protocol/types";
-import { workspaceStore } from "../state/store";
-import { indexDiff, inputDirection, nextMatch } from "../vim/navigation";
-import type { InspectorTab, VimAction } from "../vim/types";
+import { type WorkspaceState, useWorkspaceSelector, workspaceStore } from "../state/store";
+import { defaultRegion, indexDiff, inputDirection, nextMatch } from "../vim/navigation";
+import type { InspectorTab, PaneRegion, VimAction } from "../vim/types";
 
 const LazyBrowserPane = React.lazy(() =>
   import("./BrowserPane").then((m) => ({ default: m.BrowserPane })),
@@ -28,6 +28,8 @@ function listMotion(action: VimAction, current: number, max: number) {
 interface InspectorDrawerProps {
   readonly navigationRef: React.RefObject<InspectorNavigation | null>;
   readonly overlay?: boolean;
+  readonly hasPendingChord?: boolean;
+  readonly edgeHit?: NonNullable<WorkspaceState["edgeHint"]>["side"];
   readonly open: boolean;
   readonly active: boolean;
   readonly tab: InspectorTab;
@@ -44,6 +46,8 @@ interface InspectorDrawerProps {
 export const InspectorDrawer: React.FC<InspectorDrawerProps> = React.memo(({
   navigationRef,
   overlay = false,
+  hasPendingChord = false,
+  edgeHit,
   open,
   active,
   tab,
@@ -57,6 +61,17 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = React.memo(({
   browserPendingUrl,
 }) => {
   const backend = workspaceStore.getBackend();
+  const activeRegion = useWorkspaceSelector(state => state.activeRegion);
+  const focusRequest = useWorkspaceSelector(state => state.focusRequest);
+  const region = active ? activeRegion : undefined;
+  const drawer = useRef<HTMLElement>(null);
+
+  React.useLayoutEffect(() => {
+    if (!region || focusRequest?.region !== region || workspaceStore.getState().activeModal) return;
+    if (region === "diff-list" || region === "diff-preview" || region === "files-list" || region === "files-preview") {
+      drawer.current?.querySelector<HTMLElement>(`[data-inspector-region="${region}"]`)?.focus({ preventScroll: true });
+    }
+  }, [region, focusRequest]);
   const [revision, setRevision] = useState(0);
   const [loading, setLoading] = useState(false);
   const [browserMounted, setBrowserMounted] = useState(tab === "browser");
@@ -70,6 +85,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = React.memo(({
     () => workspaceStore.getState().focusTerminalNonce,
   );
   const lastConsumedTerminalNonceRef = useRef(focusTerminalNonce);
+  const sessionsRef = useRef<HTMLDivElement>(null);
   const [sessions, setSessions] = useState<Record<string, Session>>({});
   const [metadataSource, setMetadataSource] = useState<{ backend: typeof backend; environmentId?: string }>();
   useEffect(() => {
@@ -199,33 +215,40 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = React.memo(({
       term.open(host);
       termRef.current = term;
       const enter = () => {
-        workspaceStore.setActivePane("inspector");
+        selectRegion("terminal");
         workspaceStore.setVimMode("INSERT");
       };
       const leave = () => {
         if (workspaceStore.getState().vimMode === "INSERT") workspaceStore.setVimMode("NORMAL");
       };
+      const release = () => {
+        leave();
+        const state = workspaceStore.getState();
+        if (state.activePane === "inspector" && state.activeRegion === "terminal") {
+          workspaceStore.setActiveRegion("terminal-sessions");
+        }
+      };
       host.addEventListener("focusin", enter);
-      host.addEventListener("focusout", leave);
+      host.addEventListener("focusout", release);
       try {
         fit.fit();
       } catch {
         // Host may not have measurable dimensions yet.
       }
-      if (workspaceStore.getState().activePane === "inspector") {
-        requestAnimationFrame(() => term.focus());
-      }
+      const focusRaf = requestAnimationFrame(() => {
+        if (!disposed && canFocusTerminal()) term.focus();
+      });
 
       let ctrlBackslashPending = false;
       term.attachCustomKeyEventHandler((ev) => {
-        if (ev.type !== "keydown") return true;
+        if (ev.type !== "keydown" || ev.defaultPrevented || ev.isComposing || workspaceStore.getState().activeModal) return true;
         // Single-chord escape from terminal back to Inspector NORMAL mode
         if ((ev.shiftKey || ev.altKey) && ev.key === "Escape") {
           ev.preventDefault();
           ev.stopPropagation();
           ctrlBackslashPending = false;
           term.blur();
-          workspaceStore.setVimMode("NORMAL");
+          workspaceStore.focusPane("inspector", "terminal-sessions");
           return false;
         }
         // Neovim terminal escape: Ctrl+\ followed by Ctrl+n returns to NORMAL mode
@@ -239,23 +262,29 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = React.memo(({
           ev.stopPropagation();
           ctrlBackslashPending = false;
           term.blur();
-          workspaceStore.setVimMode("NORMAL");
+          workspaceStore.focusPane("inspector", "terminal-sessions");
           return false;
         }
         ctrlBackslashPending = false;
-        // Ctrl+h jumps directly out of the terminal back to the chat pane in one keypress
-        if (ev.ctrlKey && !ev.altKey && ev.key.toLowerCase() === "h") {
-          ev.preventDefault();
-          ev.stopPropagation();
-          term.blur();
-          workspaceStore.setVimMode("NORMAL");
-          workspaceStore.setActivePane(workspaceStore.getState().lastThreadPane);
-          return false;
+        // Preserve shell shortcuts (including Ctrl+l) while supporting Option-key layouts.
+        if (!ev.shiftKey && !ev.metaKey && ev.ctrlKey !== ev.altKey && !ev.getModifierState("AltGraph")) {
+          const key = ev.key.toLowerCase();
+          const left = key === "h" || (ev.altKey && ev.code === "KeyH");
+          const right = ev.altKey && (key === "l" || ev.code === "KeyL");
+          if (left || right) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            term.blur();
+            workspaceStore.focusDirection(left ? "left" : "right");
+            return false;
+          }
         }
         return true;
       });
 
+      let terminalEnded = false;
       const onDataSub = term.onData((data) => {
+        if (terminalEnded) return;
         void backend.writeTerminal(threadId, data, activeTermId).catch(report);
       });
 
@@ -265,32 +294,46 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = React.memo(({
         term.cols,
         term.rows,
         (ev) => {
-          if (ev.type === "snapshot" && ev.data) term.write(ev.data);
-          else if (ev.type === "output" && ev.data) term.write(ev.data);
+          if (ev.type === "snapshot" && ev.data) {
+            terminalEnded = false;
+            term.write(ev.data);
+          } else if (ev.type === "output" && ev.data) term.write(ev.data);
           else if (ev.type === "restarted") {
+            terminalEnded = false;
             term.reset();
             if (ev.data) term.write(ev.data);
-          } else if (ev.type === "closed") term.writeln("\r\n\x1b[90m[terminal closed]\x1b[0m");
-          else if (ev.type === "cleared") term.clear();
-          else if (ev.type === "exited") term.writeln(`\r\n\x1b[90m[process exited ${ev.exitCode ?? 0}]\x1b[0m`);
-          else if (ev.type === "error") term.writeln(`\r\n\x1b[31m[terminal error: ${ev.message}]\x1b[0m`);
+          } else if (ev.type === "closed") {
+            terminalEnded = true;
+            term.writeln("\r\n\x1b[90m[terminal closed]\x1b[0m");
+          } else if (ev.type === "cleared") term.clear();
+          else if (ev.type === "exited") {
+            terminalEnded = true;
+            term.writeln(`\r\n\x1b[90m[process exited ${ev.exitCode ?? 0}]\x1b[0m`);
+          } else if (ev.type === "error") term.writeln(`\r\n\x1b[31m[terminal error: ${ev.message}]\x1b[0m`);
         },
         activeTermId,
       );
 
+      let lastCols = term.cols;
+      let lastRows = term.rows;
       const observer = new ResizeObserver(() => {
+        if (host.clientWidth === 0 || host.clientHeight === 0) return;
         try {
           fit.fit();
+          if (term.cols === lastCols && term.rows === lastRows) return;
+          lastCols = term.cols;
+          lastRows = term.rows;
           void backend.resizeTerminal(threadId, term.cols, term.rows, activeTermId).catch(report);
         } catch {}
       });
       observer.observe(host);
 
       cleanup = () => {
+        cancelAnimationFrame(focusRaf);
         unsubTheme();
         if (host.contains(document.activeElement)) leave();
         host.removeEventListener("focusin", enter);
-        host.removeEventListener("focusout", leave);
+        host.removeEventListener("focusout", release);
         observer.disconnect();
         onDataSub.dispose();
         unsub();
@@ -307,21 +350,28 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = React.memo(({
     };
   }, [ready, open, tab, threadId, cwd, activeTermId, backend]);
 
-  // Focus xterm only when a new terminal-focus request arrives while the terminal tab is active.
-  useEffect(() => {
-    if (!open || !active || tab !== "terminal") {
-      lastConsumedTerminalNonceRef.current = focusTerminalNonce;
-      return;
-    }
-    if (focusTerminalNonce === 0 || focusTerminalNonce === lastConsumedTerminalNonceRef.current) return;
+  React.useLayoutEffect(() => {
+    const requested = focusTerminalNonce !== lastConsumedTerminalNonceRef.current;
     lastConsumedTerminalNonceRef.current = focusTerminalNonce;
-    const id = requestAnimationFrame(() => termRef.current?.focus());
-    return () => cancelAnimationFrame(id);
-  }, [open, active, tab, focusTerminalNonce, ready, activeTermId]);
+    if (!open || !active || tab !== "terminal" || workspaceStore.getState().activeModal) return;
+    if (requested && activeRegion !== "terminal") {
+      workspaceStore.setActiveRegion("terminal");
+    } else if (canFocusTerminal()) {
+      termRef.current?.focus();
+    } else if (activeRegion === "terminal-sessions" && focusRequest?.region === "terminal-sessions") {
+      sessionsRef.current?.focus({ preventScroll: true });
+    }
+  }, [open, active, tab, activeRegion, focusRequest, focusTerminalNonce]);
 
   if (!open) return null;
   return (
     <aside
+      ref={drawer}
+      data-pane="inspector"
+      data-multi-pane="true"
+      data-active={active ? "true" : "false"}
+      data-region={region ?? defaultRegion("inspector", tab)}
+      data-edge-hit={edgeHit}
       onClick={() => workspaceStore.setActivePane("inspector")}
       className={`${overlay ? "absolute inset-y-0 z-30 shadow-2xl right-0 w-[min(92vw,440px)]" : "w-[320px] xl:w-[440px] max-w-[48vw]"} shrink-0 flex flex-col bg-[var(--bg-panel)] border-l transition-colors ${
         active ? "border-l-[var(--border-focus)]" : "border-l-[var(--border)]"
@@ -389,11 +439,11 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = React.memo(({
       {tab === "diff" && (
         <DiffPanel
           key={key + cwd}
-          {...{ cwd, threadId, cursor, revision, setLoading, navigationRef }}
+          {...{ cwd, threadId, cursor, revision, setLoading, navigationRef, region }}
           refresh={() => setRevision((r) => r + 1)}
         />
       )}
-      {tab === "files" && <FilesPanel key={key + cwd} {...{ cwd, cursor, fileToOpen, filesMode, grepQuery, navigationRef }} />}
+      {tab === "files" && <FilesPanel key={key + cwd} {...{ cwd, cursor, fileToOpen, filesMode, grepQuery, navigationRef, region, focusRequest }} />}
       {browserMounted && (
         <div className={tab === "browser" ? "flex-1 min-h-0 flex flex-col overflow-hidden" : "hidden"}>
           <Suspense
@@ -407,6 +457,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = React.memo(({
               threadId={threadId}
               environmentId={environmentId}
               pendingUrl={browserPendingUrl}
+              hasPendingChord={hasPendingChord}
               onConsumePendingUrl={() => workspaceStore.consumeBrowserPendingUrl()}
               active={open && active && tab === "browser"}
             />
@@ -419,7 +470,8 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = React.memo(({
             <span className="truncate">{cwd}</span>
             <span className="shrink-0">i focus · Ctrl+h ← chat · Shift+Esc → NORMAL</span>
           </div>
-          <div className="flex items-center gap-1 px-2 py-1 text-xs font-mono">
+          <div ref={sessionsRef} tabIndex={-1} data-inspector-region="terminal-sessions"
+            className={"flex items-center gap-1 px-2 py-1 text-xs font-mono outline-none" + accent(region === "terminal-sessions")}>
             <div className="flex gap-1 overflow-x-auto">
               {session.ids.map((id) => (
                 <div key={id} className="flex shrink-0">
@@ -430,7 +482,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = React.memo(({
                   >
                     {session.summaries.get(id)?.label || id}
                   </button>
-                  <button title={`Close ${id}`} onClick={() => void closeTerm(id)}>
+                  <button type="button" title={`Close ${id}`} onClick={() => void closeTerm(id)}>
                     ×
                   </button>
                 </div>
@@ -465,7 +517,8 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = React.memo(({
               </button>
             </div>
           ) : (
-            <div ref={termHostRef} className="flex-1 min-h-0 w-full overflow-hidden" />
+            <div ref={termHostRef} data-inspector-region="terminal"
+              className={"flex-1 min-h-0 w-full overflow-hidden" + accent(region === "terminal")} />
           )}
         </div>
       )}
@@ -477,6 +530,30 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = React.memo(({
     </aside>
   );
 });
+
+function canFocusTerminal() {
+  const state = workspaceStore.getState();
+  return state.inspectorOpen && state.inspectorTab === "terminal" && state.activePane === "inspector" &&
+    state.activeRegion === "terminal" && !state.activeModal && state.vimMode !== "COMMAND" && state.vimMode !== "SEARCH";
+}
+
+function selectRegion(region: PaneRegion) {
+  workspaceStore.setActivePane("inspector");
+  workspaceStore.setActiveRegion(region);
+}
+
+function accent(selected: boolean) {
+  return selected ? " ring-1 ring-inset ring-[var(--accent)]/50" : "";
+}
+
+function handlePreview(action: VimAction, viewer: HTMLElement | null) {
+  if (action.type === "mode.normal") workspaceStore.focusDirection("up");
+  else if (action.type === "cursor.move") viewer?.scrollBy({ top: action.delta * 54, behavior: "smooth" });
+  else if (action.type === "cursor.top" || action.type === "cursor.bottom") {
+    viewer?.scrollTo({ top: action.type === "cursor.top" ? 0 : viewer.scrollHeight, behavior: "smooth" });
+  } else return false;
+  return true;
+}
 
 interface Session {
   ids: string[];
@@ -523,6 +600,7 @@ function report(error: unknown) {
 
 function DiffPanel({
   navigationRef,
+  region,
   cwd,
   threadId,
   cursor,
@@ -530,6 +608,7 @@ function DiffPanel({
   setLoading,
   refresh,
 }: Pick<InspectorDrawerProps, "navigationRef" | "cwd" | "threadId" | "cursor"> & {
+  region?: PaneRegion;
   revision: number;
   setLoading: (v: boolean) => void;
   refresh: () => void;
@@ -676,12 +755,14 @@ function DiffPanel({
   }, [diff, patch, clampedDiffCursor, hunk, showAllDiffLines]);
   React.useImperativeHandle(navigationRef, () => ({
     handle(action) {
+      if (region === "diff-preview" && handlePreview(action, viewer.current)) return true;
       const index = listMotion(action, clampedDiffCursor, maxDiffIdx);
       if (index !== null || action.type === "fold.toggle") {
         setHunk(null);
         const target = index ?? clampedDiffCursor;
         workspaceStore.setInspectorCursor(target);
         if (target === clampedDiffCursor) jump(target);
+        if (action.type === "fold.toggle") workspaceStore.focusPane("inspector", "diff-preview");
         return true;
       }
       if (action.type !== "cursor.jumpSection" || action.kind !== "hunk") return false;
@@ -786,11 +867,12 @@ function DiffPanel({
           </div>
         )}
       </div>
-      <div ref={stats} className="max-h-32 overflow-auto p-1">
+      <div ref={stats} tabIndex={-1} data-inspector-region="diff-list" onClick={() => selectRegion("diff-list")}
+        className={"max-h-32 overflow-auto p-1 outline-none" + accent(region === "diff-list")}>
         {diffFiles.map((f, i) => (
           <button
             key={f.path}
-            aria-pressed={cursor === i}
+            aria-pressed={clampedDiffCursor === i}
             className={pill + " flex w-full gap-2"}
             onClick={() => {
               setHunk(null);
@@ -806,8 +888,11 @@ function DiffPanel({
       </div>
       <div
         ref={viewer}
+        tabIndex={-1}
         data-scroll-pane="inspector"
-        className="flex-1 overflow-auto bg-[var(--bg-status)] p-2 whitespace-pre leading-relaxed"
+        data-inspector-region="diff-preview"
+        onClick={() => selectRegion("diff-preview")}
+        className={"flex-1 overflow-auto outline-none bg-[var(--bg-status)] p-2 whitespace-pre leading-relaxed" + accent(region === "diff-preview")}
       >
         {error ||
           (diff
@@ -874,13 +959,22 @@ function DiffPanel({
 type FileRow = { path: string; line?: number; text?: string; directory?: boolean };
 function FilesPanel({
   navigationRef,
+  region,
+  focusRequest,
   cwd,
   cursor,
   fileToOpen,
   filesMode,
   grepQuery,
-}: Pick<InspectorDrawerProps, "navigationRef" | "cwd" | "cursor" | "fileToOpen" | "filesMode" | "grepQuery">) {
+}: Pick<InspectorDrawerProps, "navigationRef" | "cwd" | "cursor" | "fileToOpen" | "filesMode" | "grepQuery"> & {
+  region?: PaneRegion;
+  focusRequest: WorkspaceState["focusRequest"];
+}) {
   const backend = workspaceStore.getBackend();
+  const fileToOpenNonce = useSyncExternalStore(
+    workspaceStore.subscribe,
+    () => workspaceStore.getState().fileToOpenNonce,
+  );
   const grep = filesMode === "grep";
   const [filter, setFilter] = useState("");
   const [folder, setFolder] = useState("");
@@ -900,14 +994,25 @@ function FilesPanel({
   const path = selected && !selected.directory ? selected.path : null;
   const line = selected?.line;
   const lastCursor = useRef(clampedCursor);
+  React.useLayoutEffect(() => {
+    const state = workspaceStore.getState();
+    if (state.activePane === "inspector" && state.activeRegion === "files-filter" && !state.activeModal) {
+      filterInput.current?.focus({ preventScroll: true });
+    } else {
+      filterInput.current?.blur();
+    }
+  }, [region, focusRequest, filesMode]);
+
   function openRow(index: number) {
     const row = rows[index];
     if (!row) return;
     setLinked(null);
     if (row.directory) {
+      selectRegion("files-list");
       setFilter("");
       setFolder(row.path);
     } else {
+      selectRegion("files-preview");
       workspaceStore.setInspectorCursor(index);
       if (match.current) match.current.scrollIntoView({ block: "center" });
       else code.current?.scrollTo(0, 0);
@@ -923,6 +1028,7 @@ function FilesPanel({
   }
   React.useImperativeHandle(navigationRef, () => ({
     handle(action) {
+      if (region === "files-preview" && handlePreview(action, code.current)) return true;
       const index = listMotion(action, clampedCursor, maxFileIdx);
       if (index !== null) {
         setLinked(null);
@@ -948,7 +1054,7 @@ function FilesPanel({
   }, [query, folder, grep]);
   useEffect(() => {
     if (!grep && fileToOpen) setLinked(fileToOpen);
-  }, [fileToOpen, grep]);
+  }, [fileToOpen, fileToOpenNonce, grep]);
   useEffect(() => {
     list.current?.children[clampedCursor]?.scrollIntoView({ block: "nearest" });
   }, [clampedCursor, rows]);
@@ -1033,8 +1139,26 @@ function FilesPanel({
           key={filesMode}
           ref={filterInput}
           {...inputProps}
+          data-inspector-region="files-filter"
+          onFocus={() => {
+            selectRegion("files-filter");
+            inputProps.onFocus();
+          }}
+          onBlur={() => {
+            const state = workspaceStore.getState();
+            if (state.activePane === "inspector" && state.activeRegion === "files-filter") {
+              workspaceStore.setActiveRegion("files-list");
+            }
+            if (state.vimMode === "INSERT") inputProps.onBlur();
+          }}
           onKeyDown={e => {
             if (e.nativeEvent.isComposing) return;
+            if (e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && (e.key === "j" || e.key === "k")) {
+              e.preventDefault();
+              e.stopPropagation();
+              workspaceStore.focusDirection(e.key === "j" ? "down" : "up");
+              return;
+            }
             const direction = inputDirection(e);
             if (direction) {
               e.preventDefault();
@@ -1045,7 +1169,7 @@ function FilesPanel({
               openRow(clampedCursor);
             } else inputProps.onKeyDown(e);
           }}
-          autoFocus={grep}
+          autoFocus={grep && !!region}
           value={query}
           placeholder={grep ? "Search file contents…" : "Filter workspace files…"}
           onChange={(e) =>
@@ -1058,7 +1182,8 @@ function FilesPanel({
           </button>
         )}
       </div>
-      <div ref={list} className="max-h-44 overflow-auto border-b border-[var(--border)] px-1">
+      <div ref={list} tabIndex={-1} data-inspector-region="files-list"
+        className={"max-h-44 overflow-auto outline-none border-b border-[var(--border)] px-1" + accent(region === "files-list")}>
         {rows.map((row, i) => (
           <button
             key={i}
@@ -1090,8 +1215,11 @@ function FilesPanel({
       )}
       <div
         ref={code}
+        tabIndex={-1}
         data-scroll-pane="inspector"
-        className="flex-1 overflow-auto whitespace-pre leading-relaxed bg-[var(--bg-status)] p-2"
+        data-inspector-region="files-preview"
+        onClick={() => selectRegion("files-preview")}
+        className={"flex-1 overflow-auto outline-none whitespace-pre leading-relaxed bg-[var(--bg-status)] p-2" + accent(region === "files-preview")}
       >
         {content === null
           ? path

@@ -10,7 +10,7 @@ export type ParsedCommand =
   | { kind: "project"; action: "add"; path?: string }
   | { kind: "git"; action: "branches" | "pull" | "commit"; message?: string }
   | { kind: "model"; query?: string }
-  | { kind: "mode"; mode: "plan" | "default" }
+  | { kind: "mode"; mode: "plan" | "default" | "" }
   | { kind: "theme"; theme?: ThemeId }
   | { kind: "settings" }
   | { kind: "details" }
@@ -34,7 +34,7 @@ const definitions: [string, string, string][] = [
   ["new n", "[title]", "Create a thread"],
   ["worktree wt", "[title]", "Create a thread in a new worktree"],
   ["vsplit vs split", "", "Split vertically"],
-  ["close q", "", "Close split"],
+  ["close q", "", "Close active pane"],
   ["only zen", "", "Toggle Zen mode"],
   ["diff", "", "Show diff"],
   ["files", "", "Show files"],
@@ -47,7 +47,7 @@ const definitions: [string, string, string][] = [
   ["pull", "", "Pull from upstream"],
   ["commit", "[msg]", "Commit changes"],
   ["fork", "", "Fork thread"],
-  ["delete", "", "Delete thread"],
+  ["delete", "", "Delete thread permanently"],
   ["unread", "", "Mark thread unread"],
   ["archive", "", "Archive thread"],
   ["settle", "", "Mark thread settled"],
@@ -128,13 +128,13 @@ export function parseExCommand(raw: string): ParsedCommand {
     }
     case "tag":
     case "untag":
-      return arg ? { kind: "thread", action: command, arg } : unknown;
+      return { kind: "thread", action: command, arg: arg || "" };
     case "model":
       return arg ? { kind: "model", query: arg } : { kind: "model" };
     case "connect":
       return arg ? { kind: "connect", url: arg } : { kind: "connect" };
     case "mode":
-      return arg === "plan" || arg === "default" ? { kind: "mode", mode: arg } : unknown;
+      return arg === "plan" || arg === "default" || arg === "" ? { kind: "mode", mode: arg } : unknown;
     case "theme": {
       if (!arg) return { kind: "theme" };
       const theme = themes.find(id => id === arg);

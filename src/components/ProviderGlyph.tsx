@@ -7,11 +7,12 @@ export const ProviderGlyph: React.FC<{
   readonly size?: number;
 }> = ({ providerId, driverKind, label, size = 16 }) => {
   const key = `${driverKind ?? ""} ${providerId} ${label ?? ""}`.toLowerCase();
+  const gradId = `vi-agy-grad-${React.useId().replace(/:/g, "")}`;
   if (key.includes("antigravity") || key.includes("gemini") || key.includes("google")) {
     return (
       <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className="shrink-0" aria-hidden="true">
         <defs>
-          <linearGradient id="vi-agy-grad" x1="4" y1="20" x2="20" y2="4" gradientUnits="userSpaceOnUse">
+          <linearGradient id={gradId} x1="4" y1="20" x2="20" y2="4" gradientUnits="userSpaceOnUse">
             <stop offset="0%" stopColor="#3b82f6" />
             <stop offset="50%" stopColor="#8b5cf6" />
             <stop offset="100%" stopColor="#38bdf8" />
@@ -19,7 +20,7 @@ export const ProviderGlyph: React.FC<{
         </defs>
         <path
           d="M5 19.5C7.6 12.2 9.9 4.5 12 4.5C14.1 4.5 16.4 12.2 19 19.5C16.2 16.6 14 14.8 12 14.8C10 14.8 7.8 16.6 5 19.5Z"
-          fill="url(#vi-agy-grad)"
+          fill={`url(#${gradId})`}
         />
       </svg>
     );
@@ -52,7 +53,10 @@ export const ProviderGlyph: React.FC<{
   }
   const letters = (label || providerId).slice(0, 2).toUpperCase();
   return (
-    <span className="w-4 h-4 rounded bg-[var(--bg-elevated)] border border-[var(--border)] text-[9px] font-mono font-bold inline-flex items-center justify-center shrink-0 text-[var(--text-secondary)]">
+    <span
+      style={{ width: size, height: size, fontSize: Math.max(9, Math.round(size * 0.62)) }}
+      className="rounded bg-[var(--bg-elevated)] border border-[var(--border)] font-mono font-bold inline-flex items-center justify-center shrink-0 text-[var(--text-secondary)]"
+    >
       {letters}
     </span>
   );

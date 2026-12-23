@@ -31,9 +31,9 @@ export function QuestionPanel({
   const ref = useRef<HTMLDivElement>(null);
   const title = useId();
   const timer = useRef<number | undefined>(undefined);
-  const latest = useRef({ advance, selected });
+  const latest = useRef({ advance, selected, questionId: q.id });
   useLayoutEffect(() => {
-    latest.current = { advance, selected };
+    latest.current = { advance, selected, questionId: q.id };
   });
   useLayoutEffect(() => {
     const sync = () => setTyping(document.activeElement === editor.current);
@@ -45,16 +45,24 @@ export function QuestionPanel({
       document.removeEventListener("focusout", sync);
     };
   }, [editor]);
-  useLayoutEffect(() => () => window.clearTimeout(timer.current), [disabled, collapsed, active]);
+  useLayoutEffect(
+    () => () => window.clearTimeout(timer.current),
+    [disabled, collapsed, active, q.id, prompt.requestId, threadId],
+  );
   const select = (value: string) => {
     const previous = flow.getDraft();
     if (disabled || !flow.select(value)) return;
     if (previous.draft || previous.attachments.length)
       workspaceStore.pushToast("Your draft will be back after this question", "info");
     if (q.multiSelect) return;
+    const originQuestionId = q.id;
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => {
-      if (!workspaceStore.getState().activeModal && latest.current.selected.includes(value))
+      if (
+        !workspaceStore.getState().activeModal &&
+        latest.current.questionId === originQuestionId &&
+        latest.current.selected.includes(value)
+      )
         latest.current.advance();
     }, 200);
   };
@@ -98,6 +106,7 @@ export function QuestionPanel({
       aria-label="Pending question"
       ref={ref}
       onKeyDown={(e) => {
+        if (e.ctrlKey || e.metaKey || e.altKey) return;
         if (e.key === " " || e.key === "Enter") {
           e.stopPropagation();
           if (e.repeat) e.preventDefault();

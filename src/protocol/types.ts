@@ -355,6 +355,15 @@ export interface ThreadGroup {
   readonly icon?: ThreadGroupIcon;
 }
 
+export interface PendingBackgroundTask {
+  readonly id?: string;
+  readonly kind: string;
+  readonly label?: string;
+  readonly title?: string;
+  readonly startedAt?: string;
+  readonly childThreadId?: string;
+}
+
 export interface ThreadShell {
   readonly activeProviderThreadId?: string | null;
   readonly id: string;
@@ -377,11 +386,14 @@ export interface ThreadShell {
   readonly latestRunRequestedAt?: string | null;
   readonly latestRunStartedAt?: string | null;
   readonly latestRunCompletedAt?: string | null;
+  readonly latestRunBackgroundWake?: boolean;
   readonly activityRunStartedAt?: string | null;
   readonly latestUserMessageAt?: string | null;
   readonly latestUserAuthoredMessageAt?: string | null;
   readonly lastError?: string | null;
   readonly pendingRuntimeRequest?: PendingRuntimeRequestSummary | null;
+  readonly pendingBackgroundTasks?: ReadonlyArray<PendingBackgroundTask>;
+  readonly runningSubagentCount?: number;
   readonly latestVisibleMessage?: LatestMessageSummary | null;
   readonly itemCount?: number;
   readonly createdAt: string;
@@ -455,6 +467,8 @@ export interface ChatAttachmentInput {
   readonly name: string;
   readonly mimeType: string;
   readonly dataUrl?: string;
+  readonly file?: Blob;
+  readonly previewUrl?: string;
   readonly sizeBytes?: number;
 }
 
@@ -465,6 +479,7 @@ export interface TurnItemAttachment {
   readonly mimeType?: string;
   readonly sizeBytes?: number;
   readonly path?: string;
+  readonly url?: string;
   readonly dataUrl?: string;
   readonly source?: unknown;
 }
@@ -968,6 +983,16 @@ export interface ProjectFileEntry {
   readonly size?: number;
 }
 
+export interface FilesystemBrowseEntry {
+  readonly name: string;
+  readonly fullPath: string;
+}
+
+export interface FilesystemBrowseResult {
+  readonly parentPath: string;
+  readonly entries: ReadonlyArray<FilesystemBrowseEntry>;
+}
+
 export interface ContentSearchMatch {
   readonly path: string;
   readonly line: number;
@@ -1214,6 +1239,7 @@ export interface BackendAdapter extends DetailsBackend {
     threadId?: string,
   ): Promise<string | void>;
   listFiles(cwd: string, query?: string): Promise<ReadonlyArray<ProjectFileEntry>>;
+  browseFilesystem?(partialPath: string, cwd?: string): Promise<FilesystemBrowseResult>;
   searchContents(cwd: string, query: string): Promise<ReadonlyArray<ContentSearchMatch>>;
   readFile(cwd: string, relativePath: string): Promise<string>;
   openInEditor(targetPath: string, editor?: string): Promise<void>;

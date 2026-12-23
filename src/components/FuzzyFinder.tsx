@@ -2,20 +2,29 @@ import { inputDirection } from "../vim/navigation";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
+  Bot,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  CircleDashed,
   GitBranch,
   LoaderCircle,
   Pin,
   Search,
-  Sparkles,
   Terminal,
 } from "lucide-react";
-import type { ProjectShell, ThreadGroup, ThreadShell } from "../protocol/types";
-import { isThreadAttention } from "../state/store";
+import type { ProjectShell, ServerConfigSnapshot, ThreadGroup, ThreadShell } from "../protocol/types";
+import { isThreadAttention, useWorkspaceSelector } from "../state/store";
+import { resolveModelDisplay } from "../utils/display";
 import { EX_COMMANDS } from "../vim/commands";
-import { buildSidebarRows, isListedSidebarThread, isSidebarWorkingThread, type SidebarSection } from "./Sidebar";
+import { ProviderGlyph } from "./ProviderGlyph";
+import {
+  buildSidebarRows,
+  getThreadBackgroundCount,
+  isListedSidebarThread,
+  isSidebarWorkingThread,
+  type SidebarSection,
+} from "./Sidebar";
 import { ThreadGroupBadgeIcon } from "./ThreadGroupModal";
 
 type FuzzyActionItem =
@@ -25,6 +34,9 @@ type FuzzyActionItem =
       readonly title: string;
       readonly subtitle: string;
       readonly badge?: string;
+      readonly modelDisplay?: ReturnType<typeof resolveModelDisplay> | null;
+      readonly bgCount: number;
+      readonly waitingOnChildren: boolean;
       readonly threadId: string;
       readonly section: SidebarSection;
       readonly pinned: boolean;
@@ -47,6 +59,7 @@ type FuzzyActionItem =
       readonly subtitle: string;
       readonly badge: string;
       readonly commandName: string;
+      readonly searchText: string;
     };
 
 type FuzzyDisplayRow =
@@ -57,6 +70,7 @@ interface FuzzyFinderProps {
   readonly open: boolean;
   readonly threads: ReadonlyArray<ThreadShell>;
   readonly projects: ReadonlyArray<ProjectShell>;
+  readonly serverConfig?: ServerConfigSnapshot | null;
   readonly threadGroupsEnabled?: boolean;
   readonly onClose: () => void;
   readonly onSelectThread: (threadId: string, split: boolean) => void;
@@ -84,42 +98,61 @@ export const FuzzyFinder: React.FC<FuzzyFinderProps> = ({
   open,
   threads,
   projects,
+  serverConfig,
   threadGroupsEnabled = false,
   onClose,
   onSelectThread,
   onRunCommand,
 }) => {
+  const storeServerConfig = useWorkspaceSelector((s) => s.serverConfig);
+  const providers = (serverConfig ?? storeServerConfig)?.providers;
   const [query, setQuery] = useState("");
   const [cursor, setCursor] = useState(0);
   const [settledExpanded, setSettledExpanded] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
-    if (open) {
-      setQuery("");
-      setCursor(0);
-      setSettledExpanded(false);
-      setTimeout(() => inputRef.current?.focus(), 0);
-    }
+    if (!open) return;
+    previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    lastPointerRef.current = null;
+    setQuery("");
+    setCursor(0);
+    setSettledExpanded(false);
+    const timer = setTimeout(() => inputRef.current?.focus(), 0);
+    return () => {
+      clearTimeout(timer);
+      const prev = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (prev?.isConnected && typeof prev.focus === "function") {
+        prev.focus({ preventScroll: true });
+      }
+    };
   }, [open]);
 
   const projectMap = useMemo(() => new Map(projects.map((p) => [p.id, p.title])), [projects]);
 
-  const uniqueCommands = useMemo(
-    () =>
-      EX_COMMANDS.filter((c, i, arr) => arr.findIndex((x) => x.description === c.description) === i).map(
-        (cmd): Extract<FuzzyActionItem, { kind: "command" }> => ({
-          id: `c:${cmd.name}`,
-          kind: "command",
-          title: cmd.usage,
-          subtitle: cmd.description,
-          badge: "ex",
-          commandName: cmd.name,
-        }),
-      ),
-    [],
-  );
+  const uniqueCommands = useMemo(() => {
+    const grouped = new Map<string, { cmd: (typeof EX_COMMANDS)[number]; names: string[] }>();
+    for (const cmd of EX_COMMANDS) {
+      const existing = grouped.get(cmd.description);
+      if (existing) existing.names.push(`:${cmd.name}`);
+      else grouped.set(cmd.description, { cmd, names: [`:${cmd.name}`] });
+    }
+    return [...grouped.values()].map(
+      ({ cmd, names }): Extract<FuzzyActionItem, { kind: "command" }> => ({
+        id: `c:${cmd.name}`,
+        kind: "command",
+        title: cmd.usage,
+        subtitle: cmd.description,
+        badge: "ex",
+        commandName: cmd.name,
+        searchText: `${cmd.usage} ${names.join(" ")} ${cmd.description}`,
+      }),
+    );
+  }, []);
 
   const { displayRows, actionItems } = useMemo(() => {
     const toThreadItem = (
@@ -127,17 +160,23 @@ export const FuzzyFinder: React.FC<FuzzyFinderProps> = ({
       section: SidebarSection,
     ): Extract<FuzzyActionItem, { kind: "thread" }> => {
       const projTitle = projectMap.get(t.projectId) ?? "No project";
+      const modelDisplay = t.modelSelection ? resolveModelDisplay(t.modelSelection, providers) : null;
+      const bgCount = getThreadBackgroundCount(t);
+      const waitingOnChildren = bgCount > 0 && !t.pendingRuntimeRequest;
       return {
         id: `t:${t.id}`,
         kind: "thread",
         title: t.title,
         subtitle: t.branch ? `${projTitle} · ${t.branch}` : projTitle,
-        badge: t.modelSelection?.model,
+        badge: modelDisplay?.modelLabel,
+        modelDisplay,
+        bgCount,
+        waitingOnChildren,
         threadId: t.id,
         section,
         pinned: Boolean(t.pinnedAt),
         working: isSidebarWorkingThread(t),
-        waiting: Boolean(t.pendingRuntimeRequest || t.status === "waiting"),
+        waiting: Boolean(t.pendingRuntimeRequest || (t.status === "waiting" && !waitingOnChildren)),
         attention: isThreadAttention(t),
         settled: Boolean(t.settledAt),
         group: threadGroupsEnabled && t.group ? t.group : undefined,
@@ -215,7 +254,7 @@ export const FuzzyFinder: React.FC<FuzzyFinderProps> = ({
     // Command search (`:...`)
     if (q.startsWith(":")) {
       const matches = uniqueCommands
-        .map((item) => ({ item, score: fuzzyScore(`${item.title} ${item.subtitle}`, q) }))
+        .map((item) => ({ item, score: fuzzyScore(item.searchText, q) }))
         .filter((e) => e.score >= 0)
         .sort((a, b) => b.score - a.score)
         .map((e) => e.item);
@@ -251,7 +290,7 @@ export const FuzzyFinder: React.FC<FuzzyFinderProps> = ({
       .map((e) => e.item);
 
     const scoredCommands = uniqueCommands
-      .map((item) => ({ item, score: fuzzyScore(`${item.title} ${item.subtitle}`, q) }))
+      .map((item) => ({ item, score: fuzzyScore(item.searchText, q) }))
       .filter((e) => e.score >= 0)
       .sort((a, b) => b.score - a.score)
       .slice(0, 12)
@@ -276,7 +315,7 @@ export const FuzzyFinder: React.FC<FuzzyFinderProps> = ({
     pushSection("hdr-cmd-q", "Commands", scoredCommands);
 
     return { displayRows: display, actionItems: actions };
-  }, [projects, threads, projectMap, query, settledExpanded, threadGroupsEnabled, uniqueCommands]);
+  }, [projects, threads, projectMap, providers, query, settledExpanded, threadGroupsEnabled, uniqueCommands]);
 
   const clampedCursor = Math.max(0, Math.min(cursor, actionItems.length - 1));
 
@@ -305,12 +344,22 @@ export const FuzzyFinder: React.FC<FuzzyFinderProps> = ({
     }
   };
 
+  const handlePointerMove = (e: React.MouseEvent, idx: number) => {
+    const last = lastPointerRef.current;
+    if (last && last.x === e.clientX && last.y === e.clientY) return;
+    lastPointerRef.current = { x: e.clientX, y: e.clientY };
+    setCursor(idx);
+  };
+
   return (
     <div
       onClick={onClose}
       className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex items-start justify-center pt-[12vh] px-4"
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Fuzzy finder"
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-xl rounded-xl border border-[var(--border-focus)]/70 bg-[var(--bg-sidebar)] shadow-2xl overflow-hidden"
       >
@@ -385,7 +434,7 @@ export const FuzzyFinder: React.FC<FuzzyFinderProps> = ({
                     data-fuzzy-idx={actionIndex}
                     data-fuzzy-settled-toggle="true"
                     type="button"
-                    onMouseMove={() => setCursor(actionIndex)}
+                    onMouseMove={(e) => handlePointerMove(e, actionIndex)}
                     onClick={() => setSettledExpanded((v) => !v)}
                     className={`w-full mt-1 text-left px-3 py-2 rounded-lg flex items-center justify-between text-xs font-mono transition-colors cursor-pointer border-t border-[var(--border)]/60 ${
                       isSelected
@@ -408,7 +457,7 @@ export const FuzzyFinder: React.FC<FuzzyFinderProps> = ({
                   key={item.id}
                   data-fuzzy-idx={actionIndex}
                   type="button"
-                  onMouseMove={() => setCursor(actionIndex)}
+                  onMouseMove={(e) => handlePointerMove(e, actionIndex)}
                   onClick={() => activate(item, false)}
                   className={`w-full text-left px-3 py-2 rounded-lg flex items-center gap-2.5 transition-colors cursor-pointer ${
                     isSelected
@@ -419,7 +468,9 @@ export const FuzzyFinder: React.FC<FuzzyFinderProps> = ({
                   }`}
                 >
                   {item.kind === "thread" ? (
-                    item.working ? (
+                    item.waitingOnChildren ? (
+                      <CircleDashed className="w-3.5 h-3.5 text-[var(--text-secondary)] shrink-0" />
+                    ) : item.working ? (
                       <LoaderCircle className="w-3.5 h-3.5 text-[var(--accent)] animate-spin shrink-0" />
                     ) : item.waiting ? (
                       <AlertCircle className="w-3.5 h-3.5 text-[var(--amber)] shrink-0" />
@@ -451,9 +502,25 @@ export const FuzzyFinder: React.FC<FuzzyFinderProps> = ({
                       <span className="truncate">{item.subtitle}</span>
                     </div>
                   </div>
+                  {item.kind === "thread" && item.bgCount > 0 && (
+                    <span
+                      title={`${item.bgCount} running background ${item.bgCount === 1 ? "task" : "tasks"}`}
+                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[var(--bg-status)] border border-[var(--border)] font-mono text-[10px] text-[var(--text-secondary)] shrink-0"
+                    >
+                      <Bot className="w-2.5 h-2.5 shrink-0 opacity-85" />
+                      <span>{item.bgCount}</span>
+                    </span>
+                  )}
                   {item.badge && (
                     <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--bg-status)] border border-[var(--border)] font-mono text-[10px] text-[var(--text-muted)] shrink-0">
-                      {item.kind === "thread" && <Sparkles className="w-2.5 h-2.5 text-[var(--purple)]" />}
+                      {item.kind === "thread" && item.modelDisplay && (
+                        <ProviderGlyph
+                          providerId={item.modelDisplay.providerId}
+                          driverKind={item.modelDisplay.driverKind}
+                          label={item.modelDisplay.providerLabel}
+                          size={12}
+                        />
+                      )}
                       {item.badge}
                     </span>
                   )}

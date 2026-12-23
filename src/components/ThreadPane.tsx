@@ -5,13 +5,20 @@ import type { PendingUserInputView } from "../state/store";
 import { AudioNote, Wave } from "./AudioNote";
 import { rawAudioChoice, devicePreferences, useDevicePreferences } from "../state/preferences";
 import { PermissionMenu } from "./PermissionMenu";
-import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   ArrowDown,
   ArrowUp,
   Brain,
+  Check,
+  CircleDashed,
   ClipboardList,
-
+  FileText,
+  Film,
+  FolderPlus,
+  GitBranch,
+  GitFork,
+  Laptop,
   SquarePen,
   Search,
   Pencil,
@@ -20,9 +27,12 @@ import {
   LoaderCircle,
   Mic,
   Paperclip,
+  Pin,
+  Play,
   Send,
   Sparkles,
   Square,
+  SquareDashed,
   Terminal,
   X,
 } from "lucide-react";
@@ -48,8 +58,10 @@ import { ThreadToolbar, SidebarToggle } from "./ThreadToolbar";
 import { TranscriptFind, type FindHandle } from "./TranscriptFind";
 import { ThreadContextRail } from "./ThreadContextRail";
 import { TurnItemCard } from "./TurnItemCard";
+import { ProviderGlyph } from "./ProviderGlyph";
 import { ImageLightbox, type LightboxImage } from "./RichMarkdown";
 import { buildTranscriptRows, formatWorkDuration, type TranscriptRow, type WorkGroup } from "./transcriptRows";
+import { getProjectMonogram, isScratchProject, resolveModelDisplay } from "../utils/display";
 
 export interface TranscriptNavigation {
   rows: readonly TranscriptRow[];
@@ -80,6 +92,8 @@ interface ThreadPaneProps {
 
 let attachmentSequence = 0;
 const EMPTY_ITEMS: ReadonlyArray<TurnItem> = [];
+const PERSISTED_IMAGE_MIME_RE = /^image\/(gif|jpeg|png|webp)$/i;
+const MAX_PERSISTED_IMAGE_BYTES = 10 * 1024 * 1024;
 const SETTLED_ROW_STYLE: React.CSSProperties = {
   contentVisibility: "auto",
   containIntrinsicSize: "auto 96px",
@@ -92,6 +106,36 @@ const modes: RuntimeMode[] = [
 ];
 const pill =
   "rounded-full border border-[var(--border)] px-2 py-1 flex items-center gap-1 hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]";
+
+function formatFileBytes(bytes?: number): string | null {
+  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes <= 0) return null;
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+}
+
+function isSupportedPersistedImage(file: File): boolean {
+  return PERSISTED_IMAGE_MIME_RE.test(file.type) && file.size <= MAX_PERSISTED_IMAGE_BYTES;
+}
+
+function revokeAttachmentPreview(a: { previewUrl?: string } | undefined) {
+  if (a?.previewUrl?.startsWith("blob:")) {
+    try {
+      URL.revokeObjectURL(a.previewUrl);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function isVideoAttachment(a: TurnItemAttachment | ChatAttachmentInput): boolean {
+  return Boolean(a.mimeType?.startsWith("video/"));
+}
+
+function isAudioAttachment(a: TurnItemAttachment | ChatAttachmentInput): boolean {
+  return Boolean(a.mimeType?.startsWith("audio/"));
+}
 
 export const ThreadPane: React.FC<ThreadPaneProps> = (props) => {
   const connection = useSyncExternalStore(
@@ -135,6 +179,303 @@ const LiveElapsedLabel = React.memo(function LiveElapsedLabel({
   const durationSec = rawDurationSec !== null && rawDurationSec > 0 ? rawDurationSec : null;
   return <>{durationSec !== null ? `${verb} for ${formatWorkDuration(durationSec)}` : `${verb}…`}</>;
 });
+
+const LiveDurationTicker = React.memo(function LiveDurationTicker({
+  startedAtMs,
+}: {
+  startedAtMs: number;
+}) {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const tick = () => {
+      if (!document.hidden) setNowMs(Date.now());
+    };
+    const timer = setInterval(tick, 1000);
+    const onVisibility = () => {
+      if (!document.hidden) setNowMs(Date.now());
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [startedAtMs]);
+  const sec = Math.max(0, Math.round((nowMs - startedAtMs) / 1000));
+  return <>{sec > 0 ? formatWorkDuration(sec) : "just now"}</>;
+});
+
+function HeroProjectSelector({
+  thread,
+  project,
+}: {
+  thread: ThreadShell;
+  project: ProjectShell | null;
+}) {
+  const projects = useSyncExternalStore(
+    workspaceStore.subscribe,
+    () => workspaceStore.getState().projects,
+  );
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [highlight, setHighlight] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+
+  const scratch = isScratchProject(project);
+  const projectMono = !scratch && project ? getProjectMonogram(project) : null;
+
+  const sortedProjects = useMemo(() => {
+    const real = projects.filter((p) => !isScratchProject(p) && !p.archivedAt);
+    real.sort((a, b) => {
+      const pa = a.pinnedAt ? 0 : 1;
+      const pb = b.pinnedAt ? 0 : 1;
+      if (pa !== pb) return pa - pb;
+      return a.title.localeCompare(b.title);
+    });
+    return real;
+  }, [projects]);
+
+  type Option =
+    | { kind: "project"; project: ProjectShell }
+    | { kind: "scratch" };
+
+  const options = useMemo<Option[]>(() => {
+    const q = query.trim().toLowerCase();
+    const list: Option[] = sortedProjects
+      .filter((p) => !q || p.title.toLowerCase().includes(q) || p.workspaceRoot.toLowerCase().includes(q))
+      .map((p) => ({ kind: "project" as const, project: p }));
+    if (!q || "no project".includes(q) || "scratch".includes(q)) {
+      list.push({ kind: "scratch" });
+    }
+    return list;
+  }, [sortedProjects, query]);
+
+  useEffect(() => {
+    setHighlight((h) => (options.length ? Math.min(h, options.length - 1) : 0));
+  }, [options.length]);
+
+  useEffect(() => {
+    if (!open) return;
+    setQuery("");
+    setHighlight(0);
+    requestAnimationFrame(() => searchRef.current?.focus());
+    const onPointer = (e: PointerEvent) => {
+      if (!rootRef.current?.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointer);
+    return () => document.removeEventListener("pointerdown", onPointer);
+  }, [open]);
+
+  const move = async (destination: { type: "scratch" } | { type: "project"; projectId: string }) => {
+    if (busy) return;
+    if (destination.type === "scratch" && scratch) {
+      setOpen(false);
+      return;
+    }
+    if (destination.type === "project" && project?.id === destination.projectId) {
+      setOpen(false);
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await workspaceStore.moveThreadWorkspace(thread.id, destination);
+      if (res.ok) {
+        setOpen(false);
+        triggerRef.current?.focus();
+      } else if (res.error) {
+        workspaceStore.pushToast(res.error, "error");
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const selectOption = (opt: Option | undefined) => {
+    if (!opt) return;
+    if (opt.kind === "scratch") void move({ type: "scratch" });
+    else void move({ type: "project", projectId: opt.project.id });
+  };
+
+  return (
+    <div ref={rootRef} className="mt-2.5 relative flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-[13.5px]">
+      {scratch ? (
+        <button
+          ref={triggerRef}
+          type="button"
+          aria-haspopup="listbox"
+          aria-expanded={open}
+          onClick={() => setOpen((o) => !o)}
+          className="text-[var(--text-secondary)] underline decoration-[var(--text-muted)]/60 underline-offset-4 hover:text-[var(--text-strong)] hover:decoration-[var(--accent)] rounded px-1 py-0.5 transition-colors cursor-pointer"
+        >
+          No project
+        </button>
+      ) : (
+        <>
+          <button
+            ref={triggerRef}
+            type="button"
+            aria-haspopup="listbox"
+            aria-expanded={open}
+            onClick={() => setOpen((o) => !o)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)]/80 bg-[var(--bg-panel)]/80 px-2.5 py-1 text-[13px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] hover:border-[var(--accent)]/50 transition-colors cursor-pointer"
+          >
+            {projectMono && (
+              <span
+                className="inline-flex size-4 shrink-0 items-center justify-center rounded text-[9px] font-mono font-bold border"
+                style={{
+                  backgroundColor: projectMono.bg,
+                  color: projectMono.fg,
+                  borderColor: projectMono.border,
+                }}
+              >
+                {projectMono.initials}
+              </span>
+            )}
+            <span className="max-w-[220px] truncate">{project?.title}</span>
+            <ChevronDown size={13} className="shrink-0 text-[var(--text-muted)]" />
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void move({ type: "scratch" })}
+            className="text-[12.5px] text-[var(--text-muted)] hover:text-[var(--text-secondary)] hover:underline underline-offset-4 transition-colors cursor-pointer disabled:opacity-50"
+          >
+            or start without a project
+          </button>
+        </>
+      )}
+
+      {open && (
+        <div
+          role="dialog"
+          aria-label="Choose project"
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.key === "Escape") {
+              e.preventDefault();
+              setOpen(false);
+              triggerRef.current?.focus();
+              return;
+            }
+            if (e.key === "ArrowDown" || (e.ctrlKey && e.key.toLowerCase() === "j")) {
+              e.preventDefault();
+              if (options.length) setHighlight((h) => (h + 1) % options.length);
+              return;
+            }
+            if (e.key === "ArrowUp" || (e.ctrlKey && e.key.toLowerCase() === "k")) {
+              e.preventDefault();
+              if (options.length) setHighlight((h) => (h - 1 + options.length) % options.length);
+              return;
+            }
+            if (e.key === "Enter") {
+              e.preventDefault();
+              selectOption(options[highlight]);
+            }
+          }}
+          className="absolute left-1/2 -translate-x-1/2 top-full mt-2 w-[310px] max-w-[90vw] rounded-xl border border-[var(--border)] bg-[var(--bg-panel)]/95 backdrop-blur-xl shadow-2xl z-30 overflow-hidden text-left"
+        >
+          <div className="flex items-center gap-2 border-b border-[var(--border)] px-3 py-2">
+            <Search size={14} className="shrink-0 text-[var(--text-muted)]" />
+            <input
+              ref={searchRef}
+              value={query}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setHighlight(0);
+              }}
+              placeholder="Search projects..."
+              aria-label="Search projects"
+              className="w-full bg-transparent text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+            />
+          </div>
+          <div role="listbox" className="max-h-60 overflow-y-auto p-1">
+            {options.length === 0 ? (
+              <div className="px-3 py-4 text-center text-[12px] text-[var(--text-muted)]">
+                No matching projects
+              </div>
+            ) : (
+              options.map((opt, idx) => {
+                const activeOpt = idx === highlight;
+                if (opt.kind === "scratch") {
+                  return (
+                    <button
+                      key="__scratch__"
+                      role="option"
+                      type="button"
+                      aria-selected={scratch}
+                      disabled={busy}
+                      onMouseEnter={() => setHighlight(idx)}
+                      onClick={() => selectOption(opt)}
+                      className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] transition-colors cursor-pointer ${
+                        activeOpt
+                          ? "bg-[var(--bg-hover)] text-[var(--text-strong)]"
+                          : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                      }`}
+                    >
+                      <span className="inline-flex size-5 shrink-0 items-center justify-center rounded border border-dashed border-[var(--border)] text-[var(--text-muted)]">
+                        <SquareDashed size={12} />
+                      </span>
+                      <span className="truncate">No project</span>
+                      {scratch && <Check size={14} className="ml-auto shrink-0 text-[var(--accent)]" />}
+                    </button>
+                  );
+                }
+                const p = opt.project;
+                const mono = getProjectMonogram(p);
+                const isCurrent = !scratch && project?.id === p.id;
+                return (
+                  <button
+                    key={p.id}
+                    role="option"
+                    type="button"
+                    aria-selected={isCurrent}
+                    disabled={busy}
+                    onMouseEnter={() => setHighlight(idx)}
+                    onClick={() => selectOption(opt)}
+                    className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] transition-colors cursor-pointer ${
+                      activeOpt
+                        ? "bg-[var(--bg-hover)] text-[var(--text-strong)]"
+                        : "text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    }`}
+                  >
+                    <span
+                      className="inline-flex size-5 shrink-0 items-center justify-center rounded text-[10px] font-mono font-bold border"
+                      style={{
+                        backgroundColor: mono.bg,
+                        color: mono.fg,
+                        borderColor: mono.border,
+                      }}
+                    >
+                      {mono.initials}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate">{p.title}</span>
+                    {p.pinnedAt && <Pin size={11} className="shrink-0 text-[var(--text-muted)]" />}
+                    {isCurrent && <Check size={14} className="shrink-0 text-[var(--accent)]" />}
+                  </button>
+                );
+              })
+            )}
+          </div>
+          <div className="border-t border-[var(--border)] p-1">
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                workspaceStore.setActiveModal("add-project");
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-strong)] transition-colors cursor-pointer"
+            >
+              <FolderPlus size={14} className="shrink-0" />
+              <span>Add project</span>
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
 
 const WorkGroupRow = React.memo(function WorkGroupRow({
   id,
@@ -312,6 +653,10 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
   const [paneWidth, setPaneWidth] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth : 1280,
   );
+  useLayoutEffect(() => {
+    const w = sectionRef.current?.clientWidth;
+    if (typeof w === "number" && w > 0) setPaneWidth(w);
+  }, [thread?.id]);
   useEffect(() => {
     const el = sectionRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
@@ -329,13 +674,20 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
     if (!compactDetails) setDrawer(false);
     if (!drawer || !compactDetails) return;
     const exit = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !workspaceStore.getState().activeModal) {
-        setDrawer(false);
-        e.stopPropagation();
+      if (e.key !== "Escape" || e.defaultPrevented || workspaceStore.getState().activeModal) return;
+      const target = e.target;
+      if (
+        target instanceof HTMLElement &&
+        (target.isContentEditable ||
+          target.closest('input,textarea,select,[role="menu"],[role="dialog"],[aria-modal="true"]'))
+      ) {
+        return;
       }
+      setDrawer(false);
+      e.stopPropagation();
     };
-    window.addEventListener("keydown", exit, true);
-    return () => window.removeEventListener("keydown", exit, true);
+    window.addEventListener("keydown", exit);
+    return () => window.removeEventListener("keydown", exit);
   }, [drawer, compactDetails]);
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -590,28 +942,102 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
 
   const showSidebarButton = paneId === "primary" && isLeftmostHeader;
   const headerInsetClasses = `${isLeftmostHeader ? "vi-desktop-left-inset" : ""} ${isRightmostHeader ? "vi-desktop-right-inset" : ""}`;
+  const sidebarOpen = useSyncExternalStore(
+    workspaceStore.subscribe,
+    () => workspaceStore.getState().sidebarOpen,
+  );
+  const inspectorOpen = useSyncExternalStore(
+    workspaceStore.subscribe,
+    () => workspaceStore.getState().inspectorOpen,
+  );
+  const edgeHint = useSyncExternalStore(
+    workspaceStore.subscribe,
+    () => workspaceStore.getState().edgeHint,
+  );
+  const isMultiPane = isSplit || sidebarOpen || inspectorOpen;
+  const [pulseEdge, setPulseEdge] = useState<string | null>(null);
+  useEffect(() => {
+    if (!active || !edgeHint) return;
+    setPulseEdge(edgeHint.side);
+    const timer = setTimeout(() => setPulseEdge(null), 160);
+    return () => clearTimeout(timer);
+  }, [active, edgeHint?.nonce, edgeHint?.side]);
+
+  const waitingStartedAtMs = useMemo(() => {
+    if (!execution.isWaitingForBackground) return null;
+    const raw =
+      thread?.activityRunStartedAt ??
+      thread?.latestRunStartedAt ??
+      thread?.latestRunRequestedAt ??
+      thread?.updatedAt;
+    if (!raw) return Date.now();
+    const parsed = Date.parse(raw);
+    return Number.isFinite(parsed) ? parsed : Date.now();
+  }, [
+    execution.isWaitingForBackground,
+    thread?.activityRunStartedAt,
+    thread?.latestRunStartedAt,
+    thread?.latestRunRequestedAt,
+    thread?.updatedAt,
+  ]);
+
+  const isHeroEmpty =
+    Boolean(projection) &&
+    rows.length === 0 &&
+    !execution.queuedMessages.length &&
+    !execution.pendingApprovals.length &&
+    !execution.latestRunError &&
+    !execution.latestTerminalNotice &&
+    !execution.isWaitingForBackground;
+
+  const isScratch = isScratchProject(project);
+  const providersForHero = useSyncExternalStore(
+    workspaceStore.subscribe,
+    () => workspaceStore.getState().serverConfig?.providers,
+  );
+  const heroProviderId =
+    thread?.modelSelection?.instanceId ?? thread?.providerInstanceId ?? thread?.modelSelection?.provider;
+  const heroProvider =
+    providersForHero?.find((p) => p.instanceId === heroProviderId) ??
+    providersForHero?.find((p) => heroProviderId && p.driverKind === heroProviderId);
+  const heroSupported = heroProvider?.supportedRuntimeModes;
+  const heroModes = heroSupported ? modes.filter((mode) => heroSupported.includes(mode)) : modes;
+  const heroCurrentMode = heroModes.length === 1 ? heroModes[0] : thread?.runtimeMode;
+
   if (!thread) {
     return (
       <section
+        data-pane={paneId}
+        data-active={active ? "true" : "false"}
+        data-multi-pane={isMultiPane ? "true" : "false"}
+        data-edge-hit={active && pulseEdge ? pulseEdge : undefined}
         onClickCapture={() => workspaceStore.setActivePane(paneId)}
-        className={`flex-1 min-w-0 flex flex-col bg-[var(--bg-app)] border-r border-[var(--border)] ${
-          active ? "ring-1 ring-inset ring-[var(--border-focus)]/60" : ""
+        className={`flex-1 min-w-0 flex flex-col bg-[var(--bg-app)] ${
+          isSplit && paneId === "primary" ? "border-r border-[var(--border)]" : ""
         }`}
       >
         <header
-          className={`h-[52px] px-3 flex items-center gap-2 border-b border-[var(--border)] bg-[var(--bg-panel)]/80 shrink-0 vi-drag-region ${headerInsetClasses}`}
+          className={`h-[52px] px-3 flex items-center gap-2 border-b border-[var(--border)] bg-[var(--bg-sidebar)] shrink-0 vi-drag-region ${headerInsetClasses}`}
         >
           {showSidebarButton && <SidebarToggle />}
-          <span className="text-sm font-semibold">vi3code</span>
+          <span className="text-sm font-semibold text-[var(--text-strong)]">vi3code</span>
         </header>
-        <div className="flex-1 flex flex-col items-center justify-center p-4">
-          <div className="w-full max-w-xs space-y-2">
-            <h2 className="mb-5 text-center text-xl font-semibold text-[var(--text-strong)]">Start a conversation</h2>
-            <button className="vi-start" onClick={() => workspaceStore.setActiveModal("new-thread")}>
-              <SquarePen size={16} />New thread<kbd>Space n</kbd>
+        <div className="flex-1 flex flex-col items-center justify-center p-6">
+          <div className="w-full max-w-[340px] space-y-2.5 text-center">
+            <div className="mx-auto mb-3 inline-flex size-11 items-center justify-center rounded-2xl border border-[var(--border)] bg-[var(--bg-panel)] text-[var(--accent)] shadow-sm">
+              <Sparkles size={20} />
+            </div>
+            <h2 className="text-[22px] font-semibold tracking-tight text-[var(--text-strong)]">
+              Start a conversation
+            </h2>
+            <p className="pb-3 text-[13px] text-[var(--text-muted)]">
+              Open a new thread or jump straight into an existing one.
+            </p>
+            <button className="vi-start shadow-sm" onClick={() => workspaceStore.setActiveModal("new-thread")}>
+              <SquarePen size={16} className="text-[var(--accent)]" />New thread<kbd>Space n</kbd>
             </button>
-            <button className="vi-start" onClick={() => workspaceStore.setActiveModal("fuzzy")}>
-              <Search size={16} />Find a thread<kbd>Space Space</kbd>
+            <button className="vi-start shadow-sm" onClick={() => workspaceStore.setActiveModal("fuzzy")}>
+              <Search size={16} className="text-[var(--text-secondary)]" />Find a thread<kbd>Space Space</kbd>
             </button>
           </div>
         </div>
@@ -622,210 +1048,318 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
   return (
     <section
       ref={sectionRef}
+      data-pane={paneId}
+      data-active={active ? "true" : "false"}
+      data-multi-pane={isMultiPane ? "true" : "false"}
+      data-edge-hit={active && pulseEdge ? pulseEdge : undefined}
       onClickCapture={() => workspaceStore.setActivePane(paneId)}
       className={`flex-1 min-w-0 flex flex-col bg-[var(--bg-app)] transition-colors ${
         isSplit && paneId === "primary" ? "border-r border-[var(--border)]" : ""
-      } ${active ? "ring-1 ring-inset ring-[var(--border-focus)]/70" : ""}`}
+      }`}
     >
-      <ThreadToolbar thread={thread} width={paneWidth} primary={paneId === "primary"}
+      <ThreadToolbar thread={thread} project={project} width={paneWidth} primary={paneId === "primary"}
         active={active} split={isSplit} contextOpen={showContextRail}
         onToggleContext={() => compactDetails ? setDrawer(!drawer) : workspaceStore.toggleContextRail()}
         onFind={() => findRef?.current?.open()} showSidebarButton={showSidebarButton} inset={headerInsetClasses} />
 
       {/* Main Body: Centered Reading Column + Optional T3 Code Context Rail */}
       <div className="relative flex-1 min-h-0 flex overflow-hidden">
-        <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
+        <div className="relative flex-1 min-w-0 flex flex-col overflow-hidden">
           <TranscriptFind paneId={paneId} scroller={scrollContainerRef} ref={findRef} />
-          {/* Transcript Scroll Area — centered reading column matching T3 Code */}
-          <div
-            ref={scrollContainerRef}
-            onWheel={(e) => {
-              if (e.deltaY < 0) {
-                isNearBottomRef.current = false;
-                programmaticScrollTopRef.current = null;
-              }
-            }}
-            onScroll={({ currentTarget: el }) => {
-              const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
-              const heightChanged =
-                el.scrollHeight !== lastScrollHeightRef.current ||
-                el.clientHeight !== lastClientHeightRef.current;
-              const wasProgrammatic =
-                programmaticScrollTopRef.current !== null &&
-                Math.abs(el.scrollTop - programmaticScrollTopRef.current) <= 2;
-              const scrolledUp = el.scrollTop < lastScrollTopRef.current - 0.1;
-
-              programmaticScrollTopRef.current = null;
-              lastScrollTopRef.current = el.scrollTop;
-              lastScrollHeightRef.current = el.scrollHeight;
-              lastClientHeightRef.current = el.clientHeight;
-
-              if (distance <= 24) {
-                isNearBottomRef.current = true;
-                setShowLatest(false);
-                return;
-              }
-              if (isNearBottomRef.current && (wasProgrammatic || heightChanged || !scrolledUp)) {
-                scrollToBottom(el);
-                setShowLatest(false);
-                return;
-              }
-              isNearBottomRef.current = false;
-              setShowLatest(distance > 80);
-            }}
-            data-scroll-pane={paneId}
-            className="flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none] px-4 sm:px-6 py-5"
-          >
-            <div ref={contentRef} style={{maxWidth:width}} className="mx-auto w-full space-y-3">
-              {rows.length === 0 && !execution.queuedMessages.length && !execution.pendingApprovals.length && !execution.latestRunError && !execution.latestTerminalNotice ? (
-                <div className="pt-[12vh] text-center">
-                  {!projection ? (
-                    <p role="status" className="text-sm text-[var(--text-muted)]">Loading conversation…</p>
+          {isHeroEmpty ? (
+            <div className="flex-1 overflow-y-auto flex flex-col items-center justify-center px-4 sm:px-6 pb-10">
+              <div className="w-full max-w-[720px] flex flex-col items-center">
+                <h2 className="text-center text-[26px] sm:text-[30px] font-semibold tracking-tight text-[var(--text-primary)] leading-tight">
+                  {isScratch ? (
+                    "What should we work on?"
                   ) : (
                     <>
-                      <h2 className="text-xl font-semibold text-[var(--text-strong)]">What are you working on?</h2>
-                      <p className="mt-2 text-sm text-[var(--text-muted)] break-words">{project?.title || "Workspace"}{thread.branch && ` · ${thread.branch}`}</p>
-                      <div className="mt-5 flex flex-wrap justify-center gap-2 text-xs">
-                        <button className={pill} onClick={() => textareaRef.current?.focus()}>Write a prompt <kbd>i</kbd></button>
-                        <button className={pill} onClick={() => workspaceStore.setActiveModal("models")}>Choose model <kbd>Space m</kbd></button>
-                      </div>
+                      What should we build in{" "}
+                      <span className="text-[var(--text-strong)]">{project!.title}</span>?
                     </>
                   )}
+                </h2>
+                <HeroProjectSelector thread={thread} project={project} />
+                <div className="mt-6 w-full">
+                  <ThreadComposer
+                    variant="hero"
+                    suggestionRun={suggestionRun}
+                    prompt={execution.pendingUserInputs[0]}
+                    requests={projection?.runtimeRequests}
+                    draftKey={draftKey}
+                    paneId={paneId}
+                    thread={thread}
+                    cwd={cwd}
+                    width={720}
+                    active={active}
+                    vimMode={vimMode}
+                    running={running}
+                    activeRunId={activeRunId}
+                    activeRunStatus={execution.activeRun?.status as string | undefined}
+                    hasInterruptibleRun={execution.interruptibleRun !== null}
+                    pendingStopRequest={execution.pendingStopRequest}
+                    hasActiveInterruptRequest={hasActiveInterruptRequest}
+                    firstQueuedRunId={execution.queuedMessages[0]?.runId ?? null}
+                    showLatest={false}
+                    textareaRef={textareaRef}
+                    scrollContainerRef={scrollContainerRef}
+                    isNearBottomRef={isNearBottomRef}
+                    scrollToBottom={scrollToBottom}
+                    jumpToLatest={jumpToLatest}
+                  />
+                  <div className="mt-2.5 px-2 flex flex-wrap items-center justify-between gap-2 text-[12px] text-[var(--text-muted)]">
+                    <span className="inline-flex items-center gap-1.5">
+                      {thread.worktreePath ? (
+                        <>
+                          <GitFork size={13} className="shrink-0" />
+                          <span>Worktree</span>
+                        </>
+                      ) : (
+                        <>
+                          <Laptop size={13} className="shrink-0" />
+                          <span>Current checkout</span>
+                        </>
+                      )}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        title="Switch branch (Space G)"
+                        onClick={() => workspaceStore.setActiveModal("git-branch")}
+                        className="vi-tool text-[12px] text-[var(--text-secondary)]"
+                      >
+                        <GitBranch size={13} className="shrink-0" />
+                        <span className="max-w-[160px] truncate">{thread.branch || "Branch"}</span>
+                      </button>
+                      <PermissionMenu modes={heroModes} current={heroCurrentMode} threadId={thread.id} />
+                      <button
+                        type="button"
+                        className="vi-tool text-[12px]"
+                        title="Toggle plan mode (Space p)"
+                        aria-pressed={thread.interactionMode === "plan"}
+                        onClick={() =>
+                          void workspaceStore.updateThread(thread.id, {
+                            type: "interactionMode",
+                            mode: thread.interactionMode === "plan" ? "default" : "plan",
+                          })
+                        }
+                      >
+                        <ClipboardList size={13} />
+                        <span>Plan</span>
+                      </button>
+                    </div>
+                  </div>
                 </div>
-              ) : (
-                rows.map((row, idx) => {
-                  const isSelected = active && vimMode === "NORMAL" && idx === clampedSelectedIndex;
-                  const isTail = idx >= rows.length - 2;
-                  if (row.kind === "workgroup") {
-                    const { group, expanded } = row;
-                    const settled = !isSelected && !expanded && !group.isRunning && !isTail;
-                    return (
-                      <WorkGroupRow
-                        key={row.id}
-                        id={row.id}
-                        group={group}
-                        expanded={expanded}
-                        selected={isSelected}
-                        rowIndex={idx}
-                        settled={settled}
-                        onSelectWorkGroup={handleSelectWorkGroup}
-                      />
-                    );
+              </div>
+            </div>
+          ) : (
+            <>
+              {/* Transcript Scroll Area — spans entire body beneath floating frosted composer */}
+              <div
+                ref={scrollContainerRef}
+                onWheel={(e) => {
+                  if (e.deltaY < 0) {
+                    isNearBottomRef.current = false;
+                    programmaticScrollTopRef.current = null;
                   }
-                  const item = row.item;
-                  const itemExpanded = Boolean(expandedItems[item.id]);
-                  const isActiveItem =
-                    item.status === "running" ||
-                    item.status === "waiting" ||
-                    ("streaming" in item && Boolean(item.streaming));
-                  const settled = !isSelected && !itemExpanded && !isTail && !isActiveItem;
-                  return (
-                    <TranscriptItemRow
-                      key={row.id}
-                      item={item}
-                      checkpoint={row.checkpoint}
-                      timestampFormat={preferences.timestampFormat}
-                      compact={row.nested}
-                      selected={isSelected}
-                      expanded={itemExpanded}
-                      rowIndex={idx}
-                      threadId={thread.id}
-                      cwd={cwd}
-                      settled={settled}
-                      onSelectRow={handleSelectRow}
-                      onToggleExpandItem={handleToggleExpandItem}
-                      onOpenThread={handleOpenThread}
-                      onApprove={handleApprove}
-                      onRollbackCheckpoint={handleRollbackCheckpoint}
-                      onImplementPlanItem={handleImplementPlanItem}
-                    />
-                  );
-                })
-              )}
-              {execution.pendingApprovals.filter(a => !a.hasTurnItem).map(a => (
-                <div key={a.requestId} className="rounded-xl border border-[var(--amber)]/40 p-3 text-sm">
-                  <p className="whitespace-pre-wrap break-words">{a.detail || a.reason || a.requestKind}</p>
-                  {a.responseCapability === "not_resumable" ? (
-                    <p className="mt-2 text-xs text-[var(--text-muted)]">This approval can no longer be resumed.</p>
+                }}
+                onScroll={({ currentTarget: el }) => {
+                  const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+                  const heightChanged =
+                    el.scrollHeight !== lastScrollHeightRef.current ||
+                    el.clientHeight !== lastClientHeightRef.current;
+                  const wasProgrammatic =
+                    programmaticScrollTopRef.current !== null &&
+                    Math.abs(el.scrollTop - programmaticScrollTopRef.current) <= 2;
+                  const scrolledUp = el.scrollTop < lastScrollTopRef.current - 0.1;
+
+                  programmaticScrollTopRef.current = null;
+                  lastScrollTopRef.current = el.scrollTop;
+                  lastScrollHeightRef.current = el.scrollHeight;
+                  lastClientHeightRef.current = el.clientHeight;
+
+                  if (distance <= 24) {
+                    isNearBottomRef.current = true;
+                    setShowLatest(false);
+                    return;
+                  }
+                  if (!wasProgrammatic && scrolledUp) {
+                    isNearBottomRef.current = false;
+                    setShowLatest(distance > 80);
+                    return;
+                  }
+                  if (isNearBottomRef.current && (wasProgrammatic || heightChanged || !scrolledUp)) {
+                    scrollToBottom(el);
+                    setShowLatest(false);
+                    return;
+                  }
+                  isNearBottomRef.current = false;
+                  setShowLatest(distance > 80);
+                }}
+                data-scroll-pane={paneId}
+                className="flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none] px-4 sm:px-6 pt-5 pb-[188px]"
+              >
+                <div ref={contentRef} style={{ maxWidth: width }} className="mx-auto w-full space-y-3">
+                  {!projection && rows.length === 0 ? (
+                    <div className="pt-[12vh] text-center">
+                      <p role="status" className="text-sm text-[var(--text-muted)]">Loading conversation…</p>
+                    </div>
                   ) : (
-                    <div className="mt-2 flex flex-wrap gap-2 text-xs">
-                      {([["accept", "Approve"], ["acceptForSession", "Allow Session"], ["decline", "Decline"]] as const)
-                        .map(([decision, label]) => (
-                          <button key={decision} className={pill}
-                            onClick={() => void workspaceStore.respondToRequest(thread.id, a.requestId, decision)}>
-                            {label}
-                          </button>
-                        ))}
+                    rows.map((row, idx) => {
+                      const isSelected = active && vimMode === "NORMAL" && idx === clampedSelectedIndex;
+                      const isTail = idx >= rows.length - 2;
+                      if (row.kind === "workgroup") {
+                        const { group, expanded } = row;
+                        const settled = !isSelected && !expanded && !group.isRunning && !isTail;
+                        return (
+                          <WorkGroupRow
+                            key={row.id}
+                            id={row.id}
+                            group={group}
+                            expanded={expanded}
+                            selected={isSelected}
+                            rowIndex={idx}
+                            settled={settled}
+                            onSelectWorkGroup={handleSelectWorkGroup}
+                          />
+                        );
+                      }
+                      const item = row.item;
+                      const itemExpanded = Boolean(expandedItems[item.id]);
+                      const isActiveItem =
+                        item.status === "running" ||
+                        item.status === "waiting" ||
+                        ("streaming" in item && Boolean(item.streaming));
+                      const settled = !isSelected && !itemExpanded && !isTail && !isActiveItem;
+                      return (
+                        <TranscriptItemRow
+                          key={row.id}
+                          item={item}
+                          checkpoint={row.checkpoint}
+                          timestampFormat={preferences.timestampFormat}
+                          compact={row.nested}
+                          selected={isSelected}
+                          expanded={itemExpanded}
+                          rowIndex={idx}
+                          threadId={thread.id}
+                          cwd={cwd}
+                          settled={settled}
+                          onSelectRow={handleSelectRow}
+                          onToggleExpandItem={handleToggleExpandItem}
+                          onOpenThread={handleOpenThread}
+                          onApprove={handleApprove}
+                          onRollbackCheckpoint={handleRollbackCheckpoint}
+                          onImplementPlanItem={handleImplementPlanItem}
+                        />
+                      );
+                    })
+                  )}
+                  {execution.pendingApprovals.filter(a => !a.hasTurnItem).map(a => (
+                    <div key={a.requestId} className="rounded-xl border border-[var(--amber)]/40 p-3 text-sm">
+                      <p className="whitespace-pre-wrap break-words">{a.detail || a.reason || a.requestKind}</p>
+                      {a.responseCapability === "not_resumable" ? (
+                        <p className="mt-2 text-xs text-[var(--text-muted)]">This approval can no longer be resumed.</p>
+                      ) : (
+                        <div className="mt-2 flex flex-wrap gap-2 text-xs">
+                          {([["accept", "Approve"], ["acceptForSession", "Allow Session"], ["decline", "Decline"]] as const)
+                            .map(([decision, label]) => (
+                              <button key={decision} className={pill}
+                                onClick={() => void workspaceStore.respondToRequest(thread.id, a.requestId, decision)}>
+                                {label}
+                              </button>
+                            ))}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                  {execution.latestRunError ? (
+                    <div role="alert" className="rounded-xl border border-[var(--red)]/40 bg-[var(--red-soft)] p-3 text-sm whitespace-pre-wrap break-words text-[var(--red)]">
+                      {execution.latestRunError}
+                    </div>
+                  ) : execution.latestTerminalNotice && (
+                    <p className="px-2 text-xs text-[var(--text-muted)]">{execution.latestTerminalNotice}</p>
+                  )}
+                  {execution.isWaitingForBackground && !execution.isWorking && (
+                    <div
+                      data-waiting-background="true"
+                      role="status"
+                      className="flex items-center gap-2 rounded-lg border border-dashed border-[var(--border)] bg-[var(--bg-panel)]/55 px-3 py-2 text-[12.5px] text-[var(--text-secondary)]"
+                    >
+                      <CircleDashed size={14} className="shrink-0 text-[var(--accent)] motion-safe:animate-[spin_6s_linear_infinite]" />
+                      <span>
+                        Waiting on {execution.pendingBackgroundCount}{" "}
+                        {execution.pendingBackgroundCount === 1 ? "background task" : "background tasks"}
+                      </span>
+                      {waitingStartedAtMs !== null && (
+                        <span className="ml-auto font-mono text-[11px] text-[var(--text-muted)] tabular-nums">
+                          <LiveDurationTicker startedAtMs={waitingStartedAtMs} />
+                        </span>
+                      )}
                     </div>
                   )}
+                  {execution.isHeldQueue && (
+                    <div className="flex items-center justify-between rounded-lg bg-[var(--amber)]/10 px-3 py-2 text-xs text-[var(--amber)]">
+                      Queue paused
+                      <button className={pill} onClick={() => void workspaceStore.resumeQueue(thread.id)}>Resume</button>
+                    </div>
+                  )}
+                  {execution.queuedMessages.map((qm, qIdx) => {
+                    const navIdx = rows.length + qIdx;
+                    return (
+                      <QueuedBubble
+                        key={qm.runId}
+                        threadId={thread.id}
+                        paneId={paneId}
+                        active={active}
+                        rowIndex={navIdx}
+                        selected={active && vimMode === "NORMAL" && clampedSelectedIndex === navIdx}
+                        qm={qm}
+                        first={qIdx === 0}
+                        index={qIdx}
+                        total={execution.queuedMessages.length}
+                        moveUpBeforeRunId={
+                          qIdx > 0 ? execution.queuedMessages[qIdx - 1]!.runId : undefined
+                        }
+                        moveDownBeforeRunId={
+                          qIdx < execution.queuedMessages.length - 1
+                            ? (execution.queuedMessages[qIdx + 2]?.runId ?? null)
+                            : undefined
+                        }
+                        onReorder={handleReorderQueued}
+                      />
+                    );
+                  })}
                 </div>
-              ))}
-              {execution.latestRunError ? (
-                <div role="alert" className="rounded-xl border border-[var(--red)]/40 bg-[var(--red-soft)] p-3 text-sm whitespace-pre-wrap break-words text-[var(--red)]">
-                  {execution.latestRunError}
-                </div>
-              ) : execution.latestTerminalNotice && (
-                <p className="px-2 text-xs text-[var(--text-muted)]">{execution.latestTerminalNotice}</p>
-              )}
-              {execution.isHeldQueue && (
-                <div className="flex items-center justify-between rounded-lg bg-[var(--amber)]/10 px-3 py-2 text-xs text-[var(--amber)]">
-                  Queue paused
-                  <button className={pill} onClick={() => void workspaceStore.resumeQueue(thread.id)}>Resume</button>
-                </div>
-              )}
-              {execution.queuedMessages.map((qm, qIdx) => {
-                const navIdx = rows.length + qIdx;
-                return (
-                  <QueuedBubble
-                    key={qm.runId}
-                    threadId={thread.id}
-                    paneId={paneId}
-                    rowIndex={navIdx}
-                    selected={active && vimMode === "NORMAL" && clampedSelectedIndex === navIdx}
-                    qm={qm}
-                    first={qIdx === 0}
-                    index={qIdx}
-                    total={execution.queuedMessages.length}
-                    moveUpBeforeRunId={
-                      qIdx > 0 ? execution.queuedMessages[qIdx - 1]!.runId : undefined
-                    }
-                    moveDownBeforeRunId={
-                      qIdx < execution.queuedMessages.length - 1
-                        ? (execution.queuedMessages[qIdx + 2]?.runId ?? null)
-                        : undefined
-                    }
-                    onReorder={handleReorderQueued}
-                  />
-                );
-              })}
-            </div>
-          </div>
+              </div>
 
-          <ThreadComposer
-            suggestionRun={suggestionRun}
-            prompt={execution.pendingUserInputs[0]}
-            requests={projection?.runtimeRequests}
-            draftKey={draftKey}
-            paneId={paneId}
-            thread={thread}
-            cwd={cwd}
-            width={width}
-            active={active}
-            vimMode={vimMode}
-            running={running}
-            activeRunId={activeRunId}
-            activeRunStatus={execution.activeRun?.status as string | undefined}
-            hasInterruptibleRun={execution.interruptibleRun !== null}
-            pendingStopRequest={execution.pendingStopRequest}
-            hasActiveInterruptRequest={hasActiveInterruptRequest}
-            firstQueuedRunId={execution.queuedMessages[0]?.runId ?? null}
-            showLatest={showLatest}
-            textareaRef={textareaRef}
-            scrollContainerRef={scrollContainerRef}
-            isNearBottomRef={isNearBottomRef}
-            scrollToBottom={scrollToBottom}
-            jumpToLatest={jumpToLatest}
-          />
+              <ThreadComposer
+                variant="floating"
+                suggestionRun={suggestionRun}
+                prompt={execution.pendingUserInputs[0]}
+                requests={projection?.runtimeRequests}
+                draftKey={draftKey}
+                paneId={paneId}
+                thread={thread}
+                cwd={cwd}
+                width={width}
+                active={active}
+                vimMode={vimMode}
+                running={running}
+                activeRunId={activeRunId}
+                activeRunStatus={execution.activeRun?.status as string | undefined}
+                hasInterruptibleRun={execution.interruptibleRun !== null}
+                pendingStopRequest={execution.pendingStopRequest}
+                hasActiveInterruptRequest={hasActiveInterruptRequest}
+                firstQueuedRunId={execution.queuedMessages[0]?.runId ?? null}
+                showLatest={showLatest}
+                textareaRef={textareaRef}
+                scrollContainerRef={scrollContainerRef}
+                isNearBottomRef={isNearBottomRef}
+                scrollToBottom={scrollToBottom}
+                jumpToLatest={jumpToLatest}
+              />
+            </>
+          )}
         </div>
 
         {showContextRail && (
@@ -854,6 +1388,7 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
 };
 
 interface ThreadComposerProps {
+  readonly variant?: "floating" | "hero";
   readonly suggestionRun: string | null;
   readonly prompt?: PendingUserInputView;
   readonly requests: ThreadProjection["runtimeRequests"];
@@ -880,6 +1415,7 @@ interface ThreadComposerProps {
 }
 
 const ThreadComposer = React.memo(function ThreadComposer({
+  variant = "floating",
   suggestionRun,
   prompt,
   requests,
@@ -904,9 +1440,11 @@ const ThreadComposer = React.memo(function ThreadComposer({
   scrollToBottom,
   jumpToLatest,
 }: ThreadComposerProps) {
+  const isHero = variant === "hero";
   const preferences = useDevicePreferences();
   const { flow, readDraft, saveDraft } = useComposerDraft(draftKey, prompt, requests);
   const { draft, attachments, sending } = readDraft();
+  const [readingIds, setReadingIds] = useState<ReadonlySet<string>>(() => new Set());
   const customAllowed = !flow || flow.question.allowCustomAnswer !== false;
   const setDraft = useCallback(
     (text: string) => {
@@ -978,15 +1516,44 @@ const ThreadComposer = React.memo(function ThreadComposer({
   function attach(files: File[]) {
     if (!customAllowed || flow?.disabled) return;
     for (const file of files) {
-      if (!file.type.startsWith("image/")) continue;
       const id = crypto.randomUUID?.() ?? String(++attachmentSequence);
+      const mimeType = file.type || "application/octet-stream";
+      if (!isSupportedPersistedImage(file)) {
+        const previewUrl =
+          mimeType.startsWith("image/") || mimeType.startsWith("video/")
+            ? URL.createObjectURL(file)
+            : undefined;
+        setAttachments((prev) => [
+          ...prev,
+          {
+            id,
+            name: file.name || "attachment",
+            mimeType,
+            sizeBytes: file.size,
+            file,
+            previewUrl,
+          },
+        ]);
+        continue;
+      }
+      setReadingIds((prev) => {
+        const next = new Set(prev);
+        next.add(id);
+        return next;
+      });
       setAttachments((prev) => [
         ...prev,
-        { id, name: file.name, mimeType: file.type, sizeBytes: file.size },
+        { id, name: file.name || "image.png", mimeType, sizeBytes: file.size },
       ]);
       const reader = new FileReader();
       // A timeout can move a still-loading answer attachment back into the thread.
       const finish = (dataUrl?: string) => {
+        setReadingIds((prev) => {
+          if (!prev.has(id)) return prev;
+          const next = new Set(prev);
+          next.delete(id);
+          return next;
+        });
         const pending = readDraft();
         const moved = !pending.attachments.some((a) => a.id === id);
         const destination = moved ? readThreadDraft(draftKey) : pending;
@@ -1007,6 +1574,9 @@ const ThreadComposer = React.memo(function ThreadComposer({
     }
   }
 
+  const isAttachmentReady = (a: ChatAttachmentInput) =>
+    !(a.id && readingIds.has(a.id)) && Boolean(a.dataUrl || a.file || a.id);
+
   const [voiceState, setVoiceState] = useState<"idle" | "starting" | "recording" | "transcribing">("idle");
   const [levels, setLevels] = useState<number[]>(Array(48).fill(0));
   const captureRaw = useRef(false);
@@ -1016,12 +1586,17 @@ const ThreadComposer = React.memo(function ThreadComposer({
   const defaultSteer = running && preferences.followUpBehavior === "steer";
   const recordingNote = voiceState === "recording" && captureRaw.current;
   const backend = useSyncExternalStore(workspaceStore.subscribe, workspaceStore.getBackend);
-  const questionDisabled = !backend || flow?.disabled || voiceState !== "idle" || attachments.some((a) => !a.dataUrl);
-  const canSend = flow ? !questionDisabled && flow.canAdvance :
-    (voiceState === "idle" || recordingNote) &&
-    !sending &&
-    (recordingNote || !!draft.trim() || attachments.length > 0) &&
-    attachments.every((a) => a.dataUrl);
+  const questionDisabled =
+    !backend ||
+    flow?.disabled ||
+    voiceState !== "idle" ||
+    attachments.some((a) => !isAttachmentReady(a));
+  const canSend = flow
+    ? !questionDisabled && flow.canAdvance
+    : (voiceState === "idle" || recordingNote) &&
+      !sending &&
+      (recordingNote || !!draft.trim() || attachments.length > 0) &&
+      attachments.every(isAttachmentReady);
 
   const injection = useSyncExternalStore(workspaceStore.subscribe, () =>
     workspaceStore.getState().composerInjections[thread.id],
@@ -1134,15 +1709,10 @@ const ThreadComposer = React.memo(function ThreadComposer({
     });
   };
 
-  const rawOptions = thread.modelSelection?.options;
-  const options = Array.isArray(rawOptions)
-    ? Object.fromEntries(rawOptions.filter((o) => typeof o?.id === "string").map((o) => [o.id, o.value]))
-    : rawOptions;
-  const effort =
-    options?.reasoningEffort ??
-    options?.effort ??
-    options?.reasoning_effort ??
-    options?.thought_level;
+  const modelDisplay = useMemo(
+    () => resolveModelDisplay(thread.modelSelection, providers),
+    [thread.modelSelection, providers],
+  );
   const providerId =
     thread.modelSelection?.instanceId ?? thread.providerInstanceId ?? thread.modelSelection?.provider;
   const provider =
@@ -1300,6 +1870,7 @@ const ThreadComposer = React.memo(function ThreadComposer({
       if (scrollContainerRef.current) jumpToLatest();
       // Preserve edits made while awaiting the backend.
       if (readDraft() !== pending) return;
+      for (const a of pending.attachments) revokeAttachmentPreview(a);
       saveDraft(emptyDraft);
       requestAnimationFrame(() => {
         const el = scrollContainerRef.current;
@@ -1320,7 +1891,12 @@ const ThreadComposer = React.memo(function ThreadComposer({
   };
 
   useEffect(() => {
-    if (!threadId || !injection || workspaceStore.getState().composerInjections[threadId]?.nonce !== injection.nonce)
+    if (
+      !active ||
+      !threadId ||
+      !injection ||
+      workspaceStore.getState().composerInjections[threadId]?.nonce !== injection.nonce
+    )
       return;
     const current = readThreadDraft(draftKey);
     saveThreadDraft(draftKey, {
@@ -1332,7 +1908,7 @@ const ThreadComposer = React.memo(function ThreadComposer({
     setMention(null);
     textareaRef.current?.focus();
     workspaceStore.setVimMode("INSERT");
-  }, [injection, threadId, draftKey, textareaRef]);
+  }, [active, injection, threadId, draftKey, textareaRef]);
 
   const toggleVoiceRef = useRef<() => void>(() => {});
   toggleVoiceRef.current = () => {
@@ -1340,45 +1916,73 @@ const ThreadComposer = React.memo(function ThreadComposer({
   };
 
   useEffect(() => {
-    if (!threadId || !voiceToggleRequest || voiceToggleRequest.threadId !== threadId) return;
+    if (
+      !active ||
+      !threadId ||
+      !voiceToggleRequest ||
+      voiceToggleRequest.threadId !== threadId ||
+      (voiceToggleRequest.paneId && voiceToggleRequest.paneId !== paneId) ||
+      workspaceStore.getState().voiceToggleRequest?.nonce !== voiceToggleRequest.nonce
+    )
+      return;
     workspaceStore.clearVoiceToggleRequest(voiceToggleRequest.nonce);
     toggleVoiceRef.current();
-  }, [threadId, voiceToggleRequest]);
+  }, [active, paneId, threadId, voiceToggleRequest]);
+
+  const removeAttachment = (id?: string) => {
+    setAttachments((prev) => {
+      const removed = prev.find((x) => x.id === id);
+      if (removed) revokeAttachmentPreview(removed);
+      return prev.filter((x) => x.id !== id);
+    });
+  };
 
   return (
-    <div className="relative px-3 sm:px-5 pb-3.5 pt-2 shrink-0">
+    <div
+      className={
+        isHero
+          ? "relative w-full"
+          : "absolute inset-x-0 bottom-0 z-20 pointer-events-none bg-gradient-to-t from-[var(--bg-app)] via-[var(--bg-app)]/75 to-transparent pt-8 pb-3 px-3 sm:px-4"
+      }
+    >
       {voiceState === "recording" && (
-        <div className="vi-live" role="status" aria-label="Recording · Escape to discard">
+        <div className="vi-live pointer-events-auto" role="status" aria-label="Recording · Escape to discard">
           <Wave levels={levels} />
         </div>
       )}
-      {showLatest && !mention && voiceState !== "recording" && (
-        <button
-          onClick={jumpToLatest}
-          title="Jump to latest (G)"
-          className="absolute bottom-full mb-2 left-1/2 -translate-x-1/2 flex items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--border)] bg-[var(--bg-elevated)] shadow-lg hover:bg-[var(--bg-hover)] text-xs py-1.5 px-3"
-        >
-          <ArrowDown size={14} /> Latest <kbd className="text-[var(--text-muted)]">G</kbd>
-        </button>
+      {!isHero && showLatest && !mention && voiceState !== "recording" && (
+        <div className="flex justify-center mb-2.5">
+          <button
+            onClick={jumpToLatest}
+            title="Jump to latest (G)"
+            className="mx-auto pointer-events-auto flex items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--border)] bg-[var(--bg-elevated)]/85 backdrop-blur-md shadow-lg hover:bg-[var(--bg-hover)] text-xs py-1.5 px-3 transition-colors cursor-pointer"
+          >
+            <ArrowDown size={14} /> Scroll to end <kbd className="text-[var(--text-muted)]">G</kbd>
+          </button>
+        </div>
       )}
-      <div style={{ maxWidth: width }} className="mx-auto w-full">
+      <div style={isHero ? undefined : { maxWidth: width }} className="mx-auto w-full">
         <div
           onDragOver={(e) => {
             if (Array.from(e.dataTransfer.types).includes("Files")) e.preventDefault();
           }}
           onDrop={(e) => {
-            const files = Array.from(e.dataTransfer.files).filter((f) =>
-              f.type.startsWith("image/"),
-            );
+            const files = Array.from(e.dataTransfer.files);
             if (files.length) {
               e.preventDefault();
               attach(files);
             }
           }}
-          className={`vi-composer relative rounded-2xl border transition-colors bg-[var(--bg-panel)] shadow-sm ${
+          className={`vi-composer pointer-events-auto relative rounded-2xl border backdrop-blur-xl transition-colors ${
+            isHero
+              ? "bg-[var(--bg-panel)]/90 shadow-[0_14px_44px_rgba(0,0,0,0.34)]"
+              : "bg-[var(--bg-panel)]/76 shadow-[0_12px_36px_rgba(0,0,0,0.36)]"
+          } ${
             active && vimMode === "INSERT"
-              ? "border-[var(--accent)]/70 ring-2 ring-[var(--accent-soft)]"
-              : "border-[var(--border)]"
+              ? "border-[var(--accent)]/75 ring-2 ring-[var(--accent-soft)]"
+              : isHero
+                ? "border-[var(--border)]/90"
+                : "border-[var(--border)]/85"
           }`}
         >
           {flow && prompt && (
@@ -1457,35 +2061,59 @@ const ThreadComposer = React.memo(function ThreadComposer({
             ref={picker}
             hidden
             type="file"
-            accept="image/*"
             multiple
             onChange={(e) => {
               attach(Array.from(e.target.files ?? []));
               e.target.value = "";
             }}
           />
-          {attachments.some((a) => !a.mimeType?.startsWith("audio/")) &&
+          {attachments.some((a) => !isAudioAttachment(a)) &&
             (() => {
-              const draftImages = attachments.filter((a) => !a.mimeType?.startsWith("audio/"));
-              const readyLightboxImages: LightboxImage[] = draftImages
-                .filter((a): a is ChatAttachmentInput & { dataUrl: string } => Boolean(a.dataUrl))
-                .map((a) => ({ src: a.dataUrl, alt: a.name || "Image" }));
+              const draftVisualAndFiles = attachments.filter((a) => !isAudioAttachment(a));
+              const readyLightboxImages: LightboxImage[] = [];
+              const lightboxIndexByIdx = new Map<number, number>();
+              draftVisualAndFiles.forEach((a, i) => {
+                if (!isImageAttachment(a)) return;
+                const src = a.dataUrl || a.previewUrl;
+                if (src) {
+                  lightboxIndexByIdx.set(i, readyLightboxImages.length);
+                  readyLightboxImages.push({ src, alt: a.name || "Image" });
+                }
+              });
               return (
                 <>
-                  <div className="flex flex-wrap gap-2.5 px-3 pt-3 pb-0.5">
-                    {draftImages.map((a) => (
-                      <AttachmentThumb
-                        key={a.id}
-                        attachment={a}
-                        onOpen={(src) => {
-                          const idx = readyLightboxImages.findIndex((img) => img.src === src);
-                          setDraftLightboxIdx(idx >= 0 ? idx : 0);
-                        }}
-                        onRemove={() =>
-                          setAttachments((prev) => prev.filter((x) => x.id !== a.id))
-                        }
-                      />
-                    ))}
+                  <div className="flex flex-wrap items-center gap-2.5 px-3 pt-3 pb-0.5">
+                    {draftVisualAndFiles.map((a, i) => {
+                      if (isImageAttachment(a)) {
+                        return (
+                          <AttachmentThumb
+                            key={a.id ?? i}
+                            attachment={a}
+                            onOpen={() => {
+                              const idx = lightboxIndexByIdx.get(i);
+                              setDraftLightboxIdx(idx !== undefined ? idx : 0);
+                            }}
+                            onRemove={() => removeAttachment(a.id)}
+                          />
+                        );
+                      }
+                      if (isVideoAttachment(a)) {
+                        return (
+                          <VideoDraftThumb
+                            key={a.id ?? i}
+                            attachment={a}
+                            onRemove={() => removeAttachment(a.id)}
+                          />
+                        );
+                      }
+                      return (
+                        <FileDraftChip
+                          key={a.id ?? i}
+                          attachment={a}
+                          onRemove={() => removeAttachment(a.id)}
+                        />
+                      );
+                    })}
                   </div>
                   {draftLightboxIdx !== null && readyLightboxImages.length > 0 && (
                     <ImageLightbox
@@ -1500,9 +2128,7 @@ const ThreadComposer = React.memo(function ThreadComposer({
           <textarea
             readOnly={!!flow?.disabled || !customAllowed}
             onPaste={(e) => {
-              const files = Array.from(e.clipboardData.files).filter((f) =>
-                f.type.startsWith("image/"),
-              );
+              const files = Array.from(e.clipboardData.files);
               if (files.length) {
                 e.preventDefault();
                 attach(files);
@@ -1510,7 +2136,7 @@ const ThreadComposer = React.memo(function ThreadComposer({
             }}
             onSelect={(e) => trackMention(e.currentTarget)}
             ref={textareaRef}
-            rows={2}
+            rows={isHero ? 3 : 2}
             value={draft}
             onFocus={() => {
               workspaceStore.setActivePane(paneId);
@@ -1588,6 +2214,18 @@ const ThreadComposer = React.memo(function ThreadComposer({
               }
               if (
                 e.key === "Enter" &&
+                (e.altKey || ((e.ctrlKey || e.metaKey) && e.shiftKey)) &&
+                running &&
+                requiresModifier &&
+                canSend &&
+                !flow
+              ) {
+                e.preventDefault();
+                void handleSend(!defaultSteer);
+                return;
+              }
+              if (
+                e.key === "Enter" &&
                 !e.shiftKey &&
                 (!requiresModifier || e.ctrlKey || e.metaKey)
               ) {
@@ -1613,49 +2251,70 @@ const ThreadComposer = React.memo(function ThreadComposer({
                     : "Ask anything, or type @ to add a file"
                 : "Press i to compose…"
             }
-            className="block w-full min-h-[62px] max-h-[min(32vh,320px)] [field-sizing:content] bg-transparent px-4 pt-3 pb-2 text-[15px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none resize-none"
+            className={`block w-full ${
+              isHero ? "min-h-[82px]" : "min-h-[62px]"
+            } max-h-[min(32vh,320px)] [field-sizing:content] bg-transparent px-4 pt-3 pb-2 text-[15px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none resize-none`}
           />
-          {attachments.some((a) => a.mimeType?.startsWith("audio/")) && (
+          {attachments.some((a) => isAudioAttachment(a)) && (
             <div className="flex flex-wrap gap-2 px-4 pb-2">
               {attachments
-                .filter((a) => a.mimeType?.startsWith("audio/"))
+                .filter((a) => isAudioAttachment(a))
                 .map((a) => (
                   <AudioNote
                     key={a.id}
                     file={a}
-                    remove={() => setAttachments((prev) => prev.filter((x) => x.id !== a.id))}
+                    remove={() => removeAttachment(a.id)}
                   />
                 ))}
             </div>
           )}
           <div className="vi-compose-actions">
-            <button hidden={!customAllowed} disabled={!!flow?.disabled} title="Attach images" className="vi-tool" onClick={() => picker.current?.click()}>
+            <button
+              hidden={!customAllowed}
+              disabled={!!flow?.disabled}
+              title="Attach files (images, video, audio, docs)"
+              className="vi-tool"
+              onClick={() => picker.current?.click()}
+            >
               <Paperclip size={16} />
             </button>
             <button
               className="vi-tool vi-model"
-              title={`Model and options (Space m) · ${thread.modelSelection?.model || "Default"}`}
+              title={`Model and options (Space m) · ${modelDisplay.providerLabel} · ${modelDisplay.rawModelId || modelDisplay.modelLabel}`}
               onClick={() => workspaceStore.setActiveModal("models")}
             >
-              <Sparkles className="shrink-0" size={14} />
-              <span className="truncate">{thread.modelSelection?.model ?? "Default"}</span>
-              {typeof effort === "string" && <span className="text-[var(--text-muted)]">{effort}</span>}
-              <ChevronDown className="shrink-0" size={12} />
+              <ProviderGlyph
+                providerId={modelDisplay.providerId}
+                driverKind={modelDisplay.driverKind}
+                label={modelDisplay.providerLabel}
+                size={15}
+              />
+              <span className="truncate">{modelDisplay.modelLabel}</span>
+              {modelDisplay.effortLabel && (
+                <span className="text-[var(--text-muted)] font-normal shrink-0">
+                  {modelDisplay.effortLabel}
+                </span>
+              )}
+              <ChevronDown className="shrink-0 opacity-70" size={12} />
             </button>
-            <PermissionMenu modes={available} current={currentMode} threadId={thread.id} />
-            <button
-              className="vi-tool"
-              title="Toggle plan mode (Space p)"
-              aria-pressed={thread.interactionMode === "plan"}
-              onClick={() =>
-                void workspaceStore.updateThread(thread.id, {
-                  type: "interactionMode",
-                  mode: thread.interactionMode === "plan" ? "default" : "plan",
-                })
-              }
-            >
-              <ClipboardList size={14} /> Plan
-            </button>
+            {!isHero && (
+              <>
+                <PermissionMenu modes={available} current={currentMode} threadId={thread.id} />
+                <button
+                  className="vi-tool"
+                  title="Toggle plan mode (Space p)"
+                  aria-pressed={thread.interactionMode === "plan"}
+                  onClick={() =>
+                    void workspaceStore.updateThread(thread.id, {
+                      type: "interactionMode",
+                      mode: thread.interactionMode === "plan" ? "default" : "plan",
+                    })
+                  }
+                >
+                  <ClipboardList size={14} /> Plan
+                </button>
+              </>
+            )}
             <div className="ml-auto flex items-center gap-1.5">
               {flow && flow.index > 0 && (
                 <button className="vi-tool" disabled={questionDisabled} onClick={() => moveQuestion(-1)}>Back</button>
@@ -1738,16 +2397,30 @@ const ThreadComposer = React.memo(function ThreadComposer({
                   <Mic className="w-3.5 h-3.5" />
                 )}
               </button>
-              <button
-                type="button"
-                disabled={!canSend}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => void handleSend()}
-                className="inline-flex items-center gap-1.5 px-3 h-8 rounded-lg bg-[var(--accent)] text-[var(--bg-status)] font-semibold disabled:text-[var(--text-muted)] disabled:bg-[var(--bg-hover)] hover:opacity-90 cursor-pointer"
-              >
-                <Send className="w-3 h-3" />
-                {sending ? "Sending…" : flow ? (flow.last ? "Submit" : "Next") : running ? (defaultSteer ? "Steer" : "Queue") : "Send"}
-              </button>
+              {!sending && !flow && !running ? (
+                <button
+                  type="button"
+                  title="Send message (Enter)"
+                  aria-label="Send message"
+                  disabled={!canSend}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => void handleSend()}
+                  className="inline-flex size-8 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--bg-status)] disabled:text-[var(--text-muted)] disabled:bg-[var(--bg-hover)] hover:opacity-90 transition-colors cursor-pointer"
+                >
+                  <ArrowUp size={16} strokeWidth={2.4} />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={!canSend}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => void handleSend()}
+                  className="inline-flex items-center gap-1.5 px-3 h-8 rounded-lg bg-[var(--accent)] text-[var(--bg-status)] font-semibold disabled:text-[var(--text-muted)] disabled:bg-[var(--bg-hover)] hover:opacity-90 transition-colors cursor-pointer"
+                >
+                  <Send className="w-3 h-3" />
+                  {sending ? "Sending…" : flow ? (flow.last ? "Submit" : "Next") : defaultSteer ? "Steer" : "Queue"}
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -1760,6 +2433,102 @@ function isImageAttachment(a: TurnItemAttachment | ChatAttachmentInput): boolean
   if ("type" in a && a.type === "image") return true;
   if (a.mimeType?.startsWith("image/")) return true;
   return Boolean(a.dataUrl?.startsWith("data:image/"));
+}
+
+function VideoDraftThumb({
+  attachment,
+  onRemove,
+}: {
+  attachment: TurnItemAttachment | ChatAttachmentInput;
+  onRemove?: () => void;
+}) {
+  const directSrc =
+    ("previewUrl" in attachment && attachment.previewUrl) ||
+    ("url" in attachment && attachment.url) ||
+    attachment.dataUrl ||
+    ("path" in attachment && attachment.path && /^(https?:|data:|blob:)/i.test(attachment.path)
+      ? attachment.path
+      : undefined);
+  const name = attachment.name || ("path" in attachment && attachment.path) || "video.mp4";
+  const sizeLabel = formatFileBytes(attachment.sizeBytes);
+  return (
+    <div
+      className="relative shrink-0 group/att"
+      title={sizeLabel ? `${name} (${sizeLabel})` : name}
+    >
+      <div className="relative flex h-16 w-16 items-center justify-center overflow-hidden rounded-xl border border-[var(--border)] bg-black/50">
+        {directSrc ? (
+          <video
+            muted
+            playsInline
+            preload="metadata"
+            src={directSrc}
+            className="h-full w-full object-cover"
+          />
+        ) : (
+          <Film size={20} className="text-[var(--text-muted)]" />
+        )}
+        <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/25">
+          <span className="flex size-6 items-center justify-center rounded-full bg-black/65 text-white shadow">
+            <Play size={11} className="translate-x-[0.5px] fill-current" />
+          </span>
+        </span>
+      </div>
+      {onRemove && (
+        <button
+          type="button"
+          title={`Remove ${name}`}
+          aria-label={`Remove ${name}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onRemove();
+          }}
+          className="absolute -top-1.5 -right-1.5 z-10 flex h-5 w-5 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--bg-app)] text-[var(--text-secondary)] hover:border-[var(--red)] hover:text-[var(--red)] shadow-sm cursor-pointer"
+        >
+          <X size={11} />
+        </button>
+      )}
+    </div>
+  );
+}
+
+function FileDraftChip({
+  attachment,
+  onRemove,
+}: {
+  attachment: TurnItemAttachment | ChatAttachmentInput;
+  onRemove?: () => void;
+}) {
+  const name = attachment.name || ("path" in attachment && attachment.path) || "Attachment";
+  const sizeLabel = formatFileBytes(attachment.sizeBytes);
+  return (
+    <div
+      title={sizeLabel ? `${name} (${sizeLabel})` : name}
+      className="inline-flex max-w-[240px] items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] shadow-sm"
+    >
+      <FileText size={14} className="shrink-0 text-[var(--accent)]" />
+      <span className="min-w-0 flex-1 truncate font-medium">{name}</span>
+      {sizeLabel && (
+        <span className="shrink-0 font-mono text-[10.5px] text-[var(--text-muted)]">
+          {sizeLabel}
+        </span>
+      )}
+      {onRemove && (
+        <button
+          type="button"
+          title={`Remove ${name}`}
+          aria-label={`Remove ${name}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onRemove();
+          }}
+          className="shrink-0 rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--red)] cursor-pointer"
+        >
+          <X size={12} />
+        </button>
+      )}
+    </div>
+  );
 }
 
 function AttachmentThumb({
@@ -1775,7 +2544,9 @@ function AttachmentThumb({
 }) {
   const directSrc =
     attachment.dataUrl ||
-    ("path" in attachment && attachment.path && /^(https?:|data:)/i.test(attachment.path)
+    ("previewUrl" in attachment && attachment.previewUrl) ||
+    ("url" in attachment && attachment.url) ||
+    ("path" in attachment && attachment.path && /^(https?:|data:|blob:)/i.test(attachment.path)
       ? attachment.path
       : undefined);
   const [resolved, setResolved] = useState<string | null | undefined>(directSrc);
@@ -1869,6 +2640,7 @@ interface EditableQueuedAttachment {
 const QueuedBubble = React.memo(function QueuedBubble({
   threadId,
   paneId,
+  active,
   rowIndex,
   selected,
   qm,
@@ -1881,6 +2653,7 @@ const QueuedBubble = React.memo(function QueuedBubble({
 }: {
   threadId: string;
   paneId: "primary" | "secondary";
+  active: boolean;
   rowIndex: number;
   selected: boolean;
   qm: QueuedMessageView;
@@ -1927,33 +2700,64 @@ const QueuedBubble = React.memo(function QueuedBubble({
   };
 
   const cancelEditing = () => {
+    setEditAttachments((prev) => {
+      for (const entry of prev) {
+        if ("previewUrl" in entry.attachment) revokeAttachmentPreview(entry.attachment);
+      }
+      return [];
+    });
     setEditing(false);
     workspaceStore.setVimMode("NORMAL");
   };
 
   useEffect(() => {
     if (
+      !active ||
       !editQueuedRequest ||
       editQueuedRequest.threadId !== threadId ||
-      editQueuedRequest.runId !== qm.runId
+      editQueuedRequest.runId !== qm.runId ||
+      (editQueuedRequest.paneId && editQueuedRequest.paneId !== paneId) ||
+      workspaceStore.getState().editQueuedRequest?.nonce !== editQueuedRequest.nonce
     ) {
       return;
     }
     workspaceStore.clearEditQueuedRequest(editQueuedRequest.nonce);
     startEditing();
-  }, [editQueuedRequest, threadId, qm.runId]);
+  }, [active, paneId, editQueuedRequest, threadId, qm.runId]);
 
   const attachFilesToEdit = (files: File[]) => {
     for (const file of files) {
-      if (!file.type.startsWith("image/")) continue;
       const id = crypto.randomUUID?.() ?? `qatt-${++attachmentSequence}`;
       const key = `new-${id}`;
+      const mimeType = file.type || "application/octet-stream";
+      if (!isSupportedPersistedImage(file)) {
+        const previewUrl =
+          mimeType.startsWith("image/") || mimeType.startsWith("video/")
+            ? URL.createObjectURL(file)
+            : undefined;
+        setEditAttachments((prev) => [
+          ...prev,
+          {
+            key,
+            reading: false,
+            attachment: {
+              id,
+              name: file.name || "attachment",
+              mimeType,
+              sizeBytes: file.size,
+              file,
+              previewUrl,
+            },
+          },
+        ]);
+        continue;
+      }
       setEditAttachments((prev) => [
         ...prev,
         {
           key,
           reading: true,
-          attachment: { id, name: file.name || "image.png", mimeType: file.type, sizeBytes: file.size },
+          attachment: { id, name: file.name || "image.png", mimeType, sizeBytes: file.size },
         },
       ]);
       const reader = new FileReader();
@@ -1975,6 +2779,14 @@ const QueuedBubble = React.memo(function QueuedBubble({
     }
   };
 
+  const removeEditAttachment = (key: string) => {
+    setEditAttachments((prev) => {
+      const found = prev.find((x) => x.key === key);
+      if (found && "previewUrl" in found.attachment) revokeAttachmentPreview(found.attachment);
+      return prev.filter((x) => x.key !== key);
+    });
+  };
+
   const hasPendingRead = editAttachments.some((entry) => entry.reading);
   const canSave = !saving && !hasPendingRead && (Boolean(editDraft.trim()) || editAttachments.length > 0);
 
@@ -1987,6 +2799,9 @@ const QueuedBubble = React.memo(function QueuedBubble({
         attachments: editAttachments.map((entry) => entry.attachment),
       });
       if (ok) {
+        for (const entry of editAttachments) {
+          if ("previewUrl" in entry.attachment) revokeAttachmentPreview(entry.attachment);
+        }
         setEditing(false);
         workspaceStore.setVimMode("NORMAL");
       }
@@ -1999,18 +2814,21 @@ const QueuedBubble = React.memo(function QueuedBubble({
     ? editAttachments
     : (Array.isArray(qm.attachments) ? qm.attachments : []).map((att, idx) => ({ key: att.id ?? `view-${idx}`, attachment: att }));
 
-  const galleryImages: LightboxImage[] = displayedItems
-    .filter(({ attachment }) => isImageAttachment(attachment))
-    .map(({ key, attachment }) => {
-      const src =
-        resolvedUrls[key] ||
-        attachment.dataUrl ||
-        ("path" in attachment && attachment.path && /^(https?:|data:)/i.test(attachment.path)
-          ? attachment.path
-          : undefined);
-      return src ? { src, alt: attachment.name || "image.png" } : null;
-    })
-    .filter((img): img is LightboxImage => img !== null);
+  const galleryImages: LightboxImage[] = [];
+  const lightboxIndexByKey = new Map<string, number>();
+  for (const { key, attachment } of displayedItems) {
+    if (!isImageAttachment(attachment)) continue;
+    const src =
+      resolvedUrls[key] ||
+      attachment.dataUrl ||
+      ("path" in attachment && attachment.path && /^(https?:|data:)/i.test(attachment.path)
+        ? attachment.path
+        : undefined);
+    if (src) {
+      lightboxIndexByKey.set(key, galleryImages.length);
+      galleryImages.push({ src, alt: attachment.name || "image.png" });
+    }
+  }
 
   return (
     <div
@@ -2028,7 +2846,7 @@ const QueuedBubble = React.memo(function QueuedBubble({
       }}
       onDrop={(e) => {
         if (!editing) return;
-        const files = Array.from(e.dataTransfer.files).filter((f) => f.type.startsWith("image/"));
+        const files = Array.from(e.dataTransfer.files);
         if (files.length) {
           e.preventDefault();
           attachFilesToEdit(files);
@@ -2045,16 +2863,12 @@ const QueuedBubble = React.memo(function QueuedBubble({
         {displayedItems.length > 0 && (
           <div className="mb-2 flex flex-wrap items-center gap-2">
             {displayedItems.map(({ key, attachment }) => {
-              if (attachment.mimeType?.startsWith("audio/")) {
+              if (isAudioAttachment(attachment)) {
                 return (
                   <AudioNote
                     key={key}
                     file={attachment}
-                    remove={
-                      editing
-                        ? () => setEditAttachments((prev) => prev.filter((x) => x.key !== key))
-                        : undefined
-                    }
+                    remove={editing ? () => removeEditAttachment(key) : undefined}
                   />
                 );
               }
@@ -2067,42 +2881,29 @@ const QueuedBubble = React.memo(function QueuedBubble({
                       if (!src) return;
                       setResolvedUrls((prev) => (prev[key] === src ? prev : { ...prev, [key]: src }));
                     }}
-                    onOpen={(src) => {
-                      const idx = galleryImages.findIndex((img) => img.src === src);
-                      setLightboxIdx(idx >= 0 ? idx : 0);
+                    onOpen={() => {
+                      const idx = lightboxIndexByKey.get(key);
+                      setLightboxIdx(idx !== undefined ? idx : 0);
                     }}
-                    onRemove={
-                      editing
-                        ? () => setEditAttachments((prev) => prev.filter((x) => x.key !== key))
-                        : undefined
-                    }
+                    onRemove={editing ? () => removeEditAttachment(key) : undefined}
+                  />
+                );
+              }
+              if (isVideoAttachment(attachment)) {
+                return (
+                  <VideoDraftThumb
+                    key={key}
+                    attachment={attachment}
+                    onRemove={editing ? () => removeEditAttachment(key) : undefined}
                   />
                 );
               }
               return (
-                <span
+                <FileDraftChip
                   key={key}
-                  title={"path" in attachment ? attachment.path : attachment.name}
-                  className="flex min-w-0 items-center gap-1 rounded bg-[var(--bg-hover)] px-2 py-1 text-xs"
-                >
-                  <Paperclip size={12} />
-                  <span className="truncate">
-                    {attachment.name || ("path" in attachment && attachment.path) || "Attachment"}
-                  </span>
-                  {editing && (
-                    <button
-                      type="button"
-                      aria-label={`Remove ${attachment.name || "attachment"}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setEditAttachments((prev) => prev.filter((x) => x.key !== key));
-                      }}
-                      className="ml-1 hover:text-[var(--red)] cursor-pointer"
-                    >
-                      <X size={11} />
-                    </button>
-                  )}
-                </span>
+                  attachment={attachment}
+                  onRemove={editing ? () => removeEditAttachment(key) : undefined}
+                />
               );
             })}
           </div>
@@ -2113,11 +2914,17 @@ const QueuedBubble = React.memo(function QueuedBubble({
               ref={editPickerRef}
               hidden
               type="file"
-              accept="image/*"
               multiple
               onChange={(e) => {
                 attachFilesToEdit(Array.from(e.target.files ?? []));
                 e.target.value = "";
+                requestAnimationFrame(() => {
+                  const el = editTextareaRef.current;
+                  if (el) {
+                    el.focus();
+                    workspaceStore.setVimMode("INSERT");
+                  }
+                });
               }}
             />
             <textarea
@@ -2135,9 +2942,7 @@ const QueuedBubble = React.memo(function QueuedBubble({
               }}
               onChange={(e) => setEditDraft(e.target.value)}
               onPaste={(e) => {
-                const files = Array.from(e.clipboardData.files).filter((f) =>
-                  f.type.startsWith("image/"),
-                );
+                const files = Array.from(e.clipboardData.files);
                 if (files.length) {
                   e.preventDefault();
                   attachFilesToEdit(files);
@@ -2166,10 +2971,11 @@ const QueuedBubble = React.memo(function QueuedBubble({
             <div className="mt-1.5 flex items-center justify-between gap-2 text-xs">
               <button
                 type="button"
-                title="Attach images (or paste / drop)"
-                aria-label="Attach images to queued message"
+                title="Attach files (images, video, audio, docs)"
+                aria-label="Attach files to queued message"
                 disabled={saving}
                 className={pill}
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={() => editPickerRef.current?.click()}
               >
                 <Paperclip size={13} />
@@ -2223,6 +3029,7 @@ const QueuedBubble = React.memo(function QueuedBubble({
           )}
           <button
             type="button"
+            title="Send now / steer (Ctrl+Enter in Normal or empty Composer)"
             className="hover:text-[var(--text-primary)] cursor-pointer"
             onClick={(e) => {
               e.stopPropagation();

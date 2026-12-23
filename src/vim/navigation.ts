@@ -1,6 +1,75 @@
 import type { SidebarRow } from "../components/Sidebar";
 import type { TranscriptRow } from "../components/transcriptRows";
-import type { VimAction } from "./types";
+import type { InspectorTab, PaneId, PaneRegion, VimAction } from "./types";
+
+export type WorkspaceLayout = {
+  readonly sidebarOpen: boolean;
+  readonly hasSecondary: boolean;
+  readonly inspectorOpen: boolean;
+};
+
+export function visiblePanes(layout: WorkspaceLayout): PaneId[] {
+  const panes: PaneId[] = [];
+  if (layout.sidebarOpen) panes.push("sidebar");
+  panes.push("primary");
+  if (layout.hasSecondary) panes.push("secondary");
+  if (layout.inspectorOpen) panes.push("inspector");
+  return panes;
+}
+
+export function resolveHorizontalFocus(
+  layout: WorkspaceLayout, current: PaneId, direction: "left" | "right",
+): { readonly nextPane: PaneId; readonly moved: boolean; readonly edgeHint: string | null } {
+  const panes = visiblePanes(layout);
+  const index = panes.indexOf(current);
+  const next = index < 0 ? undefined : panes[index + (direction === "left" ? -1 : 1)];
+  if (next) return { nextPane: next, moved: true, edgeHint: null };
+  const edgeHint = direction === "left" && current === "primary" && !layout.sidebarOpen
+    ? "Sidebar hidden · Space e"
+    : direction === "right" && !layout.inspectorOpen
+      ? "Inspector closed · gd / gf / gb / gt"
+      : null;
+  return { nextPane: current, moved: false, edgeHint };
+}
+
+export function resolveCycleFocus(layout: WorkspaceLayout, current: PaneId, direction: 1 | -1): PaneId {
+  const panes = visiblePanes(layout);
+  const index = panes.indexOf(current);
+  if (index < 0) return "primary";
+  return panes[(index + direction + panes.length) % panes.length];
+}
+
+const inspectorRegions: Record<InspectorTab, PaneRegion> = {
+  diff: "diff-list", files: "files-list", browser: "browser-viewport", terminal: "terminal",
+};
+
+export function defaultRegion(pane: PaneId, tab: InspectorTab): PaneRegion {
+  if (pane === "sidebar") return "sidebar-list";
+  if (pane === "inspector") return inspectorRegions[tab];
+  return "transcript";
+}
+
+// Find and queue editors are transient. Leave them without opening them on the return trip.
+const regionNeighbors: Record<PaneRegion, { up?: PaneRegion; down?: PaneRegion }> = {
+  "sidebar-list": {},
+  find: { down: "transcript" },
+  transcript: { down: "composer" },
+  "queue-editor": { up: "transcript", down: "composer" },
+  composer: { up: "transcript" },
+  "diff-list": { down: "diff-preview" },
+  "diff-preview": { up: "diff-list" },
+  "files-filter": { down: "files-list" },
+  "files-list": { up: "files-filter", down: "files-preview" },
+  "files-preview": { up: "files-list" },
+  "browser-address": { down: "browser-viewport" },
+  "browser-viewport": { up: "browser-address" },
+  "terminal-sessions": { down: "terminal" },
+  terminal: { up: "terminal-sessions" },
+};
+
+export function resolveVerticalFocus(region: PaneRegion, direction: "up" | "down"): PaneRegion {
+  return regionNeighbors[region][direction] ?? region;
+}
 
 export function inputDirection(e: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey">) {
   if (e.metaKey || e.altKey || e.shiftKey) return 0;

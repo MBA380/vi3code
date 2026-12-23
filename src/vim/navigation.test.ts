@@ -1,7 +1,60 @@
 import { describe, expect, it } from "vitest";
 import { buildTranscriptRows } from "../components/transcriptRows";
 import type { TurnItem } from "../protocol/types";
-import { indexDiff, inputDirection, moveRow, nextMatch, transcriptJump, viewportRow } from "./navigation";
+import {
+  indexDiff, inputDirection, moveRow, nextMatch, resolveCycleFocus, resolveHorizontalFocus,
+  resolveVerticalFocus, transcriptJump, viewportRow, visiblePanes,
+} from "./navigation";
+import type { PaneId, PaneRegion } from "./types";
+
+describe("spatial pane navigation", () => {
+  const layouts: PaneId[][] = [
+    ["primary"], ["sidebar", "primary"], ["primary", "secondary"], ["primary", "inspector"],
+    ["sidebar", "primary", "secondary"], ["sidebar", "primary", "inspector"],
+    ["primary", "secondary", "inspector"], ["sidebar", "primary", "secondary", "inspector"],
+  ];
+  for (const panes of layouts) {
+    it("steps without wrapping and cycles both ways through " + panes.join(", "), () => {
+      const layout = {
+        sidebarOpen: panes.includes("sidebar"),
+        hasSecondary: panes.includes("secondary"),
+        inspectorOpen: panes.includes("inspector"),
+      };
+      expect(visiblePanes(layout)).toEqual(panes);
+      panes.forEach((pane, i) => {
+        const left = panes[i - 1];
+        const right = panes[i + 1];
+        expect(resolveHorizontalFocus(layout, pane, "left")).toEqual({
+          nextPane: left ?? pane, moved: !!left,
+          edgeHint: !left && !layout.sidebarOpen ? "Sidebar hidden · Space e" : null,
+        });
+        expect(resolveHorizontalFocus(layout, pane, "right")).toEqual({
+          nextPane: right ?? pane, moved: !!right,
+          edgeHint: !right && !layout.inspectorOpen ? "Inspector closed · gd / gf / gb / gt" : null,
+        });
+        expect(resolveCycleFocus(layout, pane, -1)).toBe(left ?? panes.at(-1));
+        expect(resolveCycleFocus(layout, pane, 1)).toBe(right ?? panes[0]);
+      });
+    });
+  }
+
+  it("moves vertically within each pane and leaves transient editors", () => {
+    const regions: PaneRegion[][] = [
+      ["sidebar-list"], ["transcript", "composer"], ["diff-list", "diff-preview"],
+      ["files-filter", "files-list", "files-preview"], ["browser-address", "browser-viewport"],
+      ["terminal-sessions", "terminal"],
+    ];
+    for (const order of regions) {
+      order.forEach((region, i) => {
+        expect(resolveVerticalFocus(region, "up")).toBe(order[i - 1] ?? region);
+        expect(resolveVerticalFocus(region, "down")).toBe(order[i + 1] ?? region);
+      });
+    }
+    expect(resolveVerticalFocus("queue-editor", "up")).toBe("transcript");
+    expect(resolveVerticalFocus("queue-editor", "down")).toBe("composer");
+    expect(resolveVerticalFocus("find", "down")).toBe("transcript");
+  });
+});
 
 describe("section motions", () => {
   const base = { status: "completed", updatedAt: "2026-12-22T00:00:00Z" } as const;
