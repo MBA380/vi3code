@@ -1,6 +1,6 @@
 {
   "name": "vi3code",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "Keyboard-first, Vim-native custom frontend for T3 Code with Orca-inspired split worktree workspaces",
   "type": "module",
