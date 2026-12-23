@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import type { ProjectShell } from "../protocol/types";
 import type { SpeechTranscriptionOptions } from "../protocol/voice";
+import type { SidebarRowLayoutConfig } from "./sidebarRowLayout";
 
 export type GroupMode = "repository" | "repository_path" | "separate";
 export interface DevicePreferences extends Partial<SpeechTranscriptionOptions> {
@@ -10,6 +11,8 @@ export interface DevicePreferences extends Partial<SpeechTranscriptionOptions> {
   boringSidebarEnabled?: boolean;
   sidebarThreadGroupTint?: boolean;
   sidebarWorkingShelfEnabled?: boolean;
+  sidebarRowLayout?: SidebarRowLayoutConfig;
+  sidebarRowLayoutSetAt?: string;
   chatWidth?: "comfortable" | "wide" | "full";
   sendShortcut?: "enter" | "mod-enter" | "mod-enter-multiline";
   followUpBehavior?: "queue" | "steer";
@@ -31,6 +34,7 @@ export function useDevicePreferences() {
       listeners.add(fn);
       return () => listeners.delete(fn);
     },
+    () => snapshot,
     () => snapshot,
   );
 }

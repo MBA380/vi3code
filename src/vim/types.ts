@@ -78,6 +78,7 @@ export type VimAction =
         | "models"
         | "settings"
         | "details"
+        | "sidebar-rows"
         | "usage"
         | "usage-report"
         | "connection"

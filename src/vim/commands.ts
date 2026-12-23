@@ -14,6 +14,7 @@ export type ParsedCommand =
   | { kind: "theme"; theme?: ThemeId }
   | { kind: "settings" }
   | { kind: "details" }
+  | { kind: "sidebar-rows" }
   | { kind: "usage" }
   | { kind: "usage-report" }
   | { kind: "voice" }
@@ -70,6 +71,7 @@ const definitions: [string, string, string][] = [
   ["theme", "[" + themes.join("|") + "]", "Choose a theme"],
   ["settings", "", "Open settings"],
   ["details", "", "Customize thread details"],
+  ["sidebar-rows rows", "", "Customize sidebar thread rows"],
   ["usage", "", "Configure the usage indicator"],
   ["usage-report", "", "View cost, tokens and limits"],
   ["voice", "", "Toggle voice input"],
@@ -179,6 +181,7 @@ export function parseExCommand(raw: string): ParsedCommand {
     case "demo":
     case "settings":
     case "details":
+    case "sidebar-rows":
     case "usage":
     case "usage-report":
     case "voice":

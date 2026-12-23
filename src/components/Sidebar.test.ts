@@ -1,7 +1,12 @@
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { parentIndex, sidebarKey } from "../vim/navigation";
 import { describe, expect, it } from "vitest";
 import type { ProjectShell, ThreadShell } from "../protocol/types";
+import { normalizeSidebarRowLayout } from "../state/sidebarRowLayout";
 import { buildSidebarRows, isListedSidebarThread } from "./Sidebar";
+import { SidebarRowLayoutModal } from "./SidebarRowLayoutModal";
+import { SidebarThreadRowContent, type SidebarThreadRowData } from "./SidebarThreadRowContent";
 
 const projectA: ProjectShell = {
   id: "proj-a",
@@ -333,5 +338,195 @@ describe("Thread groups (Labs → Thread groups)", () => {
 
     const res = buildSidebarRows([projectA], [p1, p2, aNew, aOldDraggedTop], [], "all", "", {}, "activity");
     expect(res.indexedThreads.map((t) => t.id)).toEqual(["p2", "p1", "a-old", "a-new"]);
+  });
+});
+
+describe("SidebarThreadRowContent & SidebarRowLayoutModal", () => {
+  const sampleData: SidebarThreadRowData = {
+    title: "Add customizable sidebar thread rows",
+    projectTitle: "vi3code",
+    pinned: true,
+    environmentLabel: "archmba",
+    branch: "feat/sidebar-thread-rows",
+    worktreePath: "/home/mba/.t3/worktrees/vi3code/feat-sidebar",
+    runningTerminals: 2,
+    runningSubagents: 1,
+    pullRequest: { number: 3564, title: "feat: sidebar rows", state: "open" },
+    issues: [
+      { displayKey: "VI-42", title: "Customizable rows" },
+      { displayKey: "VI-43", title: "Worktree icon" },
+    ],
+    provider: { id: "antigravity", driverKind: "antigravity", label: "Antigravity" },
+    status: { kind: "working", elapsed: "4m" },
+    ageText: "4m",
+  };
+
+  it("renders branch/worktree icon-only vs icon-and-name, PR, issues, terminals, subagents, and provider", () => {
+    const compactLayout = normalizeSidebarRowLayout({
+      top: ["projectIcon", "projectName", "spacer", "time"],
+      middle: ["title:truncate"],
+      bottom: [
+        "environment:wide",
+        "branch:compact",
+        "spacer",
+        "terminals",
+        "subagents",
+        "pullRequest",
+        "issues",
+        "agents",
+      ],
+      hidden: [],
+      keep: [],
+    });
+
+    const compactHtml = renderToStaticMarkup(
+      React.createElement(SidebarThreadRowContent, { layout: compactLayout, data: sampleData }),
+    );
+    expect(compactHtml).toContain('data-row-item="branch"');
+    expect(compactHtml).toContain('data-row-form="compact"');
+    expect(compactHtml).toContain('data-branch-kind="worktree"');
+    expect(compactHtml).not.toContain(">feat/sidebar-thread-rows<");
+    expect(compactHtml).toContain("archmba");
+    expect(compactHtml).toContain("3564");
+    expect(compactHtml).toContain("+2");
+    expect(compactHtml).toContain('data-row-item="terminals"');
+    expect(compactHtml).toContain('data-row-item="subagents"');
+    expect(compactHtml).toContain('data-row-item="agents"');
+    expect(compactHtml).toContain("Working 4m");
+
+    const wideBranchLayout = normalizeSidebarRowLayout({
+      ...compactLayout,
+      top: ["projectIcon", "projectName", "spacer", "time"],
+      middle: ["title:wrap"],
+      bottom: ["environment:compact", "branch:wide", "spacer", "agents"],
+      hidden: ["terminals", "subagents", "pullRequest", "issues"],
+      keep: [],
+    });
+
+    const wideBranchHtml = renderToStaticMarkup(
+      React.createElement(SidebarThreadRowContent, {
+        layout: wideBranchLayout,
+        data: { ...sampleData, worktreePath: null },
+      }),
+    );
+    expect(wideBranchHtml).toContain('data-branch-kind="branch"');
+    expect(wideBranchHtml).toContain('data-row-form="wide"');
+    expect(wideBranchHtml).toContain("feat/sidebar-thread-rows");
+    expect(wideBranchHtml).toContain('data-row-item="title" data-row-form="wrap"');
+    expect(wideBranchHtml).toContain('data-row-item="environment" data-row-form="compact"');
+    expect(wideBranchHtml).not.toContain(">archmba<");
+  });
+
+  it("renders waiting-on-subagents status badge with elapsed time", () => {
+    const layout = normalizeSidebarRowLayout({
+      top: ["projectIcon", "projectName", "spacer", "time"],
+      middle: ["title:truncate"],
+      bottom: ["subagents"],
+      hidden: ["environment:wide", "branch:wide", "terminals", "pullRequest", "issues", "agents"],
+      keep: [],
+    });
+
+    const html = renderToStaticMarkup(
+      React.createElement(SidebarThreadRowContent, {
+        layout,
+        data: { ...sampleData, status: { kind: "waiting", elapsed: "2m" } },
+      }),
+    );
+    expect(html).toContain('data-row-status="waiting"');
+    expect(html).toContain("Waiting on subagents");
+    expect(html).toContain("Waiting 2m");
+    expect(html).toContain('data-row-item="subagents"');
+  });
+
+  it("keeps active status at the end of the top line when time is hidden", () => {
+    const hiddenTimeLayout = normalizeSidebarRowLayout({
+      top: ["projectIcon", "projectName"],
+      middle: ["title:truncate"],
+      bottom: ["environment:wide"],
+      hidden: ["time", "branch:wide", "terminals", "subagents", "pullRequest", "issues", "agents"],
+      keep: [],
+    });
+
+    const workingHtml = renderToStaticMarkup(
+      React.createElement(SidebarThreadRowContent, { layout: hiddenTimeLayout, data: sampleData }),
+    );
+    expect(workingHtml).toContain('data-row-status-fallback="true"');
+    expect(workingHtml).toContain("Working 4m");
+
+    const waitingHtml = renderToStaticMarkup(
+      React.createElement(SidebarThreadRowContent, {
+        layout: hiddenTimeLayout,
+        data: { ...sampleData, status: { kind: "waiting", elapsed: "3m" } },
+      }),
+    );
+    expect(waitingHtml).toContain('data-row-status-fallback="true"');
+    expect(waitingHtml).toContain('data-row-status="waiting"');
+    expect(waitingHtml).toContain("Waiting 3m");
+
+    const idleHtml = renderToStaticMarkup(
+      React.createElement(SidebarThreadRowContent, {
+        layout: hiddenTimeLayout,
+        data: { ...sampleData, status: { kind: "idle" }, ageText: "3d" },
+      }),
+    );
+    expect(idleHtml).not.toContain('data-row-status-fallback="true"');
+    expect(idleHtml).not.toContain("3d");
+  });
+
+  it("folds empty lines when Fit each thread is active and preserves them for Same height", () => {
+    const emptyBottomData: SidebarThreadRowData = {
+      title: "Quick note",
+      projectTitle: "No project",
+      branch: null,
+      worktreePath: null,
+      status: { kind: "idle" },
+      ageText: "1m",
+    };
+
+    const fitLayout = normalizeSidebarRowLayout({
+      top: ["projectIcon", "projectName", "spacer", "time"],
+      middle: ["title:truncate"],
+      bottom: ["branch:wide", "pullRequest", "issues"],
+      hidden: ["environment:wide", "terminals", "subagents", "agents"],
+      keep: [],
+    });
+    const fitHtml = renderToStaticMarkup(
+      React.createElement(SidebarThreadRowContent, { layout: fitLayout, data: emptyBottomData }),
+    );
+    expect(fitHtml).not.toContain('data-row-line="bottom"');
+
+    const sameHeightLayout = normalizeSidebarRowLayout({
+      top: ["projectIcon", "projectName", "spacer", "time"],
+      middle: ["title:truncate"],
+      bottom: ["branch:wide", "pullRequest", "issues"],
+      hidden: ["environment:wide", "terminals", "subagents", "agents"],
+      keep: ["middle", "bottom"],
+    });
+    const sameHtml = renderToStaticMarkup(
+      React.createElement(SidebarThreadRowContent, {
+        layout: sameHeightLayout,
+        data: emptyBottomData,
+      }),
+    );
+    expect(sameHtml).toContain('data-row-line="bottom" data-row-kept="true"');
+  });
+
+  it("renders the SidebarRowLayoutModal with preview controls, layout zones, and row height options", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(SidebarRowLayoutModal, { hostname: "archmba" }),
+    );
+    expect(html).toContain("Sidebar thread rows");
+    expect(html).toContain("One environment");
+    expect(html).toContain("Multiple environments");
+    expect(html).toContain("Randomize");
+    expect(html).toContain('data-layout-zone="top"');
+    expect(html).toContain('data-layout-zone="middle"');
+    expect(html).toContain('data-layout-zone="bottom"');
+    expect(html).toContain('data-layout-zone="hidden"');
+    expect(html).toContain("Branch and worktree");
+    expect(html).toContain("Fit each thread");
+    expect(html).toContain("Same height");
+    expect(html).toContain("Reset");
+    expect(html).toContain("Done");
   });
 });

@@ -113,6 +113,21 @@ export function Settings({ state, onCheckForUpdate }: { state: WorkspaceState; o
             </button>
           </div>
           <h3>Sidebar &amp; Thread groups</h3>
+          <div className="flex items-center justify-between gap-3 py-2.5 px-1.5 border-b border-[var(--border)]">
+            <span>
+              Sidebar thread rows
+              <small>
+                Choose what each thread row shows, and where.
+              </small>
+            </span>
+            <button
+              type="button"
+              onClick={() => workspaceStore.setActiveModal("sidebar-rows")}
+              className="px-3 py-1.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border)] text-[12.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] hover:border-[var(--border-focus)] shrink-0 cursor-pointer transition-colors"
+            >
+              Customize
+            </button>
+          </div>
           <label>
             <span>
               Thread groups

@@ -1,23 +1,19 @@
-import {projectGroupKey, type DevicePreferences} from "../state/preferences";
+import {projectGroupKey, useDevicePreferences, type DevicePreferences} from "../state/preferences";
+import { normalizeSidebarRowLayout } from "../state/sidebarRowLayout";
 import React, { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import {
-  AlertCircle,
   Archive,
   BellOff,
-  Bot,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
-  CircleDashed,
   Clock,
   ExternalLink,
   FolderGit2,
   FolderInput,
   FolderPlus,
   GitBranch,
-  GitPullRequest,
-  Laptop,
   Layers,
   ListFilter,
   Pencil,
@@ -38,12 +34,12 @@ import {
 } from "lucide-react";
 import { orderKeyForTimestamp, orderKeysBetween } from "../protocol/orderKeys";
 import { getThreadGroupTint } from "../protocol/threadGroups";
-import type { OlderSettledThreadsInfo, ProjectShell, ThreadGroup, ThreadShell } from "../protocol/types";
+import type { OlderSettledThreadsInfo, ProjectShell, ServerConfigSnapshot, ServerProviderInfo, ThreadGroup, ThreadShell } from "../protocol/types";
 import { SIDEBAR_FILTERS, isThreadAttention, isThreadRunning, useWorkspaceSelector, workspaceStore } from "../state/store";
-import { getProjectMonogram, isScratchProject, resolveModelDisplay } from "../utils/display";
+import { resolveModelDisplay } from "../utils/display";
 import type { SidebarFilter, SidebarViewMode } from "../vim/types";
-import { ProviderGlyph } from "./ProviderGlyph";
 import { ThreadGroupBadgeIcon } from "./ThreadGroupBadgeIcon";
+import { SidebarThreadRowContent, type SidebarThreadRowData, type SidebarThreadRowStatus } from "./SidebarThreadRowContent";
 
 export type SidebarSection = "pinned" | "active" | "working" | "snoozed" | "settled" | "archived" | "tree";
 
@@ -580,25 +576,6 @@ const WaitingElapsed: React.FC<{ readonly thread: ThreadShell }> = ({ thread }) 
   return <>{formatWaitingElapsed(thread, now)}</>;
 };
 
-function projectMonogram(project: ProjectShell | undefined): {
-  letters: string;
-  title: string;
-  isScratch: boolean;
-  style?: React.CSSProperties;
-} {
-  if (isScratchProject(project)) {
-    return { letters: "", title: "No project", isScratch: true };
-  }
-  const title = project!.title.trim();
-  const mono = getProjectMonogram(project);
-  return {
-    letters: mono.initials,
-    title,
-    isScratch: false,
-    style: { backgroundColor: mono.bg, color: mono.fg, borderColor: mono.border },
-  };
-}
-
 const filterLabels: Record<SidebarFilter, string> = {
   all: "All threads", active: "Active", running: "Working", attention: "Needs attention", snoozed: "Snoozed", archived: "Archived",
 };
@@ -617,6 +594,8 @@ interface SidebarProps {
   readonly cursor: number;
   readonly collapsedProjects: Readonly<Record<string, boolean>>;
   readonly hostname?: string;
+  readonly providers?: ServerConfigSnapshot["providers"];
+  readonly runningTerminalsByThread?: Readonly<Record<string, number>>;
   readonly rows: ReadonlyArray<SidebarRow>;
   readonly threadGroupsEnabled?: boolean;
   readonly groupTintEnabled?: boolean;
@@ -659,6 +638,7 @@ type SidebarDropTarget =
 export const Sidebar: React.FC<SidebarProps> = React.memo(({
   overlay = false,
   viewMode,
+  threads,
   primaryThreadId,
   secondaryThreadId,
   active,
@@ -667,6 +647,8 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   cursor,
   collapsedProjects,
   hostname,
+  providers: providersProp,
+  runningTerminalsByThread,
   rows,
   threadGroupsEnabled = false,
   groupTintEnabled = false,
@@ -674,7 +656,33 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   loadingOlderSettled = false,
   onToggleSnoozedShelf,
 }) => {
-  const providers = useWorkspaceSelector((s) => s.serverConfig?.providers);
+  const storeProviders = useWorkspaceSelector((s) => s.serverConfig?.providers);
+  const providers = providersProp ?? storeProviders;
+  const prefs = useDevicePreferences();
+  const rowLayout = React.useMemo(
+    () => normalizeSidebarRowLayout(prefs.sidebarRowLayout),
+    [prefs.sidebarRowLayout],
+  );
+  const providerByInstanceId = React.useMemo(() => {
+    const map = new Map<string, ServerProviderInfo>();
+    if (providers) {
+      for (const p of providers) map.set(p.instanceId, p);
+    }
+    return map;
+  }, [providers]);
+  const runningSubagentsByThread = React.useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const t of threads) {
+      if (t.deletedAt) continue;
+      const isSub =
+        t.lineage?.relationshipToParent === "subagent" || t.id.includes(":delegated-task:");
+      if (!isSub || !isThreadRunning(t)) continue;
+      const parentId = t.lineage?.parentThreadId ?? t.lineage?.rootThreadId;
+      if (!parentId) continue;
+      counts[parentId] = (counts[parentId] ?? 0) + 1;
+    }
+    return counts;
+  }, [threads]);
   const remainingOlderSettled = (olderSettled?.counts ?? []).reduce((sum, c) => sum + c.count, 0);
   const asideRef = React.useRef<HTMLElement | null>(null);
   const contextMenuRef = React.useRef<HTMLDivElement | null>(null);
@@ -1072,11 +1080,24 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     const attention = isThreadAttention(thread);
     const snoozed = isThreadSnoozed(thread, nowMs);
     const settled = Boolean(thread.settledAt);
-    const tags = thread.tags ?? [];
-    const mono = projectMonogram(row.project);
     const modelDisplay = thread.modelSelection
       ? resolveModelDisplay(thread.modelSelection, providers)
       : null;
+    const fallbackProviderId = thread.providerInstanceId ?? "";
+    const fallbackProvider = fallbackProviderId ? providerByInstanceId.get(fallbackProviderId) : undefined;
+    const provider = modelDisplay?.providerId
+      ? {
+          id: modelDisplay.providerId,
+          driverKind: modelDisplay.driverKind,
+          label: modelDisplay.providerLabel,
+        }
+      : fallbackProviderId
+        ? {
+            id: fallbackProviderId,
+            driverKind: fallbackProvider?.driverKind,
+            label: fallbackProvider?.displayName ?? fallbackProviderId,
+          }
+        : null;
     const pr = thread.linkedPullRequest ?? thread.branchPullRequest;
     const ageMs = settled ? settledTimestampMs(thread) : activeReturnMs(thread);
     const ageText = formatRelativeAge(ageMs, nowMs);
@@ -1089,11 +1110,51 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     const dropEdge =
       dropTarget?.kind === "row" && dropTarget.rowIndex === index ? dropTarget.edge : null;
 
+    const runningSubagents = Math.max(runningSubagentsByThread[thread.id] ?? 0, bgCount);
+    const rowStatus: SidebarThreadRowStatus = snoozed
+      ? { kind: "snoozed", remaining: formatSnoozeRemaining(thread.snoozedUntil!, nowMs) }
+      : waitingOnChildren
+        ? { kind: "waiting", elapsed: <WaitingElapsed thread={thread} /> }
+        : working
+          ? { kind: "working", elapsed: <WorkingElapsed thread={thread} /> }
+          : waiting
+            ? thread.pendingRuntimeRequest?.kind === "approval"
+              ? { kind: "approval" }
+              : thread.pendingRuntimeRequest?.kind === "user_input"
+                ? { kind: "input" }
+                : { kind: "action" }
+            : { kind: "idle" };
+
+    const rowData: SidebarThreadRowData = {
+      title: thread.title,
+      projectTitle: row.project?.title,
+      projectWorkspaceRoot: row.project?.workspaceRoot,
+      pinned: Boolean(thread.pinnedAt),
+      settled,
+      dimmedTitle: settled && !isPrimary && !isSecondary && !isCursor,
+      environmentLabel: hostname || "local",
+      branch: thread.branch,
+      worktreePath: thread.worktreePath,
+      runningTerminals: runningTerminalsByThread?.[thread.id] ?? 0,
+      runningSubagents,
+      pullRequest: pr,
+      issues: thread.issues,
+      provider,
+      status: rowStatus,
+      ageText,
+      unreadDot: attention && !settled && rowStatus.kind === "idle",
+      quickIndex,
+      splitBadge: isPrimary && secondaryThreadId ? "P1" : isSecondary ? "P2" : null,
+      tags: thread.tags,
+      onWakeSnoozed: snoozed ? () => void workspaceStore.unsnoozeThread(thread.id) : undefined,
+    };
+
     return (
       <div
         key={thread.id}
         data-sidebar-idx={index}
         data-sidebar-thread={thread.id}
+        data-thread-item={thread.id}
         data-sidebar-grouped={inGroup ? group!.id : undefined}
         data-sidebar-selected={isSelected ? "true" : undefined}
         title={thread.title}
@@ -1250,159 +1311,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         {dropEdge === "after" && (
           <div className="pointer-events-none absolute -bottom-0.5 inset-x-1 h-0.5 rounded-full bg-[var(--accent)] z-20" />
         )}
-        {/* Row 1: Project Monogram + Pin + Project Name | Working timer / Relative Age */}
-        <div className="flex items-center gap-1.5 text-[12px] text-[var(--text-muted)]">
-          {mono.isScratch ? (
-            <span className="w-4 h-4 rounded border border-dashed border-[var(--text-muted)]/50 inline-block shrink-0" />
-          ) : (
-            <span
-              style={mono.style}
-              className="w-4 h-4 rounded border text-[9px] font-mono font-bold inline-flex items-center justify-center shrink-0"
-            >
-              {mono.letters}
-            </span>
-          )}
-          {thread.pinnedAt && <Pin className="w-3 h-3 text-[var(--text-muted)] shrink-0" />}
-          <span className="truncate">{mono.title}</span>
-
-          <div className="ml-auto flex items-center gap-1.5 shrink-0 font-mono text-[11px]">
-            {snoozed ? (
-              <span className="inline-flex items-center gap-1 text-[var(--amber)]">
-                <Clock className="w-3 h-3 shrink-0" />
-                <span>{formatSnoozeRemaining(thread.snoozedUntil!, nowMs)}</span>
-                <button
-                  type="button"
-                  title="Wake thread"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    void workspaceStore.unsnoozeThread(thread.id);
-                  }}
-                  className="px-1 py-0 rounded bg-[var(--bg-status)] border border-[var(--border)] text-[10px] text-[var(--text-primary)] hover:border-[var(--accent)] hover:text-[var(--accent)] cursor-pointer"
-                >
-                  Wake
-                </button>
-              </span>
-            ) : waitingOnChildren ? (
-              <span className="inline-flex items-center gap-1 text-[var(--text-secondary)]">
-                <CircleDashed size={12} aria-label="Waiting on subagents" className="shrink-0" />
-                <span>Waiting <WaitingElapsed thread={thread} /></span>
-              </span>
-            ) : working ? (
-              <span className="inline-flex items-center gap-1 text-[var(--accent)]">
-                <LoaderCircle aria-label="Working" className="w-3 h-3 animate-spin shrink-0" />
-                <span><span className="hidden xl:inline">Working </span><WorkingElapsed thread={thread} /></span>
-              </span>
-            ) : waiting ? (
-              <span className="inline-flex items-center gap-1 text-[var(--amber)]">
-                <AlertCircle className="w-3 h-3 shrink-0" />
-                <span>Action</span>
-              </span>
-            ) : (
-              <>
-                {attention && !settled && (
-                  <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent)] shrink-0" title="Unread update" />
-                )}
-                {ageText && <span>{ageText}</span>}
-              </>
-            )}
-            {quickIndex !== null && (
-              <span
-                title={`Jump: g${quickIndex} or Alt+${quickIndex}`}
-                className="px-1 rounded bg-[var(--bg-status)] border border-[var(--border)] text-[var(--text-secondary)] text-[10px]"
-              >
-                {quickIndex}
-              </span>
-            )}
-          </div>
-        </div>
-
-        {/* Row 2: Thread Title */}
-        <div
-          className={`mt-1 text-[13.5px] leading-snug line-clamp-2 break-words ${
-            settled && !isPrimary && !isSecondary && !isCursor
-              ? "text-[var(--text-secondary)]"
-              : "text-[var(--text-primary)] font-medium"
-          }`}
-        >
-          {thread.title}
-        </div>
-
-        {/* Optional Tags Row */}
-        {tags.length > 0 && (
-          <div className="mt-1 flex flex-wrap items-center gap-1">
-            {tags.slice(0, 3).map((tag) => (
-              <span
-                key={tag}
-                className="px-1.5 py-0 rounded bg-[var(--bg-status)] border border-[var(--border)] text-[var(--text-secondary)] text-[10px] font-mono truncate max-w-[110px]"
-              >
-                #{tag}
-              </span>
-            ))}
-            {tags.length > 3 && (
-              <span className="text-[10px] font-mono text-[var(--text-muted)]">
-                +{tags.length - 3}
-              </span>
-            )}
-          </div>
-        )}
-
-        {/* Row 3: Host / Branch + Split / Provider / PR badges */}
-        <div className="mt-1 flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] font-mono">
-          {thread.branch ? (
-            <span className="inline-flex items-center gap-1 truncate">
-              <GitBranch className="w-3 h-3 shrink-0 opacity-75" />
-              <span className="truncate">{thread.branch}</span>
-            </span>
-          ) : (
-            <span className="inline-flex items-center gap-1 truncate">
-              <Laptop className="w-3 h-3 shrink-0 opacity-75" />
-              <span className="truncate">{hostname || "local"}</span>
-            </span>
-          )}
-          {pr && (
-            <span
-              title={pr.title}
-              className="inline-flex items-center gap-0.5 shrink-0 px-1 rounded bg-[var(--accent-soft)] text-[var(--accent)] text-[10px]"
-            >
-              <GitPullRequest className="w-2.5 h-2.5" />
-              {pr.number ? `#${pr.number}` : "PR"}
-            </span>
-          )}
-          <div className="ml-auto flex items-center gap-1.5 shrink-0">
-            {isPrimary && secondaryThreadId && (
-              <span className="px-1 rounded bg-[var(--accent-soft)] text-[var(--accent)] text-[9px] font-bold">
-                P1
-              </span>
-            )}
-            {isSecondary && (
-              <span className="px-1 rounded bg-[var(--purple)]/20 text-[var(--purple)] text-[9px] font-bold">
-                P2
-              </span>
-            )}
-            {bgCount > 0 && (
-              <span
-                title={`${bgCount} running background ${bgCount === 1 ? "task" : "tasks"}`}
-                className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-[var(--bg-status)] border border-[var(--border)] text-[10px] font-mono text-[var(--text-secondary)]"
-              >
-                <Bot size={11} className="shrink-0 opacity-85" />
-                <span>{bgCount}</span>
-              </span>
-            )}
-            {modelDisplay && (
-              <span title={modelDisplay.modelLabel} className="inline-flex items-center shrink-0 opacity-85">
-                <ProviderGlyph
-                  providerId={modelDisplay.providerId}
-                  driverKind={modelDisplay.driverKind}
-                  label={modelDisplay.providerLabel}
-                  size={12}
-                />
-              </span>
-            )}
-            {section === "settled" && (
-              <CheckCircle2 className="w-3 h-3 text-[var(--text-muted)]/70" />
-            )}
-          </div>
-        </div>
+        <SidebarThreadRowContent layout={rowLayout} data={rowData} />
 
         {/* Hover quick actions */}
         <div className="opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto absolute right-2 bottom-1.5 flex items-center gap-1 rounded-md bg-[var(--bg-elevated)]/95 p-0.5 transition-opacity">

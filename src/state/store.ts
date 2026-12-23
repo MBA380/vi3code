@@ -23,6 +23,8 @@ import type {
   ThreadShell,
   ThreadStreamEvent,
   ThreadWorkspaceDestination,
+  TerminalMetadataEvent,
+  TerminalSummaryInfo,
   TurnItem,
   TurnItemAttachment,
 } from "../protocol/types";
@@ -62,6 +64,7 @@ export type ActiveModal =
   | "fuzzy"
   | "models"
   | "details"
+  | "sidebar-rows"
   | "automations"
   | "settings"
   | "usage"
@@ -106,6 +109,7 @@ export interface WorkspaceState {
   readonly loadingOlderSettled: boolean;
   readonly projections: Readonly<Record<string, ThreadProjection>>;
   readonly threadFamilies: Readonly<Record<string, ReadonlyArray<ThreadShell>>>;
+  readonly runningTerminalsByThread: Readonly<Record<string, number>>;
   readonly primaryThreadId: string | null;
   readonly secondaryThreadId: string | null;
   readonly activePane: PaneId;
@@ -628,6 +632,8 @@ export class WorkspaceStore {
   private pendingRollbacks = new Map<string, { threadId: string; checkpointId: string }>();
   private threadSubs = new Map<string, () => void>();
   private unsubServerConfig: (() => void) | null = null;
+  private unsubTerminalMetadata: (() => void) | null = null;
+  private terminalSummaries = new Map<string, TerminalSummaryInfo>();
   private pendingTextDeltas = new Map<string, Array<Extract<ThreadStreamEvent, { kind: "text-delta" }>>>();
   private deltaFlushHandle: { kind: "raf" | "timeout"; id: number | ReturnType<typeof setTimeout> } | null = null;
 
@@ -661,6 +667,7 @@ export class WorkspaceStore {
       loadingOlderSettled: false,
       projections: {},
       threadFamilies: {},
+      runningTerminalsByThread: {},
       primaryThreadId: route.primary,
       secondaryThreadId: route.secondary,
       activePane: "primary",
@@ -867,6 +874,7 @@ export class WorkspaceStore {
       loadingOlderSettled: false,
       projections: {},
       threadFamilies: {},
+      runningTerminalsByThread: {},
     });
 
     try {
@@ -910,6 +918,38 @@ export class WorkspaceStore {
       this.serverConfigRev += 1;
       this.setState({ serverConfig });
     }) ?? null;
+
+    this.unsubTerminalMetadata = adapter.subscribeTerminalMetadata?.((event) => {
+      if (gen !== this.connectionGen) return;
+      this.handleTerminalMetadataEvent(event);
+    }) ?? null;
+  }
+
+  private handleTerminalMetadataEvent(event: TerminalMetadataEvent): void {
+    if (event.type === "snapshot") {
+      this.terminalSummaries.clear();
+      if (Array.isArray(event.terminals)) {
+        for (const summary of event.terminals) {
+          this.terminalSummaries.set(`${summary.threadId}\0${summary.terminalId}`, summary);
+        }
+      }
+    } else if (event.type === "upsert") {
+      this.terminalSummaries.set(
+        `${event.terminal.threadId}\0${event.terminal.terminalId}`,
+        event.terminal,
+      );
+    } else if (event.type === "remove") {
+      this.terminalSummaries.delete(`${event.threadId}\0${event.terminalId}`);
+    }
+    const counts: Record<string, number> = {};
+    for (const summary of this.terminalSummaries.values()) {
+      const active =
+        summary.hasRunningSubprocess === true ||
+        (summary.hasRunningSubprocess !== false && summary.status === "running");
+      if (!active) continue;
+      counts[summary.threadId] = (counts[summary.threadId] ?? 0) + 1;
+    }
+    this.setState({ runningTerminalsByThread: counts });
   }
 
   disconnect(): void {
@@ -931,6 +971,9 @@ export class WorkspaceStore {
     this.unsubShell = null;
     this.unsubServerConfig?.();
     this.unsubServerConfig = null;
+    this.unsubTerminalMetadata?.();
+    this.unsubTerminalMetadata = null;
+    this.terminalSummaries.clear();
     for (const unsub of this.threadSubs.values()) unsub();
     this.threadSubs.clear();
     this.lastResync.clear();

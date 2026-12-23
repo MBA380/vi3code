@@ -42,6 +42,9 @@ const LazyUsageReport = React.lazy(() =>
 const LazyThreadDetailsMenu = React.lazy(() =>
   import("./ThreadDetailsMenu").then((m) => ({ default: m.ThreadDetailsMenu })),
 );
+const LazySidebarRowLayoutModal = React.lazy(() =>
+  import("./SidebarRowLayoutModal").then((m) => ({ default: m.SidebarRowLayoutModal })),
+);
 const LazySettings = React.lazy(() =>
   import("./Settings").then((m) => ({ default: m.Settings })),
 );
@@ -647,6 +650,9 @@ export const App: React.FC = () => {
           break;
         case "details":
           workspaceStore.setActiveModal("details");
+          break;
+        case "sidebar-rows":
+          workspaceStore.setActiveModal("sidebar-rows");
           break;
         case "usage-report":
           workspaceStore.setActiveModal("usage-report");
@@ -1482,6 +1488,8 @@ export const App: React.FC = () => {
             cursor={sidebarCursor}
             collapsedProjects={state.collapsedProjects}
             hostname={state.serverConfig?.hostname}
+            providers={state.serverConfig?.providers}
+            runningTerminalsByThread={state.runningTerminalsByThread}
             rows={sidebarRows}
             threadGroupsEnabled={threadGroupsEnabled}
             groupTintEnabled={groupTintEnabled}
@@ -1695,6 +1703,9 @@ export const App: React.FC = () => {
             />
           )}
           {state.activeModal === "details" && <LazyThreadDetailsMenu />}
+          {state.activeModal === "sidebar-rows" && (
+            <LazySidebarRowLayoutModal hostname={state.serverConfig?.hostname} />
+          )}
           {(state.activeModal === "settings" || state.activeModal === "automations") && (
             <LazySettings key={state.activeModal} state={state} onCheckForUpdate={handleManualUpdateCheck} />
           )}
