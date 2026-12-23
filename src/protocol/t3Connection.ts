@@ -1646,22 +1646,26 @@ export class T3LiveBackend implements BackendAdapter {
     }));
   }
 
-  async addProject(workspaceRoot: string, title?: string): Promise<void> {
-    const cleaned = workspaceRoot.trim();
+  async addProject(workspaceRoot: string, title?: string): Promise<string> {
+    const trimmed = workspaceRoot.trim();
+    const cleaned = trimmed.length > 1 ? trimmed.replace(/[\\/]+$/, "") || "/" : trimmed;
     const derivedTitle = title?.trim() || cleaned.split(/[\\/]/).filter(Boolean).pop() || cleaned;
+    const projectId = randomId("proj");
     await this.requireSocket().call("projects.mutate", {
       type: "project.create",
       commandId: randomId("cmd"),
-      projectId: randomId("proj"),
+      projectId,
       title: derivedTitle,
       workspaceRoot: cleaned,
     });
+    return projectId;
   }
 
-  async createNewProject(name: string): Promise<void> {
-    await this.requireSocket().call("projects.createNew", {
+  async createNewProject(name: string): Promise<string | void> {
+    const res = (await this.requireSocket().call("projects.createNew", {
       name: name.trim(),
-    });
+    })) as { projectId?: string; project?: { id?: string } } | null | undefined;
+    return res?.projectId ?? res?.project?.id;
   }
 
   async ensureScratchProject(): Promise<string> {

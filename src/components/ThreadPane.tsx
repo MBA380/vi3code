@@ -463,7 +463,7 @@ function HeroProjectSelector({
               type="button"
               onClick={() => {
                 setOpen(false);
-                workspaceStore.setActiveModal("add-project");
+                workspaceStore.setActiveModal("add-project", thread.id);
               }}
               className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-strong)] transition-colors cursor-pointer"
             >

@@ -239,18 +239,30 @@ function ProjectPicker({ defaultWorktree, projects, group, onClose }: Omit<NewTh
     `${project.title} ${project.workspaceRoot}`.toLowerCase().includes(search),
   );
   const showScratch = "no project".includes(search) || "scratch".includes(search);
-  const rows = showScratch ? [null, ...visible] : visible;
+  const showAddProject = !search || "add project".includes(search) || "new project".includes(search) || "folder".includes(search);
+  type PickerRow = ProjectShell | null | "add-project";
+  const rows: PickerRow[] = [
+    ...(showScratch ? [null] : []),
+    ...visible,
+    ...(showAddProject ? ["add-project" as const] : []),
+  ];
   const active = Math.min(cursor, rows.length - 1);
   const config=workspaceStore.getState().serverConfig;
   const useWorktree=(p:ProjectShell|null)=>override ?? ((config?.projectDefaults?.[p?.id ?? ""]?.defaultThreadEnvMode ?? p?.defaultThreadEnvMode ?? config?.defaults?.defaultThreadEnvMode)==="worktree");
-  const worktree=useWorktree(rows[active]);
+  const activeRow = rows[active];
+  const worktree=useWorktree(activeRow && activeRow !== "add-project" ? activeRow : null);
 
   useEffect(() => {
     activeRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }, [active, query]);
 
-  function launch(project: ProjectShell | null) {
+  function launch(row: PickerRow) {
+    if (row === "add-project") {
+      workspaceStore.setActiveModal("add-project");
+      return;
+    }
     onClose();
+    const project = row;
     const worktree=useWorktree(project);
     if (project) {
       void workspaceStore.launchThread({
@@ -317,7 +329,29 @@ function ProjectPicker({ defaultWorktree, projects, group, onClose }: Omit<NewTh
             </div>
           )}
           <div className="px-2.5 py-1 text-[11px] font-medium text-[var(--text-muted)]">Projects</div>
-          {rows.map((project, index) => {
+          {rows.map((row, index) => {
+            if (row === "add-project") {
+              return (
+                <button
+                  key="add-project"
+                  type="button"
+                  ref={index === active ? activeRef : undefined}
+                  onClick={() => launch("add-project")}
+                  onFocus={() => setCursor(index)}
+                  className={`mt-1 w-full flex items-center gap-3 px-2.5 py-2 rounded-lg text-left border-t border-[var(--border)]/60 pt-2.5 cursor-pointer ${index === active ? "bg-[var(--bg-active)]" : "hover:bg-[var(--bg-hover)]"}`}
+                >
+                  <span className="w-6 h-6 rounded-md border border-dashed border-[var(--accent)]/50 bg-[var(--accent-soft)]/50 text-[var(--accent)] flex items-center justify-center shrink-0">
+                    <FolderPlus size={13} />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[13.5px] font-medium text-[var(--text-primary)]">Add project</span>
+                    <span className="block truncate text-[11.5px] text-[var(--text-muted)]">Browse a local folder or create a new project</span>
+                  </span>
+                  <KeyCaps keys="Space P" />
+                </button>
+              );
+            }
+            const project = row;
             const number = index + (showScratch ? 0 : 1);
             return (
               <button
@@ -1434,13 +1468,27 @@ function getParentDir(p: string): string | null {
   return idx <= 0 ? "/" : normalized.slice(0, idx);
 }
 
+function asBrowseDir(p: string): string {
+  const trimmed = p.trim();
+  if (!trimmed) return "/";
+  return /[\\/]$/.test(trimmed) ? trimmed : `${trimmed}/`;
+}
+
+function cleanProjectPath(p: string): string {
+  const trimmed = p.trim();
+  if (!trimmed || trimmed === "/" || /^[a-zA-Z]:[\\/]?$/.test(trimmed)) return trimmed || "/";
+  return trimmed.replace(/[\\/]+$/, "");
+}
+
 export const AddProjectModal: React.FC<DialogProps> = ({ open, onClose }) => {
   const [mode, setMode] = useState<"local" | "new">("local");
   const [path, setPath] = useState("");
   const [parentPath, setParentPath] = useState("");
   const [entries, setEntries] = useState<ReadonlyArray<FilesystemBrowseEntry>>([]);
   const [loading, setLoading] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [browseError, setBrowseError] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [cursor, setCursor] = useState(0);
   const [name, setName] = useState("");
   const pathInputRef = useRef<HTMLInputElement | null>(null);
@@ -1463,10 +1511,11 @@ export const AddProjectModal: React.FC<DialogProps> = ({ open, onClose }) => {
       }
       setParentPath(res.parentPath);
       setEntries(res.entries);
-      setCursor(0);
+      const hasUp = Boolean(res.parentPath && getParentDir(res.parentPath));
+      setCursor(res.entries.length > 0 ? (hasUp ? 1 : 0) : -1);
       if (syncInput && res.parentPath) {
         skipNextDebounceRef.current = true;
-        setPath(res.parentPath);
+        setPath(asBrowseDir(res.parentPath));
       }
       return true;
     } catch (err) {
@@ -1489,13 +1538,15 @@ export const AddProjectModal: React.FC<DialogProps> = ({ open, onClose }) => {
     setEntries([]);
     setParentPath("");
     setBrowseError(null);
+    setSubmitError(null);
+    setSubmitting(false);
     setCursor(0);
     skipNextDebounceRef.current = true;
     setPath("");
 
     let active = true;
     void (async () => {
-      const ok = await runBrowse("~", true);
+      const ok = await runBrowse("~/", true);
       if (!active) return;
       if (!ok) {
         const rootOk = await runBrowse("/", true);
@@ -1534,10 +1585,10 @@ export const AddProjectModal: React.FC<DialogProps> = ({ open, onClose }) => {
     ...(upDir ? [{ kind: "up" as const, fullPath: upDir }] : []),
     ...entries.map((entry) => ({ kind: "dir" as const, entry })),
   ];
-  const clampedCursor = Math.min(cursor, Math.max(0, rows.length - 1));
+  const clampedCursor = cursor < 0 ? -1 : Math.min(cursor, Math.max(0, rows.length - 1));
 
   useEffect(() => {
-    if (!open || mode !== "local" || !listRef.current) return;
+    if (!open || mode !== "local" || !listRef.current || clampedCursor < 0) return;
     const el = listRef.current.querySelector<HTMLElement>(`[data-dir-idx="${clampedCursor}"]`);
     el?.scrollIntoView({ block: "nearest" });
   }, [open, mode, clampedCursor, rows.length]);
@@ -1545,26 +1596,58 @@ export const AddProjectModal: React.FC<DialogProps> = ({ open, onClose }) => {
   if (!open) return null;
 
   const isLocal = mode === "local";
-  const canAdd = isLocal ? Boolean(path.trim()) : Boolean(name.trim());
+  const canAdd = !submitting && (isLocal ? Boolean(path.trim()) : Boolean(name.trim()));
 
-  const submitAdd = () => {
+  const submitAdd = async () => {
+    if (submitting) return;
+    setSubmitError(null);
+    const targetThreadId = workspaceStore.getState().modalTargetThreadId;
     if (isLocal) {
-      const target = path.trim();
-      if (!target) return;
-      void workspaceStore.addProject(target, name.trim() || undefined);
-      onClose();
+      const cleaned = cleanProjectPath(path);
+      if (!cleaned) return;
+      setSubmitting(true);
+      try {
+        const res = await workspaceStore.addProject(cleaned, name.trim() || undefined);
+        if (!res.ok) {
+          setSubmitError(res.error ?? "Failed to add project");
+          return;
+        }
+        if (targetThreadId) {
+          await workspaceStore.moveThreadWorkspace(
+            targetThreadId,
+            res.projectId ? { type: "project", projectId: res.projectId } : { type: "project-directory", path: cleaned },
+          );
+        }
+        onClose();
+      } finally {
+        setSubmitting(false);
+      }
     } else {
       const trimmedName = name.trim();
       if (!trimmedName) return;
-      void workspaceStore.createNewProject(trimmedName);
-      onClose();
+      setSubmitting(true);
+      try {
+        const res = await workspaceStore.createNewProject(trimmedName);
+        if (!res.ok) {
+          setSubmitError(res.error ?? "Failed to create project");
+          return;
+        }
+        if (targetThreadId && res.projectId) {
+          await workspaceStore.moveThreadWorkspace(targetThreadId, { type: "project", projectId: res.projectId });
+        }
+        onClose();
+      } finally {
+        setSubmitting(false);
+      }
     }
   };
 
   const navigateTo = (target: string) => {
+    const dirTarget = asBrowseDir(target);
     skipNextDebounceRef.current = true;
-    setPath(target);
-    void runBrowse(target, true);
+    setPath(dirTarget);
+    setSubmitError(null);
+    void runBrowse(dirTarget, true);
     pathInputRef.current?.focus({ preventScroll: true });
   };
 
@@ -1573,24 +1656,39 @@ export const AddProjectModal: React.FC<DialogProps> = ({ open, onClose }) => {
     if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
       e.preventDefault();
       e.stopPropagation();
-      submitAdd();
+      void submitAdd();
       return;
     }
     if (!isLocal) return;
-    if (e.target === nameInputRef.current) return;
+    if (e.target === nameInputRef.current) {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        e.stopPropagation();
+        void submitAdd();
+      }
+      return;
+    }
 
     const step = inputDirection(e);
     if (step && rows.length > 0) {
       e.preventDefault();
       e.stopPropagation();
-      setCursor((clampedCursor + step + rows.length) % rows.length);
+      if (clampedCursor < 0) {
+        setCursor(step > 0 ? 0 : rows.length - 1);
+      } else {
+        setCursor((clampedCursor + step + rows.length) % rows.length);
+      }
       return;
     }
-    if (e.key === "Enter" && rows[clampedCursor]) {
+    if (e.key === "Enter") {
       e.preventDefault();
       e.stopPropagation();
-      const row = rows[clampedCursor]!;
-      navigateTo(row.kind === "up" ? row.fullPath : row.entry.fullPath);
+      if (clampedCursor >= 0 && rows[clampedCursor]) {
+        const row = rows[clampedCursor]!;
+        navigateTo(row.kind === "up" ? row.fullPath : row.entry.fullPath);
+      } else {
+        void submitAdd();
+      }
       return;
     }
     if (e.key === "Backspace" && upDir) {
@@ -1680,15 +1778,21 @@ export const AddProjectModal: React.FC<DialogProps> = ({ open, onClose }) => {
               <button
                 type="button"
                 disabled={!canAdd}
-                onClick={submitAdd}
+                onClick={() => void submitAdd()}
                 className="h-9 px-3 rounded-xl bg-[var(--accent)] text-[#0b0e14] font-semibold text-[12.5px] inline-flex items-center gap-1.5 shrink-0 disabled:opacity-40 cursor-pointer hover:brightness-110 transition-all"
               >
-                <span>Add</span>
+                <span>{submitting ? "Adding…" : "Add"}</span>
                 <kbd className="px-1 py-0.5 rounded bg-black/20 font-mono text-[10px] leading-none">
-                  Ctrl+↵
+                  {clampedCursor < 0 ? "Enter" : "Ctrl+↵"}
                 </kbd>
               </button>
             </div>
+            {submitError && (
+              <div className="px-2.5 py-2 rounded-lg border border-[var(--red)]/35 bg-[var(--red-soft)] text-[12px] text-[var(--red)] flex items-start gap-2">
+                <AlertCircle size={14} className="shrink-0 mt-0.5" />
+                <span className="min-w-0 break-words">{submitError}</span>
+              </div>
+            )}
 
             {/* Directories List */}
             <div className="space-y-1">
@@ -1790,9 +1894,15 @@ export const AddProjectModal: React.FC<DialogProps> = ({ open, onClose }) => {
             className="px-4 pb-4 pt-2 space-y-3"
             onSubmit={(e) => {
               e.preventDefault();
-              submitAdd();
+              void submitAdd();
             }}
           >
+            {submitError && (
+              <div className="px-2.5 py-2 rounded-lg border border-[var(--red)]/35 bg-[var(--red-soft)] text-[12px] text-[var(--red)] flex items-start gap-2">
+                <AlertCircle size={14} className="shrink-0 mt-0.5" />
+                <span className="min-w-0 break-words">{submitError}</span>
+              </div>
+            )}
             <div className="space-y-1.5">
               <label className="block text-[12px] font-medium text-[var(--text-secondary)]">
                 Project name

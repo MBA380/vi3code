@@ -29,7 +29,7 @@ import type {
   TurnItemAttachment,
 } from "../protocol/types";
 import {
-  defaultRegion, resolveCycleFocus, resolveHorizontalFocus, resolveVerticalFocus,
+  defaultRegion, resolveCycleFocus, resolveHorizontalFocus, resolveVerticalEdgeHint, resolveVerticalFocus,
   type WorkspaceLayout,
 } from "../vim/navigation";
 import type {
@@ -1626,7 +1626,7 @@ export class WorkspaceStore {
         this.setState(this.focusPatch(activePane, region));
         return { moved: true, pane: activePane, edgeHint: null };
       }
-      edgeHint = direction === "up" ? "Top of pane" : "Bottom of pane";
+      edgeHint = resolveVerticalEdgeHint(activeRegion, direction);
     }
     this.setState({ edgeHint: edgeHint ? { side: direction, text: edgeHint, nonce: ++this.injectionNonce } : null });
     return { moved: false, pane: activePane, edgeHint };
@@ -2755,25 +2755,36 @@ export class WorkspaceStore {
     }
   }
 
-  async addProject(workspaceRoot: string, title?: string): Promise<void> {
+  async addProject(
+    workspaceRoot: string,
+    title?: string,
+  ): Promise<{ readonly ok: boolean; readonly projectId?: string; readonly error?: string }> {
     const backend = this.backend;
-    if (!backend) return;
+    if (!backend) return { ok: false, error: "Not connected" };
     try {
-      await backend.addProject(workspaceRoot, title);
+      const projectId = await backend.addProject(workspaceRoot, title);
       this.pushToast(`Added project ${title || workspaceRoot}`, "success");
+      return { ok: true, ...(typeof projectId === "string" ? { projectId } : {}) };
     } catch (err) {
-      this.pushToast(`Add project failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+      const error = err instanceof Error ? err.message : String(err);
+      this.pushToast(`Add project failed: ${error}`, "error");
+      return { ok: false, error };
     }
   }
 
-  async createNewProject(name: string): Promise<void> {
+  async createNewProject(
+    name: string,
+  ): Promise<{ readonly ok: boolean; readonly projectId?: string; readonly error?: string }> {
     const backend = this.backend;
-    if (!backend) return;
+    if (!backend) return { ok: false, error: "Not connected" };
     try {
-      await backend.createNewProject(name);
+      const projectId = await backend.createNewProject(name);
       this.pushToast(`Created project ${name}`, "success");
+      return { ok: true, ...(typeof projectId === "string" ? { projectId } : {}) };
     } catch (err) {
-      this.pushToast(`Create project failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+      const error = err instanceof Error ? err.message : String(err);
+      this.pushToast(`Create project failed: ${error}`, "error");
+      return { ok: false, error };
     }
   }
 

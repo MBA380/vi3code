@@ -71,6 +71,24 @@ export function resolveVerticalFocus(region: PaneRegion, direction: "up" | "down
   return regionNeighbors[region][direction] ?? region;
 }
 
+const verticalEdgeHints: Partial<Record<PaneRegion, { up?: string; down?: string }>> = {
+  "sidebar-list": { up: "Sidebar · / search · Space e hide", down: "Sidebar · / search · Space e hide" },
+  transcript: { up: "Top of transcript · Ctrl+j compose" },
+  composer: { down: "Composer · Ctrl+k read" },
+  "diff-list": { up: "Diff files · Ctrl+j preview" },
+  "diff-preview": { down: "Diff preview · Ctrl+k files" },
+  "files-filter": { up: "File filter · Ctrl+j list" },
+  "files-preview": { down: "File preview · Ctrl+k list" },
+  "browser-address": { up: "Address bar · Ctrl+j page" },
+  "browser-viewport": { down: "Browser · Ctrl+k address" },
+  "terminal-sessions": { up: "Terminal bar · Ctrl+j focus" },
+  terminal: { down: "Terminal · Shift+Esc release" },
+};
+
+export function resolveVerticalEdgeHint(region: PaneRegion, direction: "up" | "down"): string {
+  return verticalEdgeHints[region]?.[direction] ?? (direction === "up" ? "Top of pane" : "Bottom of pane");
+}
+
 export function inputDirection(e: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey">) {
   if (e.metaKey || e.altKey || e.shiftKey) return 0;
   if (e.ctrlKey) {

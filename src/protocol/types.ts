@@ -1201,8 +1201,8 @@ export interface BackendAdapter extends DetailsBackend {
     restoreFiles?: boolean,
   ): Promise<string | void>;
   searchThreads(query: string): Promise<ReadonlyArray<ThreadSearchHit>>;
-  addProject(workspaceRoot: string, title?: string): Promise<void>;
-  createNewProject(name: string): Promise<void>;
+  addProject(workspaceRoot: string, title?: string): Promise<string | void>;
+  createNewProject(name: string): Promise<string | void>;
   ensureScratchProject?(): Promise<string>;
   updateProjectScripts?(projectId: string, scripts: ReadonlyArray<ProjectScript>): Promise<void>;
   transcribeVoice?(pcm16k: Float32Array): Promise<string>;

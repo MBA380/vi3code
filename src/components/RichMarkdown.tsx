@@ -13,7 +13,7 @@ import Markdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Check, ChevronLeft, ChevronRight, Copy, ExternalLink, Maximize2, X } from "lucide-react";
 import { workspaceStore } from "../state/store";
-import { localMediaPath, mediaKind } from "./workspaceMedia";
+import { localMediaPath, mediaKind, normalizeLocalMediaPath } from "./workspaceMedia";
 
 export interface LightboxImage {
   readonly src: string;
@@ -340,7 +340,7 @@ export function Media({
     if (direct || !src) return;
     let active = true;
     setAsset(undefined);
-    const path = decode(src.replace(/^file:\/\//i, ""));
+    const path = normalizeLocalMediaPath(src);
     void workspaceStore
       .getBackend()
       ?.createAssetUrl({ _tag: "media-file", threadId, path })
@@ -410,7 +410,7 @@ export function MediaLink({ threadId, href, children, className }: {
   className?: string;
 }) {
   const [open, setOpen] = useState(false);
-  const title = decode(href.split("/").at(-1) || "Media");
+  const title = normalizeLocalMediaPath(href).split("/").at(-1) || "Media";
   return (
     <>
       <a href={href} className={className} onClick={(event) => {

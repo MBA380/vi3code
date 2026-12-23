@@ -1694,20 +1694,23 @@ export class DemoBackend implements BackendAdapter {
       }));
   }
 
-  async addProject(workspaceRoot: string, title?: string): Promise<void> {
+  async addProject(workspaceRoot: string, title?: string): Promise<string> {
+    const trimmed = workspaceRoot.trim();
+    const cleaned = trimmed.length > 1 ? trimmed.replace(/[\\/]+$/, "") || "/" : trimmed;
     const proj: ProjectShell = {
       id: `proj-${Date.now().toString(36)}`,
-      title: title?.trim() || workspaceRoot.split("/").filter(Boolean).pop() || workspaceRoot,
-      workspaceRoot: workspaceRoot.trim(),
+      title: title?.trim() || cleaned.split("/").filter(Boolean).pop() || cleaned,
+      workspaceRoot: cleaned,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
     this.projects = [...this.projects, proj];
     this.emitShell({ kind: "project.updated", project: proj });
+    return proj.id;
   }
 
-  async createNewProject(name: string): Promise<void> {
-    await this.addProject(`/home/dev/projects/${name.trim()}`, name.trim());
+  async createNewProject(name: string): Promise<string> {
+    return this.addProject(`/home/dev/projects/${name.trim()}`, name.trim());
   }
 
   async ensureScratchProject(): Promise<string> {

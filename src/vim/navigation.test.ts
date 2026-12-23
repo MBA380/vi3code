@@ -3,7 +3,7 @@ import { buildTranscriptRows } from "../components/transcriptRows";
 import type { TurnItem } from "../protocol/types";
 import {
   indexDiff, inputDirection, moveRow, nextMatch, resolveCycleFocus, resolveHorizontalFocus,
-  resolveVerticalFocus, transcriptJump, viewportRow, visiblePanes,
+  resolveVerticalEdgeHint, resolveVerticalFocus, transcriptJump, viewportRow, visiblePanes,
 } from "./navigation";
 import type { PaneId, PaneRegion } from "./types";
 
@@ -53,6 +53,9 @@ describe("spatial pane navigation", () => {
     expect(resolveVerticalFocus("queue-editor", "up")).toBe("transcript");
     expect(resolveVerticalFocus("queue-editor", "down")).toBe("composer");
     expect(resolveVerticalFocus("find", "down")).toBe("transcript");
+    expect(resolveVerticalEdgeHint("sidebar-list", "up")).toContain("Space e");
+    expect(resolveVerticalEdgeHint("composer", "down")).toContain("Ctrl+k");
+    expect(resolveVerticalEdgeHint("diff-preview", "down")).toContain("Ctrl+k");
   });
 });
 
