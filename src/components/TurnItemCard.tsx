@@ -1,6 +1,7 @@
 import {AudioNote} from "./AudioNote";
 import React from "react";
-import { ImageLightbox, Media, RichMarkdown, type LightboxImage } from "./RichMarkdown";
+import { mediaKind } from "./workspaceMedia";
+import { ImageLightbox, MediaLink, Media, RichMarkdown, type LightboxImage } from "./RichMarkdown";
 import {
   extractHtmlRenderRef,
   extractMcpAppRef,
@@ -945,16 +946,22 @@ export const TurnItemCard: React.FC<TurnItemCardProps> = React.memo(function Tur
           }}
         >
           <FileCode2 size={14} className="text-[var(--text-muted)] shrink-0" />
-          <button
-            type="button"
-            className="truncate font-mono text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline cursor-pointer"
-            onClick={(e) => {
-              e.stopPropagation();
-              workspaceStore.openFileInInspector(item.fileName);
-            }}
-          >
-            {item.fileName}
-          </button>
+          {mediaKind(item.fileName) ? (
+            <MediaLink threadId={threadId} href={item.fileName} className="truncate font-mono hover:underline">
+              {item.fileName}
+            </MediaLink>
+          ) : (
+            <button
+              type="button"
+              className="truncate font-mono text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline cursor-pointer"
+              onClick={(e) => {
+                e.stopPropagation();
+                workspaceStore.openFileInInspector(item.fileName);
+              }}
+            >
+              {item.fileName}
+            </button>
+          )}
           {item.operation && (
             <span className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] font-mono text-[10px] text-[var(--text-muted)]">
               {item.operation}

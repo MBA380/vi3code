@@ -1,4 +1,6 @@
 import React, { Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Media } from "./RichMarkdown";
+import { mediaKind } from "./workspaceMedia";
 import type { Terminal as XTerm } from "@xterm/xterm";
 import { Globe, FileDiff, FolderTree, RefreshCw, Terminal as TerminalIcon, X } from "lucide-react";
 import type { TerminalSummaryInfo, DiffPreviewData, BranchCommitInfo, VcsStatusInfo } from "../protocol/types";
@@ -443,7 +445,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = React.memo(({
           refresh={() => setRevision((r) => r + 1)}
         />
       )}
-      {tab === "files" && <FilesPanel key={key + cwd} {...{ cwd, cursor, fileToOpen, filesMode, grepQuery, navigationRef, region, focusRequest }} />}
+      {tab === "files" && <FilesPanel key={key + cwd} {...{ cwd, threadId, cursor, fileToOpen, filesMode, grepQuery, navigationRef, region, focusRequest }} />}
       {browserMounted && (
         <div className={tab === "browser" ? "flex-1 min-h-0 flex flex-col overflow-hidden" : "hidden"}>
           <Suspense
@@ -958,6 +960,7 @@ function DiffPanel({
 
 type FileRow = { path: string; line?: number; text?: string; directory?: boolean };
 function FilesPanel({
+  threadId,
   navigationRef,
   region,
   focusRequest,
@@ -966,7 +969,7 @@ function FilesPanel({
   fileToOpen,
   filesMode,
   grepQuery,
-}: Pick<InspectorDrawerProps, "navigationRef" | "cwd" | "cursor" | "fileToOpen" | "filesMode" | "grepQuery"> & {
+}: Pick<InspectorDrawerProps, "navigationRef" | "cwd" | "threadId" | "cursor" | "fileToOpen" | "filesMode" | "grepQuery"> & {
   region?: PaneRegion;
   focusRequest: WorkspaceState["focusRequest"];
 }) {
@@ -992,6 +995,7 @@ function FilesPanel({
   const clampedCursor = Math.min(cursor, maxFileIdx);
   const selected = linked ? { path: linked, line: undefined } : rows[clampedCursor];
   const path = selected && !selected.directory ? selected.path : null;
+  const media = path && mediaKind(path);
   const line = selected?.line;
   const lastCursor = useRef(clampedCursor);
   React.useLayoutEffect(() => {
@@ -1098,7 +1102,7 @@ function FilesPanel({
   useEffect(() => {
     setShowAllFileLines(false);
     setContent(null);
-    if (!backend || !path) return;
+    if (!backend || !path || media) return;
     let alive = true;
     backend
       .readFile(cwd, path)
@@ -1111,7 +1115,7 @@ function FilesPanel({
     return () => {
       alive = false;
     };
-  }, [cwd, path, backend]);
+  }, [cwd, path, backend, media]);
   const fileLines = useMemo(() => (content === null ? [] : content.split("\n")), [content]);
   const fileCapped =
     !showAllFileLines &&
@@ -1221,7 +1225,11 @@ function FilesPanel({
         onClick={() => selectRegion("files-preview")}
         className={"flex-1 overflow-auto outline-none whitespace-pre leading-relaxed bg-[var(--bg-status)] p-2" + accent(region === "files-preview")}
       >
-        {content === null
+        {media && path
+          ? threadId
+            ? <Media key={path} src={path} threadId={threadId} alt={path} />
+            : "Open a thread to preview media"
+          : content === null
           ? path
             ? "Loading…"
             : "Select a file"

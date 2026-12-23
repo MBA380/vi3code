@@ -13,6 +13,7 @@ import Markdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Check, ChevronLeft, ChevronRight, Copy, ExternalLink, Maximize2, X } from "lucide-react";
 import { workspaceStore } from "../state/store";
+import { localMediaPath, mediaKind } from "./workspaceMedia";
 
 export interface LightboxImage {
   readonly src: string;
@@ -323,15 +324,19 @@ export function Media({
   threadId,
   src,
   alt = "",
+  expanded = false,
 }: {
+  expanded?: boolean;
   threadId: string;
   src: string;
   alt?: string;
 }) {
+  const [failed, setFailed] = useState(false);
   const direct = /^(https?:|data:)/i.test(src);
   const [asset, setAsset] = useState<string | null>();
   const [full, setFull] = useState(false);
   useEffect(() => {
+    setFailed(false);
     if (direct || !src) return;
     let active = true;
     setAsset(undefined);
@@ -350,22 +355,28 @@ export function Media({
     };
   }, [direct, threadId, src]);
   const url = direct ? src : asset;
+  if (failed) return <span role="alert">Could not preview {alt || "media"}.</span>;
   if (!url)
     return (
       <span className="text-xs opacity-70">
         {alt || "Media"} · {asset === null ? "unavailable" : "loading…"}
       </span>
     );
-  if (/\.(mp4|webm|mov)(?:[?#]|$)|^data:video\//i.test(src))
+  const kind = mediaKind(src);
+  if (kind === "video")
     return (
       <video
         src={url}
         controls
-        className="max-h-96 rounded-lg border border-[var(--border)]"
+        playsInline
+        onError={() => setFailed(true)}
+        className={expanded ? "w-full max-h-[85vh]" : "max-h-96 max-w-full rounded-lg border border-[var(--border)]"}
       />
     );
-  if (/\.(mp3|wav|ogg|m4a|flac)(?:[?#]|$)|^data:audio\//i.test(src))
-    return <audio src={url} controls />;
+  if (kind === "audio")
+    return <audio src={url} controls onError={() => setFailed(true)} />;
+  if (expanded)
+    return <img src={url} alt={alt} onError={() => setFailed(true)} className="max-h-[85vh] object-contain" />;
   return (
     <>
       <button
@@ -386,6 +397,32 @@ export function Media({
       {full && (
         <Viewer title={alt || "Image"} close={() => setFull(false)}>
           <img src={url} alt={alt} className="max-h-[85vh] object-contain" />
+        </Viewer>
+      )}
+    </>
+  );
+}
+
+export function MediaLink({ threadId, href, children, className }: {
+  threadId: string;
+  href: string;
+  children: ReactNode;
+  className?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const title = decode(href.split("/").at(-1) || "Media");
+  return (
+    <>
+      <a href={href} className={className} onClick={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        setOpen(true);
+      }}>
+        {children}
+      </a>
+      {open && (
+        <Viewer title={title} close={() => setOpen(false)}>
+          <Media key={href} threadId={threadId} src={href} alt={title} expanded />
         </Viewer>
       )}
     </>
@@ -422,7 +459,10 @@ const components: Components = {
     );
   },
   a: function Link({ href = "", children }) {
-    const { cwd } = useContext(Context);
+    const { cwd, threadId } = useContext(Context);
+    const media = localMediaPath(href);
+    if (media)
+      return <MediaLink threadId={threadId} href={media}>{children}</MediaLink>;
     if (/^file:\/\/|^\//i.test(href)) {
       const path = decode(href.replace(/^file:\/\//i, "")).replace(
         /(:\d+(:\d+)?|#L\d+)$/,
