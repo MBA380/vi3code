@@ -65,9 +65,10 @@ describe("browserVimium", () => {
     expect(script).toContain("__vi3Vimium");
     expect(script).toContain("tok-123");
     expect(script).toContain(VIMIUM_MSG_PREFIX);
-    expect(script).toContain("<kbd>j / k / h / l</kbd><span>Scroll (supports count, e.g. 5j)</span>");
-    expect(script).toContain("<kbd>J / K / gT / gt</kbd><span>Previous / next browser tab</span>");
-    expect(script).not.toContain("<kbd>h / l</kbd><span>Previous / next browser tab</span>");
+    expect(script).toContain('["j / k / h / l", "Scroll (supports count, e.g. 5j)"]');
+    expect(script).toContain('["J / K / gT / gt", "Previous / next browser tab"]');
+    expect(script).not.toContain('["h / l", "Previous / next browser tab"]');
+    expect(script).not.toContain(".innerHTML");
   });
 
   it("scrolls horizontally on h/l, vertically on j/k, and switches tabs on J/K and gT/gt", () => {

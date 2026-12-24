@@ -1,4 +1,4 @@
-import React, { Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Media } from "./RichMarkdown";
 import { mediaKind } from "./workspaceMedia";
 import type { Terminal as XTerm } from "@xterm/xterm";
@@ -75,6 +75,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = React.memo(({
     }
   }, [region, focusRequest]);
   const [revision, setRevision] = useState(0);
+  const refreshDiff = useCallback(() => setRevision((r) => r + 1), []);
   const [loading, setLoading] = useState(false);
   const [browserMounted, setBrowserMounted] = useState(tab === "browser");
   useEffect(() => {
@@ -223,7 +224,8 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = React.memo(({
       const leave = () => {
         if (workspaceStore.getState().vimMode === "INSERT") workspaceStore.setVimMode("NORMAL");
       };
-      const release = () => {
+      const release = (event: FocusEvent) => {
+        if (event.relatedTarget instanceof Node && host.contains(event.relatedTarget)) return;
         leave();
         const state = workspaceStore.getState();
         if (state.activePane === "inspector" && state.activeRegion === "terminal") {
@@ -296,6 +298,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = React.memo(({
         term.cols,
         term.rows,
         (ev) => {
+          if (disposed) return;
           if (ev.type === "snapshot" && ev.data) {
             terminalEnded = false;
             term.write(ev.data);
@@ -311,7 +314,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = React.memo(({
           else if (ev.type === "exited") {
             terminalEnded = true;
             term.writeln(`\r\n\x1b[90m[process exited ${ev.exitCode ?? 0}]\x1b[0m`);
-          } else if (ev.type === "error") term.writeln(`\r\n\x1b[31m[terminal error: ${ev.message}]\x1b[0m`);
+          } else if (ev.type === "error") term.writeln(`\r\n\x1b[31m[terminal error: ${sanitizeTerminalText(String(ev.message ?? ""))}]\x1b[0m`);
         },
         activeTermId,
       );
@@ -442,7 +445,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = React.memo(({
         <DiffPanel
           key={key + cwd}
           {...{ cwd, threadId, cursor, revision, setLoading, navigationRef, region }}
-          refresh={() => setRevision((r) => r + 1)}
+          refresh={refreshDiff}
         />
       )}
       {tab === "files" && <FilesPanel key={key + cwd} {...{ cwd, threadId, cursor, fileToOpen, filesMode, grepQuery, navigationRef, region, focusRequest }} />}
@@ -596,6 +599,13 @@ const inputProps = {
   },
   className: field,
 };
+function sanitizeTerminalText(text: string): string {
+  return text
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "");
+}
+
 function report(error: unknown) {
   workspaceStore.pushToast(String(error), "error");
 }
@@ -659,7 +669,7 @@ function DiffPanel({
       document.removeEventListener("visibilitychange", poll);
       unsubscribe();
     };
-  }, [cwd, backend, revision]);
+  }, [cwd, backend, revision, refresh]);
   useEffect(() => {
     if (!backend || source !== "commits") return;
     let alive = true;
@@ -1051,7 +1061,12 @@ function FilesPanel({
       workspaceStore.setInspectorCursor(maxFileIdx);
     }
   }, [rows.length, cursor, maxFileIdx]);
+  const filterMountedRef = useRef(false);
   useEffect(() => {
+    if (!filterMountedRef.current) {
+      filterMountedRef.current = true;
+      return;
+    }
     lastCursor.current = 0;
     setLinked(null);
     workspaceStore.setInspectorCursor(0);
@@ -1173,7 +1188,7 @@ function FilesPanel({
               openRow(clampedCursor);
             } else inputProps.onKeyDown(e);
           }}
-          autoFocus={grep && !!region}
+          autoFocus={grep && region === "files-filter"}
           value={query}
           placeholder={grep ? "Search file contents…" : "Filter workspace files…"}
           onChange={(e) =>

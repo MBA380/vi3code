@@ -1455,4 +1455,259 @@ describe("T3LiveBackend", () => {
 
     backend.disconnect();
   });
+
+  it("BUG-P15: closes socket and does not attach if disconnect() is called while awaiting ticket", async () => {
+    let resolveTicket!: (v: unknown) => void;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            resolveTicket = resolve;
+          }),
+      ),
+    );
+    const backend = new T3LiveBackend({
+      mode: "remote",
+      label: "local",
+      httpBaseUrl: "http://127.0.0.1:3773",
+      bearerToken: "tok",
+    });
+    const connectPromise = backend.connect();
+    await vi.waitFor(() => expect(resolveTicket).toBeTypeOf("function"));
+    backend.disconnect();
+    resolveTicket({
+      ok: true,
+      status: 200,
+      json: async () => ({ ticket: "late-ticket" }),
+    });
+    await connectPromise;
+    expect(MockWebSocket.instances).toHaveLength(0);
+  });
+
+  it("BUG-P16: clears pending archiveRetryTimer when a fresh snapshot triggers loadArchive", async () => {
+    vi.useFakeTimers();
+    const { backend, ws } = await connect();
+    backend.subscribeShell(() => {});
+
+    const sendSnapshot = (seq: number) =>
+      ws.receive({
+        _tag: "Chunk",
+        requestId: "1",
+        values: [
+          {
+            kind: "snapshot",
+            snapshot: { snapshotSequence: seq, projects: [], threads: [], archivedThreads: [] },
+          },
+        ],
+      });
+
+    sendSnapshot(1);
+    const arch1 = requestsFor(ws, "orchestration.getArchivedShellSnapshot")[0]!;
+    // Fail first archive load to schedule a 1000ms retry timer
+    ws.receive({ _tag: "Exit", requestId: arch1.id, exit: { _tag: "Failure", cause: "boom" } });
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Fire a fresh snapshot before the 1000ms retry fires; it must cancel the retry timer
+    sendSnapshot(2);
+    expect(requestsFor(ws, "orchestration.getArchivedShellSnapshot")).toHaveLength(2);
+    const arch2 = requestsFor(ws, "orchestration.getArchivedShellSnapshot")[1]!;
+    complete(ws, arch2.id, { threads: [] });
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(requestsFor(ws, "orchestration.getArchivedShellSnapshot")).toHaveLength(2);
+
+    backend.disconnect();
+  });
+
+  it("BUG-P17: estimates base64 byte length when sizeBytes and blob are omitted so >10 MiB images go via direct upload", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ ticket: "t" }) });
+    vi.stubGlobal("fetch", fetchMock);
+    const { backend, ws } = await connect();
+
+    // Create a >10 MiB base64 payload (~10.5 MiB decoded)
+    const oversizedBytes = Buffer.alloc(10 * 1024 * 1024 + 1024, 0x41);
+    const dataUrl = `data:image/png;base64,${oversizedBytes.toString("base64")}`;
+
+    const sending = backend.sendMessage("thr-1", "big image", {
+      attachments: [{ name: "huge.png", mimeType: "image/png", dataUrl }],
+    });
+
+    await vi.waitFor(() => expect(requestsFor(ws, "attachments.createUploadUrl")).toHaveLength(1));
+    expect(requestsFor(ws, "assets.persistChatAttachments")).toHaveLength(0);
+    const up = requestsFor(ws, "attachments.createUploadUrl")[0]!;
+    complete(ws, up.id, { relativeUrl: "/api/attachments/upload/huge", attachmentId: "att-huge" });
+    await vi.waitFor(() => expect(requestsFor(ws, "orchestration.dispatchCommand")).toHaveLength(1));
+    complete(ws, requestsFor(ws, "orchestration.dispatchCommand")[0]!.id);
+    await sending;
+
+    backend.disconnect();
+  });
+
+  it("BUG-P19: supports non-base64 UTF-8 percent-encoded data URL attachments", async () => {
+    const uploadedBodies: Uint8Array[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+        if (url.includes("/api/auth/websocket-ticket")) {
+          return { ok: true, status: 200, json: async () => ({ ticket: "t" }) };
+        }
+        uploadedBodies.push(init?.body as Uint8Array);
+        return { ok: true, status: 200 };
+      }),
+    );
+    const { backend, ws } = await connect();
+    const sending = backend.sendMessage("thr-1", "note", {
+      attachments: [{ name: "hi.txt", mimeType: "text/plain", dataUrl: "data:text/plain,hello%20world%20%F0%9F%9A%80" }],
+    });
+    await vi.waitFor(() => expect(requestsFor(ws, "attachments.createUploadUrl")).toHaveLength(1));
+    complete(ws, requestsFor(ws, "attachments.createUploadUrl")[0]!.id, {
+      relativeUrl: "/api/attachments/upload/txt-1",
+      attachmentId: "att-txt-1",
+    });
+    await vi.waitFor(() => expect(requestsFor(ws, "orchestration.dispatchCommand")).toHaveLength(1));
+    expect(new TextDecoder().decode(uploadedBodies[0])).toBe("hello world 🚀");
+    complete(ws, requestsFor(ws, "orchestration.dispatchCommand")[0]!.id);
+    await sending;
+    backend.disconnect();
+  });
+
+  it("BUG-P20: cleans up earlier uploaded attachments if a later question upload fails in respondToRequest", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async (url: string) => {
+        if (url.includes("/api/auth/websocket-ticket")) {
+          return { ok: true, status: 200, json: async () => ({ ticket: "t" }) };
+        }
+        return { ok: true, status: 200 };
+      }),
+    );
+    const { backend, ws } = await connect();
+    const responding = backend.respondToRequest(
+      "thr-1",
+      "req-1",
+      "accept",
+      undefined,
+      { q1: "a", q2: "b" },
+      {
+        q1: [{ name: "q1.txt", mimeType: "text/plain", dataUrl: "data:text/plain,one" }],
+        q2: [{ name: "q2.txt", mimeType: "text/plain", dataUrl: "data:text/plain,two" }],
+      },
+    );
+    await vi.waitFor(() => expect(requestsFor(ws, "attachments.createUploadUrl")).toHaveLength(1));
+    complete(ws, requestsFor(ws, "attachments.createUploadUrl")[0]!.id, {
+      relativeUrl: "/api/attachments/upload/q1",
+      attachmentId: "att-q1",
+    });
+    await vi.waitFor(() => expect(requestsFor(ws, "attachments.createUploadUrl")).toHaveLength(2));
+    ws.receive({
+      _tag: "Exit",
+      requestId: requestsFor(ws, "attachments.createUploadUrl")[1]!.id,
+      exit: { _tag: "Failure", cause: "q2 boom" },
+    });
+    await expect(responding).rejects.toThrow("q2 boom");
+    await vi.waitFor(() => expect(requestsFor(ws, "attachments.delete")).toHaveLength(1));
+    expect(requestsFor(ws, "attachments.delete")[0]!.payload).toEqual({ attachmentId: "att-q1" });
+    backend.disconnect();
+  });
+
+  it("BUG-P21: falls through to next configured cloud speech provider when first fails", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async (url: string) => {
+        if (url.includes("/api/auth/websocket-ticket")) {
+          return { ok: true, status: 200, json: async () => ({ ticket: "t" }) };
+        }
+        if (url.endsWith("/api/voice/transcribe")) {
+          return { ok: false, status: 503, text: async () => "local unavailable" };
+        }
+        if (url.endsWith("/api/voice/cloud/keys")) {
+          return { ok: true, status: 200, json: async () => ({ openai: true, xai: true }) };
+        }
+        if (url.endsWith("/api/voice/cloud/openai/transcribe")) {
+          return { ok: false, status: 401, text: async () => "openai key expired" };
+        }
+        if (url.endsWith("/api/voice/cloud/xai/transcribe")) {
+          return { ok: true, status: 200, json: async () => ({ text: "  hello from xai  " }) };
+        }
+        return { ok: false, status: 404, text: async () => "not found" };
+      }),
+    );
+    const { backend } = await connect();
+    await expect(backend.transcribeVoice(new Float32Array([0.1, 0.2]))).resolves.toBe("hello from xai");
+    backend.disconnect();
+  });
+
+  it("BUG-P22: resolves relative, slashless, and absolute asset URLs properly", async () => {
+    const { backend, ws } = await connect();
+    const cases: Array<[string, string]> = [
+      ["/api/assets/1", "http://127.0.0.1:3773/api/assets/1"],
+      ["api/assets/2", "http://127.0.0.1:3773/api/assets/2"],
+      ["https://cdn.example.com/a.png", "https://cdn.example.com/a.png"],
+    ];
+    for (const [relativeUrl, expected] of cases) {
+      const p = backend.createAssetUrl({ _tag: "attachment", attachmentId: "a" });
+      const req = requestsFor(ws, "assets.createUrl").at(-1)!;
+      complete(ws, req.id, { relativeUrl });
+      await expect(p).resolves.toBe(expected);
+    }
+    backend.disconnect();
+  });
+
+  it("BUG-P23 & BUG-P24: guards non-object projectSettingsOverrides and skips empty select model options", async () => {
+    const { backend, ws } = await connect();
+    const cfgPromise = backend.getServerConfig(true);
+    const req = requestsFor(ws, "server.getConfig")[0]!;
+    complete(ws, req.id, {
+      settings: { projectSettingsOverrides: "corrupted-string" },
+      providers: [
+        {
+          instanceId: "p1",
+          models: [
+            {
+              id: "m1",
+              options: [
+                { id: "empty-sel", type: "select", options: [] },
+                { id: "ok-sel", type: "select", options: [{ id: "low", label: "Low" }] },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    const cfg = await cfgPromise;
+    expect(cfg.projectDefaults).toEqual({});
+    expect(cfg.providers[0]?.models[0]?.options?.map((o) => o.id)).toEqual(["ok-sel"]);
+    backend.disconnect();
+  });
+
+  it("BUG-P25: does not schedule retry timer if onStreamEnd stops subscription synchronously", async () => {
+    vi.useFakeTimers();
+    const { backend, ws } = await connect();
+    let unsub!: () => void;
+    const onItem = vi.fn();
+    unsub = backend.subscribePromptSuggestion("thr-1", onItem);
+    expect(requestsFor(ws, "orchestration.subscribePromptSuggestion")).toHaveLength(1);
+
+    // Override subscribeWithRetry indirectly by checking a direct call with stop in onStreamEnd
+    let stopRef!: () => void;
+    const sub = (
+      backend as unknown as {
+        subscribeWithRetry: (
+          tag: string,
+          payload: Record<string, unknown>,
+          onItem: (i: unknown) => void,
+          onStreamEnd?: () => void,
+        ) => () => void;
+      }
+    ).subscribeWithRetry("custom.stream", {}, () => {}, () => stopRef());
+    stopRef = sub;
+
+    const customReq = requestsFor(ws, "custom.stream")[0]!;
+    ws.receive({ _tag: "Exit", requestId: customReq.id, exit: { _tag: "Success", value: null } });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(requestsFor(ws, "custom.stream")).toHaveLength(1);
+
+    unsub();
+    backend.disconnect();
+  });
 });

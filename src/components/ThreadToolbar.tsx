@@ -115,6 +115,11 @@ function MoreActions({ actions }: { actions: Action[] }) {
                 onClick={() => {
                   setOpen(false);
                   run();
+                  requestAnimationFrame(() => {
+                    if (!document.activeElement || document.activeElement === document.body) {
+                      trigger.current?.focus();
+                    }
+                  });
                 }}
               >
                 <Icon size={15} className="shrink-0" />
@@ -192,6 +197,16 @@ export function ThreadToolbar({
   const hiddenCount = width < 420 ? tools.length : compact ? tools.length - 1 : 0;
   const visible = tools.slice(hiddenCount);
   more.push(...tools.slice(0, hiddenCount));
+  const layout: Action = split
+    ? { label: "Close split", icon: X, shortcut: "Ctrl+w c", run: () => workspaceStore.closeSplit() }
+    : {
+        label: "Split vertically",
+        icon: Columns2,
+        shortcut: "Space v",
+        run: () => workspaceStore.splitVertical(),
+      };
+  const hideLayout = width < 360 && !split;
+  if (hideLayout) more.push(layout);
   more.push({
     label: "Delete thread…",
     icon: Trash2,
@@ -206,16 +221,6 @@ export function ThreadToolbar({
       pressed: contextOpen,
       run: onToggleContext ?? (() => workspaceStore.toggleContextRail()),
     });
-  const layout: Action = split
-    ? { label: "Close split", icon: X, shortcut: "Ctrl+w c", run: () => workspaceStore.closeSplit() }
-    : {
-        label: "Split vertically",
-        icon: Columns2,
-        shortcut: "Space v",
-        run: () => workspaceStore.splitVertical(),
-      };
-  const hideLayout = width < 360 && !split;
-  if (hideLayout) more.push(layout);
   const button = ({ icon: Icon, label, run, shortcut, pressed }: Action) => (
     <button
       key={label}

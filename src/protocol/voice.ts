@@ -160,7 +160,11 @@ export function startBrowserSpeech(
     resolveStop?.((finalText + " " + interimText).trim());
   };
 
-  rec.start();
+  try {
+    rec.start();
+  } catch {
+    return null;
+  }
   return {
     stop: () =>
       new Promise<string>((resolve) => {
@@ -228,7 +232,12 @@ export class PcmVoiceRecorder {
         window.AudioContext ??
         (window as unknown as { webkitAudioContext: typeof AudioContext })
           .webkitAudioContext;
-      const ctx = new AudioCtx({ sampleRate: SPEECH_SAMPLE_RATE });
+      let ctx: AudioContext;
+      try {
+        ctx = new AudioCtx({ sampleRate: SPEECH_SAMPLE_RATE });
+      } catch {
+        ctx = new AudioCtx();
+      }
       this.ctx = ctx;
       this.sampleRate = ctx.sampleRate || SPEECH_SAMPLE_RATE;
       this.chunks = [];
@@ -335,24 +344,33 @@ export function waveform(data: Float32Array, count = 40) {
   return peaks.map((p) => Math.sqrt(p / top));
 }
 
-/** Decodes a base64 `data:` URI directly into bytes without `fetch()` (safe under strict CSP). */
+/** Decodes a `data:` URI directly into bytes without `fetch()` (safe under strict CSP). */
 export function decodeDataUrlBytes(dataUrl: string): { bytes: Uint8Array<ArrayBuffer>; mimeType: string } | null {
   const comma = dataUrl.indexOf(",");
   if (!dataUrl.startsWith("data:") || comma < 0) return null;
   const header = dataUrl.slice(5, comma);
-  const isBase64 = header.endsWith(";base64");
+  const isBase64 = /;base64$/i.test(header);
   const mimeType = (isBase64 ? header.slice(0, -7) : header.split(";")[0]) || "application/octet-stream";
   const body = dataUrl.slice(comma + 1);
   if (isBase64) {
-    const binary = atob(body);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-    return { bytes, mimeType };
+    try {
+      const binary = atob(body.replace(/\s+/g, ""));
+      const bytes = new Uint8Array(new ArrayBuffer(binary.length));
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      return { bytes, mimeType };
+    } catch {
+      return null;
+    }
   }
-  const decoded = decodeURIComponent(body);
-  const bytes = new Uint8Array(decoded.length);
-  for (let i = 0; i < decoded.length; i++) bytes[i] = decoded.charCodeAt(i) & 0xff;
-  return { bytes, mimeType };
+  try {
+    const decoded = decodeURIComponent(body);
+    const encoded = new TextEncoder().encode(decoded);
+    const bytes = new Uint8Array(new ArrayBuffer(encoded.byteLength));
+    bytes.set(encoded);
+    return { bytes, mimeType };
+  } catch {
+    return null;
+  }
 }
 
 /** Parses standard RIFF/WAVE PCM16 or Float32 audio directly without requiring OfflineAudioContext. */
@@ -402,11 +420,14 @@ export function parseWavPcm(bytes: Uint8Array): { samples: Float32Array; duratio
   const samples = new Float32Array(frameCount);
   for (let i = 0; i < frameCount; i++) {
     const pos = dataOffset + i * frameBytes;
-    if (isFloat32) {
-      samples[i] = view.getFloat32(pos, true);
-    } else {
-      samples[i] = view.getInt16(pos, true) / 32768;
+    let sum = 0;
+    for (let ch = 0; ch < channels; ch++) {
+      const samplePos = pos + ch * bytesPerSample;
+      sum += isFloat32
+        ? view.getFloat32(samplePos, true)
+        : view.getInt16(samplePos, true) / 32768;
     }
+    samples[i] = sum / channels;
   }
   return { samples, duration: frameCount / sampleRate };
 }

@@ -96,6 +96,11 @@ function normalize(input: string) {
   return input.trim().replace(/^:\s*/, "");
 }
 
+export function canonicalCommandName(name: string): string {
+  const key = normalize(name).toLowerCase();
+  return aliases.get(key) ?? key;
+}
+
 export function filterExCommands(input: string): readonly ExCommandSuggestion[] {
   const [prefix] = normalize(input).toLowerCase().split(/\s+/);
   return EX_COMMANDS.filter(command => command.name.startsWith(prefix));

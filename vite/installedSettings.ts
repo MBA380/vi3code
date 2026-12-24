@@ -1,6 +1,7 @@
 import {
   closeSync,
   existsSync,
+  fstatSync,
   openSync,
   readSync,
   readFileSync,
@@ -14,6 +15,7 @@ interface Entry {
   files?: Record<string, Entry>;
   offset?: string;
   size?: number;
+  unpacked?: boolean;
 }
 
 // Use the matching desktop installation, never download or publish a T3 build.
@@ -46,20 +48,46 @@ export function installedSettings(): Plugin {
       if (!archive || !options.dir) return;
       const out = options.dir;
       const fd = openSync(archive, "r");
+      const fileSize = fstatSync(fd).size;
       function read(offset: number, length: number) {
+        if (
+          !Number.isSafeInteger(offset) ||
+          !Number.isSafeInteger(length) ||
+          offset < 0 ||
+          length < 0 ||
+          offset + length > fileSize
+        ) {
+          throw Error("Incomplete T3 desktop archive");
+        }
         const data = Buffer.alloc(length);
-        if (readSync(fd, data, 0, length, offset) !== length)
+        if (length > 0 && readSync(fd, data, 0, length, offset) !== length)
           throw Error("Incomplete T3 desktop archive");
         return data;
       }
       try {
         const prefix = read(0, 16);
-        const start = 8 + prefix.readUInt32LE(4);
-        const header: Entry = JSON.parse(
-          read(16, prefix.readUInt32LE(12)).toString(),
-        );
+        const headerSize = prefix.readUInt32LE(4);
+        const jsonLength = prefix.readUInt32LE(12);
+        const start = 8 + headerSize;
+        if (
+          headerSize < 8 ||
+          jsonLength === 0 ||
+          16 + jsonLength > start ||
+          start > fileSize
+        ) {
+          throw Error("Invalid T3 desktop archive header in " + archive);
+        }
+        let header: Entry;
+        try {
+          header = JSON.parse(read(16, jsonLength).toString()) as Entry;
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          throw Error(
+            `Invalid T3 desktop archive header JSON in ${archive}: ${message}`,
+          );
+        }
         const client =
-          header.files?.apps.files?.server.files?.dist.files?.client;
+          header.files?.apps?.files?.server?.files?.dist?.files?.client;
         if (!client?.files?.["index.html"])
           throw Error("No installed T3 settings client in " + archive);
         function copy(entry: Entry, path: string) {
@@ -72,7 +100,15 @@ export function installedSettings(): Plugin {
               )
                 copy(child, join(path, name));
             }
-          } else if (entry.offset !== undefined && entry.size) {
+          } else if (entry.unpacked) {
+            throw Error(
+              `Unpacked T3 settings asset is not supported in ${archive}: ${path}`,
+            );
+          } else if (
+            entry.offset !== undefined &&
+            entry.size !== undefined &&
+            entry.size >= 0
+          ) {
             const data = read(start + Number(entry.offset), entry.size);
             if (path === join(out, "index.html")) {
               // The iframe shares the desktop origin, settings storage and authenticated bridge.
@@ -83,13 +119,21 @@ export function installedSettings(): Plugin {
                   "utf8",
                 ) +
                 "</script>";
-              writeFileSync(
-                join(out, "t3-settings.html"),
-                data.toString().replace("<head>", "<head>" + setup),
-              );
+              let injected = false;
+              const html = data.toString().replace(/<head\b[^>]*>/i, (match) => {
+                injected = true;
+                return match + setup;
+              });
+              if (!injected) {
+                throw Error(
+                  "Missing <head> tag in installed T3 settings client " + archive,
+                );
+              }
+              mkdirSync(out, { recursive: true });
+              writeFileSync(join(out, "t3-settings.html"), html);
             } else {
               mkdirSync(dirname(path), { recursive: true });
-              if (!existsSync(path)) writeFileSync(path, data);
+              writeFileSync(path, data);
             }
           }
         }

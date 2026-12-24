@@ -1,4 +1,6 @@
+import { clearThreadDraftState } from "./composerDrafts";
 import { updatePreferences } from "./preferences";
+import { clearDismissedSuggestions, compareRuns } from "./promptSuggestion";
 import { useSyncExternalStore } from "react";
 import { collectFoldableIds } from "../components/transcriptRows";
 import { orderKeysBetween } from "../protocol/orderKeys";
@@ -630,6 +632,7 @@ export class WorkspaceStore {
   private scriptTimers = new Set<ReturnType<typeof setTimeout>>();
   private inFlightFamilies = new Map<string, Promise<void>>();
   private pendingRollbacks = new Map<string, { threadId: string; checkpointId: string }>();
+  private toastTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private threadSubs = new Map<string, () => void>();
   private unsubServerConfig: (() => void) | null = null;
   private unsubTerminalMetadata: (() => void) | null = null;
@@ -765,16 +768,43 @@ export class WorkspaceStore {
 
   pushToast(text: string, tone: ToastMessage["tone"] = "info"): void {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    this.setState((prev) => ({
-      ...prev,
-      toasts: [...prev.toasts.slice(-3), { id, text, tone }],
-    }));
-    setTimeout(() => {
+    let evicted: ReadonlyArray<ToastMessage> = [];
+    this.setState((prev) => {
+      if (prev.toasts.length >= 4) {
+        evicted = prev.toasts.slice(0, prev.toasts.length - 3);
+      }
+      return {
+        ...prev,
+        toasts: [...prev.toasts.slice(-3), { id, text, tone }],
+      };
+    });
+    for (const old of evicted) {
+      const timer = this.toastTimers.get(old.id);
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        this.toastTimers.delete(old.id);
+      }
+    }
+    const timer = setTimeout(() => {
+      this.toastTimers.delete(id);
       this.setState((prev) => ({
         ...prev,
         toasts: prev.toasts.filter((t) => t.id !== id),
       }));
     }, 3400);
+    this.toastTimers.set(id, timer);
+  }
+
+  dismissToast(id: string): void {
+    const timer = this.toastTimers.get(id);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.toastTimers.delete(id);
+    }
+    this.setState((prev) => {
+      const next = prev.toasts.filter((t) => t.id !== id);
+      return next.length === prev.toasts.length ? prev : { ...prev, toasts: next };
+    });
   }
 
   async copyMessage(text: string): Promise<void> {
@@ -981,6 +1011,10 @@ export class WorkspaceStore {
     this.pendingResync.clear();
     for (const timer of this.scriptTimers) clearTimeout(timer);
     this.scriptTimers.clear();
+    for (const timer of this.toastTimers.values()) clearTimeout(timer);
+    this.toastTimers.clear();
+    clearThreadDraftState();
+    clearDismissedSuggestions();
     this.backend?.disconnect();
     this.backend = null;
     this.preMaximized = null;
@@ -1024,40 +1058,41 @@ export class WorkspaceStore {
 
     if (event.kind === "snapshot") {
       const { projects, threads, archivedThreads, olderSettled } = event.snapshot;
-      this.setState((prev) => {
-        const active = new Set(threads.map((t) => t.id));
-        const nextArchived = (archivedThreads.length > 0 ? archivedThreads : prev.archivedThreads)
-          .filter((t) => !active.has(t.id));
-        const allIds = new Set([...threads.map((t) => t.id), ...nextArchived.map((t) => t.id)]);
-        this.pendingRoutePrimaryId =
-          !this.archiveSnapshotLoaded && prev.primaryThreadId && !allIds.has(prev.primaryThreadId)
-            ? prev.primaryThreadId
-            : null;
-        this.pendingRouteSecondaryId =
-          !this.archiveSnapshotLoaded && prev.secondaryThreadId && !allIds.has(prev.secondaryThreadId)
-            ? prev.secondaryThreadId
-            : null;
-        const primaryThreadId =
-          prev.primaryThreadId && (this.pendingRoutePrimaryId || allIds.has(prev.primaryThreadId))
-            ? prev.primaryThreadId
-            : threads[0]?.id ?? nextArchived[0]?.id ?? null;
-        const secondaryThreadId =
-          prev.secondaryThreadId &&
-          (this.pendingRouteSecondaryId || allIds.has(prev.secondaryThreadId)) &&
-          prev.secondaryThreadId !== primaryThreadId
-            ? prev.secondaryThreadId
-            : null;
-        writeHashRoute(primaryThreadId, secondaryThreadId);
-        return {
-          ...prev,
-          projects,
-          threads,
-          archivedThreads: nextArchived,
-          olderSettled: olderSettled ?? null,
-          primaryThreadId,
-          secondaryThreadId,
-        };
-      });
+      const prev = this.state;
+      const active = new Set(threads.map((t) => t.id));
+      const nextArchived = (archivedThreads.length > 0 ? archivedThreads : prev.archivedThreads)
+        .filter((t) => !active.has(t.id));
+      const allIds = new Set([...threads.map((t) => t.id), ...nextArchived.map((t) => t.id)]);
+      const nextPendingPrimary =
+        !this.archiveSnapshotLoaded && prev.primaryThreadId && !allIds.has(prev.primaryThreadId)
+          ? prev.primaryThreadId
+          : null;
+      const nextPendingSecondary =
+        !this.archiveSnapshotLoaded && prev.secondaryThreadId && !allIds.has(prev.secondaryThreadId)
+          ? prev.secondaryThreadId
+          : null;
+      const primaryThreadId =
+        prev.primaryThreadId && (nextPendingPrimary || allIds.has(prev.primaryThreadId))
+          ? prev.primaryThreadId
+          : threads[0]?.id ?? nextArchived[0]?.id ?? null;
+      const secondaryThreadId =
+        prev.secondaryThreadId &&
+        (nextPendingSecondary || allIds.has(prev.secondaryThreadId)) &&
+        prev.secondaryThreadId !== primaryThreadId
+          ? prev.secondaryThreadId
+          : null;
+      this.pendingRoutePrimaryId = nextPendingPrimary;
+      this.pendingRouteSecondaryId = nextPendingSecondary;
+      this.setState((current) => ({
+        ...current,
+        projects,
+        threads,
+        archivedThreads: nextArchived,
+        olderSettled: olderSettled ?? null,
+        primaryThreadId,
+        secondaryThreadId,
+      }));
+      writeHashRoute(primaryThreadId, secondaryThreadId);
       this.syncThreadSubscriptions();
       return;
     }
@@ -1163,6 +1198,11 @@ export class WorkspaceStore {
   private removeThread(threadId: string, location?: "active" | "archive"): void {
     this.pendingTextDeltas.delete(threadId);
     if (this.pendingTextDeltas.size === 0) this.cancelTextDeltaFlush();
+    for (const [reqId, entry] of this.pendingRollbacks) {
+      if (entry.threadId === threadId) this.pendingRollbacks.delete(reqId);
+    }
+    clearThreadDraftState(threadId);
+    clearDismissedSuggestions(threadId);
     this.setState((prev) => {
       const threads = location === "archive" ? prev.threads : removeThreadFromList(prev.threads, threadId);
       const archivedThreads = location === "active" ? prev.archivedThreads : removeThreadFromList(prev.archivedThreads, threadId);
@@ -1446,7 +1486,7 @@ export class WorkspaceStore {
         }
         const latestNonQueued = [...nextRuns]
           .filter((r) => r.status !== "queued")
-          .sort((a, b) => a.ordinal - b.ordinal)
+          .sort(compareRuns)
           .at(-1);
         const nextStatus: ThreadShell["status"] = nextActiveRun
           ? (nextActiveRun.status as ThreadShell["status"])
@@ -1465,7 +1505,12 @@ export class WorkspaceStore {
           ...(latestNonQueued ? { latestRunId: latestNonQueued.id } : {}),
           ...lastErrorPatch,
         };
-        const shellPatch = { status: nextStatus, activeRunId: nextActiveRun?.id ?? null, ...lastErrorPatch };
+        const shellPatch = {
+          status: nextStatus,
+          activeRunId: nextActiveRun?.id ?? null,
+          ...(latestNonQueued ? { latestRunId: latestNonQueued.id } : {}),
+          ...lastErrorPatch,
+        };
         const activeRes = patchThreadInList(prev.threads, threadId, shellPatch);
         const threads = activeRes.list;
         const archivedThreads = activeRes.found
@@ -2186,8 +2231,10 @@ export class WorkspaceStore {
         attachments: options?.attachments,
         sourcePlanRef: options?.sourcePlanRef,
       });
+      if (this.backend !== backend) return false;
       return true;
     } catch (err) {
+      if (this.backend !== backend) return false;
       this.pushToast(`Failed to send: ${err instanceof Error ? err.message : String(err)}`, "error");
       return false;
     }
@@ -2201,8 +2248,10 @@ export class WorkspaceStore {
     const execution = deriveThreadExecution(thread, projection);
     try {
       await backend.stopThread(threadId, execution.interruptibleRun?.id ?? null);
+      if (this.backend !== backend) return;
       this.pushToast("Stop requested", "info");
     } catch (err) {
+      if (this.backend !== backend) return;
       this.pushToast(`Stop failed: ${err instanceof Error ? err.message : String(err)}`, "error");
     }
   }
@@ -2552,9 +2601,11 @@ export class WorkspaceStore {
     if (!backend) return;
     try {
       await backend.respondToRequest(threadId, requestId, decision, feedback, answers, filesByQuestion);
+      if (this.backend !== backend) return;
       const outcome = decision === "decline" ? "Declined" : decision === "cancel" ? "Cancelled" : "Approved";
       this.pushToast(answers ? "Submitted answer" : outcome, "success");
     } catch (err) {
+      if (this.backend !== backend) return;
       this.pushToast(`Response failed: ${err instanceof Error ? err.message : String(err)}`, "error");
     }
   }
@@ -2574,12 +2625,14 @@ export class WorkspaceStore {
     if (!backend) return;
     try {
       const id = await backend.launchThread(options);
+      if (this.backend !== backend) return;
       this.openThread(id, { focus: true });
       if (!options.initialPrompt?.trim()) {
         this.setState({ focusComposerRequest: { threadId: id, nonce: ++this.injectionNonce } });
       }
       this.pushToast(options.worktree ? "Launched worktree thread" : "Created thread", "success");
     } catch (err) {
+      if (this.backend !== backend) return;
       this.pushToast(`Launch failed: ${err instanceof Error ? err.message : String(err)}`, "error");
     }
   }
@@ -2591,6 +2644,7 @@ export class WorkspaceStore {
       let projectId: string | undefined;
       if (backend.ensureScratchProject) {
         projectId = await backend.ensureScratchProject();
+        if (this.backend !== backend) return;
       } else {
         const scratch = this.state.projects.find(
           (p) => p.title.toLowerCase() === "scratch" || p.workspaceRoot.includes("/.t3/scratch"),
@@ -2608,6 +2662,7 @@ export class WorkspaceStore {
         ...(options?.group ? { group: options.group } : {}),
       });
     } catch (err) {
+      if (this.backend !== backend) return;
       this.pushToast(`Launch failed: ${err instanceof Error ? err.message : String(err)}`, "error");
     }
   }
@@ -2645,12 +2700,14 @@ export class WorkspaceStore {
     if (!backend) return;
     try {
       const forkedId = await backend.forkThread(threadId, undefined, { sideChat: options?.sideChat });
+      if (this.backend !== backend) return;
       if (forkedId) {
         this.openThread(forkedId, { split: options?.openInSplit ?? Boolean(options?.sideChat), focus: true });
         void this.loadThreadFamily(threadId);
         this.pushToast(options?.sideChat ? "Started side chat" : "Forked thread", "success");
       }
     } catch (err) {
+      if (this.backend !== backend) return;
       this.pushToast(`Fork failed: ${err instanceof Error ? err.message : String(err)}`, "error");
     }
   }
@@ -2826,6 +2883,7 @@ export class WorkspaceStore {
           });
       }),
     );
+    if (this.backend !== backend) return false;
     if (failed > 0) {
       this.pushToast(
         uniqueIds.length === 1
@@ -2864,6 +2922,8 @@ export class WorkspaceStore {
     if (!backend || uniqueIds.length === 0) return;
 
     const groupsEnabled = this.state.serverConfig?.threadGroupsEnabled === true;
+    const succeeded: string[] = [];
+    const failed: Array<{ id: string; error: string }> = [];
     try {
       if (options.backfillKeys?.length) {
         const type = options.targetSection === "pinned" ? "reorderPin" : "reorderActive";
@@ -2872,41 +2932,59 @@ export class WorkspaceStore {
             backend.updateThread(threadId, { type, orderKey }),
           ),
         );
+        if (this.backend !== backend) return;
       }
+    } catch (err) {
+      if (this.backend !== backend) return;
+      this.pushToast(
+        `Reorder failed: ${err instanceof Error ? err.message : String(err)}`,
+        "error",
+      );
+      return;
+    }
 
-      const keys =
-        options.targetSection === "settled"
-          ? []
-          : orderKeysBetween(options.beforeOrderKey, options.afterOrderKey, uniqueIds.length);
+    const keys =
+      options.targetSection === "settled"
+        ? []
+        : orderKeysBetween(options.beforeOrderKey, options.afterOrderKey, uniqueIds.length);
 
-      for (let i = 0; i < uniqueIds.length; i++) {
-        const id = uniqueIds[i]!;
-        const thread = this.getThreadById(id);
-        if (!thread) continue;
+    for (let i = 0; i < uniqueIds.length; i++) {
+      if (this.backend !== backend) return;
+      const id = uniqueIds[i]!;
+      const thread = this.getThreadById(id);
+      if (!thread) continue;
 
+      try {
         if (options.targetSection === "settled") {
           if (!thread.settledAt) {
             await backend.updateThread(id, { type: "settle", settled: true });
+            if (this.backend !== backend) return;
           }
         } else if (options.targetSection === "pinned") {
           const orderKey = keys[i]!;
           if (thread.settledAt) {
             await backend.updateThread(id, { type: "settle", settled: false });
+            if (this.backend !== backend) return;
           }
           if (!thread.pinnedAt) {
             await backend.updateThread(id, { type: "pin", pinned: true, orderKey });
+            if (this.backend !== backend) return;
           } else {
             await backend.updateThread(id, { type: "reorderPin", orderKey });
+            if (this.backend !== backend) return;
           }
         } else {
           const orderKey = keys[i]!;
           if (thread.settledAt) {
             await backend.updateThread(id, { type: "settle", settled: false });
+            if (this.backend !== backend) return;
           }
           if (thread.pinnedAt) {
             await backend.updateThread(id, { type: "pin", pinned: false });
+            if (this.backend !== backend) return;
           }
           await backend.updateThread(id, { type: "reorderActive", orderKey });
+          if (this.backend !== backend) return;
         }
 
         if (groupsEnabled && options.targetGroup !== undefined) {
@@ -2918,12 +2996,22 @@ export class WorkspaceStore {
               group: options.targetGroup,
               expectedGroup: thread.group ?? null,
             });
+            if (this.backend !== backend) return;
           }
         }
+        succeeded.push(id);
+      } catch (err) {
+        if (this.backend !== backend) return;
+        failed.push({ id, error: err instanceof Error ? err.message : String(err) });
       }
-    } catch (err) {
+    }
+
+    if (failed.length > 0) {
+      const total = succeeded.length + failed.length;
       this.pushToast(
-        `Reorder failed: ${err instanceof Error ? err.message : String(err)}`,
+        succeeded.length > 0
+          ? `Moved ${succeeded.length} of ${total} threads; ${failed.length} failed: ${failed[0]!.error}`
+          : `Reorder failed: ${failed[0]!.error}`,
         "error",
       );
     }
@@ -2948,6 +3036,7 @@ export class WorkspaceStore {
           }),
       ),
     );
+    if (this.backend !== backend) return false;
     if (failed > 0) {
       this.pushToast(`Could not update ${failed} thread(s) in group`, "error");
       return false;

@@ -5,6 +5,7 @@ import {
   collectFoldableIds,
   formatMessageTimestamp,
   formatWorkDuration,
+  isSecretRequestPending,
   isWorkLogItem,
 } from "./transcriptRows";
 
@@ -291,5 +292,132 @@ describe("live work and runtime requests", () => {
         ],
       },
     });
+  });
+
+  it("shares secret_request pending-state logic across transcriptRows and TurnItemCard (BUG-T03)", () => {
+    expect(isSecretRequestPending({ status: "waiting", secretStatus: "saved" })).toBe(true);
+    expect(isSecretRequestPending({ status: "running", secretStatus: "saved" })).toBe(true);
+    expect(isSecretRequestPending({ status: "completed", secretStatus: "pending" })).toBe(true);
+    expect(isSecretRequestPending({ status: "completed", secretStatus: "waiting" })).toBe(true);
+    expect(isSecretRequestPending({ status: "completed", secretStatus: "saved" })).toBe(false);
+    expect(isSecretRequestPending({ status: "completed", secretStatus: "declined" })).toBe(false);
+
+    const runningSecret: TurnItem = {
+      id: "sec-1",
+      type: "secret_request",
+      ordinal: 1,
+      status: "running",
+      label: "API Key",
+      reason: "Needed for deploy",
+      secretStatus: "waiting",
+    };
+    expect(isWorkLogItem(runningSecret)).toBe(false);
+  });
+
+  it("mirrors pending user_input_request skipping in collectFoldableIds (BUG-T04)", () => {
+    const items: TurnItem[] = [
+      { id: "u1", type: "user_message", ordinal: 1, status: "completed", text: "Start" },
+      { id: "r1", type: "reasoning", ordinal: 2, status: "completed", text: "Thinking" },
+      {
+        id: "q1",
+        type: "user_input_request",
+        ordinal: 3,
+        status: "waiting",
+        requestId: "req-q1",
+        questions: [],
+      },
+      { id: "c1", type: "command_execution", ordinal: 4, status: "completed", input: "echo hi" },
+    ];
+    const pending = new Set(["req-q1"]);
+    const rows = buildTranscriptRows(items, {}, 0, pending);
+    expect(rows.map((r) => r.id)).toEqual(["u1", "workgroup:r1", "workgroup:c1"]);
+    expect(collectFoldableIds(items, pending)).toEqual([
+      "u1",
+      "workgroup:r1",
+      "r1",
+      "workgroup:c1",
+      "c1",
+    ]);
+
+    // Without pendingRequestIds, q1 stands alone and is also included in foldable IDs.
+    expect(collectFoldableIds(items)).toEqual(["u1", "workgroup:r1", "r1", "q1", "workgroup:c1", "c1"]);
+  });
+
+  it("excludes all six interactive request kinds from hasRunningItem (BUG-T16)", () => {
+    const items: TurnItem[] = [
+      { id: "a1", type: "approval_request", ordinal: 1, status: "running", requestId: "r-a" },
+      { id: "u1", type: "user_input_request", ordinal: 2, status: "running", requestId: "r-u", questions: [] },
+      { id: "f1", type: "feedback_request", ordinal: 3, status: "running" },
+      { id: "s1", type: "secret_request", ordinal: 4, status: "running", label: "Key", reason: "", secretStatus: "saved" },
+      { id: "l1", type: "link_request", ordinal: 5, status: "running", reason: "", linkStatus: "approved" },
+      { id: "h1", type: "handoff_request", ordinal: 6, status: "running", label: "Handoff", handoffStatus: "done" },
+    ];
+    // Mark all resolved via empty pendingRequestIds set for approval/user_input,
+    // and ensure secret/link/handoff/feedback with resolved sub-status fold via pending set or status check.
+    const rows = buildTranscriptRows(
+      items.map((it) =>
+        it.type === "feedback_request" ||
+        it.type === "secret_request" ||
+        it.type === "link_request" ||
+        it.type === "handoff_request"
+          ? { ...it, status: "completed" }
+          : it,
+      ),
+      {},
+      0,
+      new Set(),
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ kind: "workgroup", group: { isRunning: false } });
+
+    // Also test stale status === "running" directly on grouped items inside buildTranscriptRows:
+    // approval_request and user_input_request are grouped when pendingRequestIds is a Set not containing them.
+    const staleRunning: TurnItem[] = [
+      { id: "a2", type: "approval_request", ordinal: 1, status: "running", requestId: "r-a2" },
+      { id: "u2", type: "user_input_request", ordinal: 2, status: "running", requestId: "r-u2", questions: [] },
+    ];
+    expect(buildTranscriptRows(staleRunning, {}, 0, new Set())[0]).toMatchObject({
+      kind: "workgroup",
+      group: { isRunning: false },
+    });
+  });
+
+  it("attaches trailing checkpoints to proposed_plan and error rows, or emits a standalone fallback row (BUG-T17)", () => {
+    const cp: TurnItem = {
+      id: "cp-1",
+      type: "checkpoint",
+      ordinal: 3,
+      status: "completed",
+      checkpointId: "chk-1",
+      scopeId: "scope-1",
+    };
+
+    const afterPlan: TurnItem[] = [
+      { id: "p1", type: "proposed_plan", ordinal: 1, status: "completed", markdown: "Plan" },
+      cp,
+    ];
+    expect(buildTranscriptRows(afterPlan, {})).toMatchObject([
+      { kind: "item", id: "p1", checkpoint: cp },
+    ]);
+    expect(collectFoldableIds(afterPlan)).toEqual(["p1"]);
+
+    const afterError: TurnItem[] = [
+      { id: "e1", type: "error", ordinal: 1, status: "failed", failure: { message: "Boom" } },
+      cp,
+    ];
+    expect(buildTranscriptRows(afterError, {})).toMatchObject([
+      { kind: "item", id: "e1", checkpoint: cp },
+    ]);
+    expect(collectFoldableIds(afterError)).toEqual(["e1"]);
+
+    const standalone: TurnItem[] = [
+      { id: "u1", type: "user_message", ordinal: 1, status: "completed", text: "Hi" },
+      cp,
+    ];
+    expect(buildTranscriptRows(standalone, {})).toMatchObject([
+      { kind: "item", id: "u1" },
+      { kind: "item", id: "cp-1", item: cp, nested: false },
+    ]);
+    expect(collectFoldableIds(standalone)).toEqual(["u1", "cp-1"]);
   });
 });

@@ -101,9 +101,11 @@ export const StatusLine: React.FC<StatusLineProps> = React.memo(({
   const labels = { sidebar: "Sidebar", primary: "P1", secondary: "P2", inspector: TAB_LABELS[inspectorTab] };
   const model = resolveModelDisplay(thread?.modelSelection, providers);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const submittedOrCancelledRef = useRef(false);
 
   useEffect(() => {
     if (mode === "COMMAND" || mode === "SEARCH") {
+      submittedOrCancelledRef.current = false;
       inputRef.current?.focus();
     }
   }, [mode]);
@@ -167,6 +169,7 @@ export const StatusLine: React.FC<StatusLineProps> = React.memo(({
               }
               onBlur={() => {
                 // A mouse click outside the bar should never strand normal-mode keys.
+                if (submittedOrCancelledRef.current) return;
                 if (mode === "SEARCH") onSearchSubmit(false, true);
                 else onCancelInput();
               }}
@@ -181,15 +184,19 @@ export const StatusLine: React.FC<StatusLineProps> = React.memo(({
                   setChoice(i => i < 0 ? (direction === 1 ? 0 : suggestions.length - 1) : (i + direction + suggestions.length) % suggestions.length);
                 } else if (e.key === "Escape" || (e.ctrlKey && e.key === "[")) {
                   e.preventDefault();
+                  submittedOrCancelledRef.current = true;
                   onCancelInput();
                 } else if (e.key === "Enter") {
                   e.preventDefault();
+                  submittedOrCancelledRef.current = true;
                   if (mode === "COMMAND") onCommandSubmit(suggestions[choice]?.name ?? commandText);
                   else onSearchSubmit(e.ctrlKey || e.shiftKey || e.metaKey, false);
                 } else if (e.key === "Tab" && !e.ctrlKey && !e.metaKey) {
                   e.preventDefault();
-                  if (mode === "SEARCH") onSearchSubmit(false, true);
-                  else if (suggestions.length) onCommandChange((suggestions[choice] ?? suggestions[0]).name + " ");
+                  if (mode === "SEARCH") {
+                    submittedOrCancelledRef.current = true;
+                    onSearchSubmit(false, true);
+                  } else if (suggestions.length) onCommandChange((suggestions[choice] ?? suggestions[0]).name + " ");
                 }
               }}
               placeholder={

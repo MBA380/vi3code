@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { PromptSuggestion, ThreadProjection, ThreadRunRecord, ThreadShell } from "../protocol/types";
-import { suggestionRunId, suggestionStream } from "./promptSuggestion";
+import { clearDismissedSuggestions, compareRuns, suggestionRunId, suggestionStream } from "./promptSuggestion";
 
 const thread = { id: "t", status: "idle", latestRunId: "first" } as ThreadShell;
 const first: ThreadRunRecord = {
@@ -108,5 +108,23 @@ describe("follow-up suggestions", () => {
     subscriptions[0](null);
     expect(stream.get("second")).toBe(early);
     unsubscribeAgain();
+  });
+
+  it("compares runs by completedAt then ordinal and clears dismissed entries safely", () => {
+    const earlierOrdinalLaterFinish: ThreadRunRecord = {
+      id: "r1",
+      ordinal: 1,
+      status: "completed",
+      completedAt: "2026-12-22T10:05:00Z",
+    };
+    const laterOrdinalEarlierFinish: ThreadRunRecord = {
+      id: "r2",
+      ordinal: 2,
+      status: "completed",
+      completedAt: "2026-12-22T10:01:00Z",
+    };
+    expect(compareRuns(earlierOrdinalLaterFinish, laterOrdinalEarlierFinish)).toBeGreaterThan(0);
+    expect(() => clearDismissedSuggestions("t")).not.toThrow();
+    expect(() => clearDismissedSuggestions()).not.toThrow();
   });
 });

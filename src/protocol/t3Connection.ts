@@ -5,7 +5,7 @@ import {
 import { devicePreferences } from "../state/preferences";
 import { parseUsageProviders, usageRange, type UsageProvider, type UsageSummary } from "./usage";
 import { EffectRpcSocket } from "./rpcClient";
-import { DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS, encodeSpeechPcmRequest } from "./voice";
+import { DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS, decodeDataUrlBytes, encodeSpeechPcmRequest } from "./voice";
 import {
   ORCHESTRATION_PROTOCOL_VERSION,
   type ApprovalDecision,
@@ -65,17 +65,22 @@ const MAX_PERSISTED_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_FILE_ATTACHMENT_BYTES = 50 * 1024 * 1024;
 const PERSISTED_IMAGE_MIME_RE = /^image\/(gif|jpeg|png|webp)$/i;
 
-function decodeBase64DataUrl(dataUrl: string): Uint8Array<ArrayBuffer> {
-  const match = /^data:[^;,]+(?:;[^;,=]+=[^;,]+)*;base64,([\s\S]*)$/i.exec(dataUrl);
-  if (!match) {
-    throw new Error("Invalid base64 data URL");
+function estimateDataUrlBytes(dataUrl: string): number {
+  const comma = dataUrl.indexOf(",");
+  if (comma < 0) return dataUrl.length;
+  const header = dataUrl.slice(0, comma);
+  const body = dataUrl.slice(comma + 1);
+  if (/;base64$/i.test(header)) {
+    const cleanLen = body.replace(/\s+/g, "").length;
+    const trimmed = body.trimEnd();
+    const padding = trimmed.endsWith("==") ? 2 : trimmed.endsWith("=") ? 1 : 0;
+    return Math.max(0, Math.floor((cleanLen * 3) / 4) - padding);
   }
-  const binary = atob(match[1]!.replace(/\s+/g, ""));
-  const bytes = new Uint8Array(new ArrayBuffer(binary.length));
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
+  try {
+    return new TextEncoder().encode(decodeURIComponent(body)).byteLength;
+  } catch {
+    return body.length;
   }
-  return bytes;
 }
 
 export function deriveTitleSeed(
@@ -465,6 +470,7 @@ function parseModelOptions(raw: unknown): ProviderModelOption[] | undefined {
     }
     if (rec.type === "select" && Array.isArray(rec.options)) {
       const options = rec.options.filter((o) => typeof o?.id === "string" && typeof o.label === "string");
+      if (options.length === 0) continue;
       const currentValue = typeof rec.currentValue === "string" ? rec.currentValue : undefined;
       parsed.push({ id, label, role, type: "select", options, values: options.map((o) => o.id),
         currentValue, default: options.find((o) => o.isDefault)?.id ?? currentValue ?? options[0]?.id });
@@ -586,7 +592,16 @@ function parseServerConfig(raw: unknown): ServerConfigSnapshot {
       : undefined,
     usageProviders: parseUsageProviders(rawProviders),
     defaults: threadDefaults(settings),
-    projectDefaults: Object.fromEntries(Object.entries(settings.projectSettingsOverrides ?? {}).map(([id,value])=>[id,threadDefaults(value)])),
+    projectDefaults:
+      typeof settings.projectSettingsOverrides === "object" &&
+      settings.projectSettingsOverrides !== null &&
+      !Array.isArray(settings.projectSettingsOverrides)
+        ? Object.fromEntries(
+            Object.entries(settings.projectSettingsOverrides as Record<string, unknown>).map(
+              ([id, value]) => [id, threadDefaults(value)],
+            ),
+          )
+        : {},
     ...(favoriteModels.length > 0 ? { favoriteModels } : {}),
     promptSuggestionsEnabled: settings.promptSuggestionsEnabled === true,
     threadGroupsEnabled: settings.threadGroupsEnabled === true,
@@ -624,6 +639,7 @@ export class T3LiveBackend implements BackendAdapter {
   private socket: EffectRpcSocket | null = null;
   private cachedConfig: ServerConfigSnapshot | null = null;
   private bearerToken: string | undefined;
+  private connectGeneration = 0;
 
   constructor(private readonly config: LiveBackendConfig) {
     this.mode = config.mode;
@@ -633,6 +649,8 @@ export class T3LiveBackend implements BackendAdapter {
   }
 
   async connect(): Promise<void> {
+    const gen = ++this.connectGeneration;
+    const isStale = () => this.connectGeneration !== gen;
     let bearerToken = this.bearerToken;
 
     if (!bearerToken && this.mode === "desktop" && window.desktopBridge?.getLocalEnvironmentBearerToken) {
@@ -642,10 +660,12 @@ export class T3LiveBackend implements BackendAdapter {
       } catch {
         // Fall through to bootstrap token exchange if available.
       }
+      if (isStale()) return;
     }
 
     if (!bearerToken && this.config.bootstrapToken) {
       bearerToken = await exchangeBootstrapToken(this.httpBaseUrl, this.config.bootstrapToken);
+      if (isStale()) return;
     }
 
     const wsUrl = new URL(deriveWsBaseUrl(this.httpBaseUrl, this.config.wsBaseUrl));
@@ -655,11 +675,15 @@ export class T3LiveBackend implements BackendAdapter {
     if (bearerToken) {
       try {
         const ticket = await issueWebSocketTicket(this.httpBaseUrl, bearerToken);
+        if (isStale()) return;
         wsUrl.searchParams.set("wsTicket", ticket);
       } catch (err) {
+        if (isStale()) return;
         if (!this.config.bootstrapToken) {
           bearerToken = await exchangeBootstrapToken(this.httpBaseUrl, bearerToken);
+          if (isStale()) return;
           const ticket = await issueWebSocketTicket(this.httpBaseUrl, bearerToken);
+          if (isStale()) return;
           wsUrl.searchParams.set("wsTicket", ticket);
         } else {
           throw err;
@@ -675,11 +699,22 @@ export class T3LiveBackend implements BackendAdapter {
         this.config.onDisconnect?.(reason);
       },
     });
-    await socket.connect();
+    try {
+      await socket.connect();
+    } catch (err) {
+      socket.close();
+      if (isStale()) return;
+      throw err;
+    }
+    if (isStale()) {
+      socket.close();
+      return;
+    }
     this.socket = socket;
   }
 
   disconnect(): void {
+    this.connectGeneration += 1;
     const socket = this.socket;
     this.socket = null;
     socket?.close();
@@ -765,6 +800,7 @@ export class T3LiveBackend implements BackendAdapter {
         () => {
           if (stopped || this.socket !== socket) return;
           onStreamEnd?.();
+          if (stopped || this.socket !== socket) return;
           const delay = delays[attempts++];
           if (delay !== undefined) timer = setTimeout(start, delay);
         },
@@ -787,6 +823,8 @@ export class T3LiveBackend implements BackendAdapter {
     let archiveRetryTimer: ReturnType<typeof setTimeout> | undefined;
     let archiveRetries = 0;
     const loadArchive = async () => {
+      clearTimeout(archiveRetryTimer);
+      archiveRetryTimer = undefined;
       const moves = new Map<string, ThreadShell | null>();
       const patches = new Map<string, Partial<ThreadShell>>();
       pendingMoves = moves;
@@ -1058,7 +1096,7 @@ export class T3LiveBackend implements BackendAdapter {
         resource,
       })) as { relativeUrl?: string };
       if (!res?.relativeUrl) return null;
-      return `${this.httpBaseUrl}${res.relativeUrl}`;
+      return new URL(res.relativeUrl, this.httpBaseUrl).toString();
     } catch {
       return null;
     }
@@ -1068,6 +1106,7 @@ export class T3LiveBackend implements BackendAdapter {
     threadId: string,
     messageId: string,
     files: ReadonlyArray<TurnItemAttachment | ChatAttachmentInput>,
+    uploadedFileIds?: string[],
   ): Promise<unknown[]> {
     const socket = this.requireSocket();
     const newImages: Array<{
@@ -1085,7 +1124,7 @@ export class T3LiveBackend implements BackendAdapter {
       const blob = "file" in f && f.file instanceof Blob ? f.file : undefined;
       const mimeType =
         (f.mimeType || blob?.type || "application/octet-stream").trim() || "application/octet-stream";
-      const rawSize = f.sizeBytes ?? blob?.size ?? 0;
+      const rawSize = f.sizeBytes ?? blob?.size ?? (f.dataUrl ? estimateDataUrlBytes(f.dataUrl) : 0);
 
       if (f.dataUrl && PERSISTED_IMAGE_MIME_RE.test(mimeType) && rawSize <= MAX_PERSISTED_IMAGE_BYTES) {
         newImages.push({
@@ -1150,7 +1189,16 @@ export class T3LiveBackend implements BackendAdapter {
     try {
       for (const entry of newFiles) {
         const { name, mimeType, blob, dataUrl } = entry.file;
-        const body: Blob | Uint8Array<ArrayBuffer> = blob ?? decodeBase64DataUrl(dataUrl!);
+        let body: Blob | Uint8Array<ArrayBuffer>;
+        if (blob) {
+          body = blob;
+        } else {
+          const decoded = decodeDataUrlBytes(dataUrl!);
+          if (!decoded) {
+            throw new Error("Invalid data URL");
+          }
+          body = decoded.bytes;
+        }
         const rawBytes = body instanceof Blob ? body.size : body.byteLength;
         const meta = {
           type: "file" as const,
@@ -1186,6 +1234,9 @@ export class T3LiveBackend implements BackendAdapter {
       throw error;
     }
 
+    if (uploadedFileIds && pendingFileIds.length > 0) {
+      uploadedFileIds.push(...pendingFileIds);
+    }
     return ordered.filter((a) => a !== undefined);
   }
 
@@ -1473,19 +1524,33 @@ export class T3LiveBackend implements BackendAdapter {
     answers?: Record<string, string | ReadonlyArray<string>>,
     filesByQuestion?: Record<string, readonly ChatAttachmentInput[]>,
   ): Promise<void> {
+    const socket = this.requireSocket();
+    const uploadedFileIds: string[] = [];
     const attachments: [string, unknown[]][] = [];
-    for (const [id, files] of Object.entries(filesByQuestion ?? {})) {
-      if (files.length) attachments.push([id, await this.prepareOutgoingAttachments(threadId, randomId("msg"), files)]);
+    try {
+      for (const [id, files] of Object.entries(filesByQuestion ?? {})) {
+        if (files.length) {
+          attachments.push([
+            id,
+            await this.prepareOutgoingAttachments(threadId, randomId("msg"), files, uploadedFileIds),
+          ]);
+        }
+      }
+      await socket.call("orchestration.dispatchCommand", {
+        type: "runtime-request.respond",
+        commandId: randomId("cmd"),
+        threadId,
+        requestId,
+        ...(answers ? { answers } : { decision }),
+        ...(attachments.length ? { attachmentsByQuestionId: Object.fromEntries(attachments) } : {}),
+        ...(feedback ? { feedback } : {}),
+      });
+    } catch (error) {
+      for (const attachmentId of uploadedFileIds) {
+        void socket.call("attachments.delete", { attachmentId }).catch(() => {});
+      }
+      throw error;
     }
-    await this.requireSocket().call("orchestration.dispatchCommand", {
-      type: "runtime-request.respond",
-      commandId: randomId("cmd"),
-      threadId,
-      requestId,
-      ...(answers ? { answers } : { decision }),
-      ...(attachments.length ? { attachmentsByQuestionId: Object.fromEntries(attachments) } : {}),
-      ...(feedback ? { feedback } : {}),
-    });
   }
 
   async launchThread(options: LaunchThreadOptions): Promise<string> {
@@ -1715,6 +1780,7 @@ export class T3LiveBackend implements BackendAdapter {
       return await postTranscribe("/api/voice/transcribe");
     } catch (localErr) {
       // Fallback to any configured cloud speech provider on the T3 Code server
+      let lastErr: unknown = localErr;
       try {
         const keysRes = await fetch(`${this.httpBaseUrl}/api/voice/cloud/keys`, {
           headers: this.bearerToken ? { Authorization: `Bearer ${this.bearerToken}` } : {},
@@ -1722,13 +1788,16 @@ export class T3LiveBackend implements BackendAdapter {
         if (keysRes.ok) {
           const keys = (await keysRes.json()) as Record<string, boolean>;
           for (const provider of ["openai", "xai", "openrouter", "elevenlabs"] as const) {
-            if (keys[provider]) {
+            if (!keys[provider]) continue;
+            try {
               return await postTranscribe(`/api/voice/cloud/${provider}/transcribe`);
+            } catch (providerErr) {
+              lastErr = providerErr;
             }
           }
         }
       } catch {}
-      throw localErr;
+      throw lastErr;
     }
   }
 

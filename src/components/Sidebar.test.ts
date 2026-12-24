@@ -530,3 +530,60 @@ describe("SidebarThreadRowContent & SidebarRowLayoutModal", () => {
     expect(html).toContain("Done");
   });
 });
+
+describe("BUG-S05 snooze expiration using explicit nowMs", () => {
+  it("moves a snoozed thread out of the Snoozed shelf once nowMs passes snoozedUntil", () => {
+    const snoozedUntil = "2026-12-20T12:00:00.000Z";
+    const beforeMs = Date.parse("2026-12-20T11:59:30.000Z");
+    const afterMs = Date.parse("2026-12-20T12:00:30.000Z");
+    const thread = makeThread({
+      id: "t-snoozed",
+      title: "Snoozed thread",
+      snoozedUntil,
+    });
+
+    const before = buildSidebarRows(
+      [projectA],
+      [thread],
+      [],
+      "all",
+      "",
+      {},
+      "activity",
+      true,
+      false,
+      {},
+      undefined,
+      false,
+      {},
+      null,
+      true,
+      beforeMs,
+    );
+    expect(
+      before.rows.map((r) => (r.kind === "shelf" ? `shelf:${r.shelf}` : r.kind === "thread" ? `${r.section}:${r.thread.id}` : r.kind)),
+    ).toEqual(["shelf:snoozed", "snoozed:t-snoozed"]);
+
+    const after = buildSidebarRows(
+      [projectA],
+      [thread],
+      [],
+      "all",
+      "",
+      {},
+      "activity",
+      true,
+      false,
+      {},
+      undefined,
+      false,
+      {},
+      null,
+      true,
+      afterMs,
+    );
+    expect(
+      after.rows.map((r) => (r.kind === "shelf" ? `shelf:${r.shelf}` : r.kind === "thread" ? `${r.section}:${r.thread.id}` : r.kind)),
+    ).toEqual(["active:t-snoozed"]);
+  });
+});

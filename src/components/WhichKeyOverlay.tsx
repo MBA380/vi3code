@@ -13,6 +13,8 @@ export const WhichKeyOverlay: React.FC<WhichKeyOverlayProps> = ({ keyState, onKe
   return (
     <div
       data-which-key
+      role="region"
+      aria-label="Pending keybinding shortcuts"
       className="fixed bottom-10 right-4 z-40 w-[430px] max-w-[92vw] max-h-[calc(100vh-64px)] flex flex-col rounded-2xl border border-[var(--border)] bg-[var(--bg-panel)]/92 backdrop-blur-xl shadow-2xl overflow-hidden"
     >
       <div className="px-3.5 py-2.5 border-b border-[var(--border)]/80 bg-[var(--bg-sidebar)]/40 flex items-center justify-between text-xs">

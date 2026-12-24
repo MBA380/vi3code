@@ -86,4 +86,34 @@ describe("preferences", () => {
       followUpBehavior: "steer",
     });
   });
+
+  it("returns boolean | null from rawAudioChoice while preserving JSON string storage (BUG-P43)", async () => {
+    const prefs = await import("./preferences");
+    expect(prefs.rawAudioChoice()).toBeNull();
+    prefs.setRawAudio(true);
+    expect(storage.get("t3code:voice-raw-audio:v1")).toBe("true");
+    expect(prefs.rawAudioChoice()).toBe(true);
+    prefs.setRawAudio(false);
+    expect(storage.get("t3code:voice-raw-audio:v1")).toBe("false");
+    expect(prefs.rawAudioChoice()).toBe(false);
+  });
+
+  it("ignores undefined environmentId override key in projectGroupKey (BUG-P42)", async () => {
+    const prefs = await import("./preferences");
+    const project = {
+      id: "p1",
+      title: "App",
+      workspaceRoot: "/repo",
+      repositoryIdentity: { canonicalKey: "github.com/org/repo", rootPath: "/repo" },
+    };
+    const key = prefs.projectGroupKey(
+      project as never,
+      {
+        sidebarProjectGroupingMode: "repository",
+        sidebarProjectGroupingOverrides: { "undefined:/repo": "separate" },
+      },
+      undefined,
+    );
+    expect(key).toBe("repo:github.com/org/repo");
+  });
 });

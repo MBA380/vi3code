@@ -230,23 +230,32 @@ export function buildBrowserVimiumScript(token = ""): string {
     hudEl.className = "hud";
     helpEl = document.createElement("div");
     helpEl.className = "help";
-    helpEl.innerHTML = \`
-      <h4>vi3code Browser Vimium</h4>
-      <div class="help-grid">
-        <kbd>f / F</kbd><span>Link hints (click / new tab)</span>
-        <kbd>j / k / h / l</kbd><span>Scroll (supports count, e.g. 5j)</span>
-        <kbd>d / u</kbd><span>Half-page down / up</span>
-        <kbd>gg / G</kbd><span>Top / bottom of page</span>
-        <kbd>H / L</kbd><span>History back / forward</span>
-        <kbd>r / R</kbd><span>Reload / hard reload</span>
-        <kbd>gi</kbd><span>Focus first text input</span>
-        <kbd>o / t / x</kbd><span>URL bar / new tab / close tab</span>
-        <kbd>J / K / gT / gt</kbd><span>Previous / next browser tab</span>
-        <kbd>yy</kbd><span>Copy current URL</span>
-        <kbd>i / Esc</kbd><span>Pass-through mode / exit</span>
-        <kbd>Shift+Esc</kbd><span>Exit browser to vi3code</span>
-      </div>
-    \`;
+    const helpTitle = document.createElement("h4");
+    helpTitle.textContent = "vi3code Browser Vimium";
+    const helpGrid = document.createElement("div");
+    helpGrid.className = "help-grid";
+    const shortcuts = [
+      ["f / F", "Link hints (click / new tab)"],
+      ["j / k / h / l", "Scroll (supports count, e.g. 5j)"],
+      ["d / u", "Half-page down / up"],
+      ["gg / G", "Top / bottom of page"],
+      ["H / L", "History back / forward"],
+      ["r / R", "Reload / hard reload"],
+      ["gi", "Focus first text input"],
+      ["o / t / x", "URL bar / new tab / close tab"],
+      ["J / K / gT / gt", "Previous / next browser tab"],
+      ["yy", "Copy current URL"],
+      ["i / Esc", "Pass-through mode / exit"],
+      ["Shift+Esc", "Exit browser to vi3code"],
+    ];
+    for (const [keyText, descText] of shortcuts) {
+      const kbd = document.createElement("kbd");
+      kbd.textContent = keyText;
+      const desc = document.createElement("span");
+      desc.textContent = descText;
+      helpGrid.append(kbd, desc);
+    }
+    helpEl.replaceChildren(helpTitle, helpGrid);
     shadow.append(style, hintLayer, helpEl, hudEl);
     (document.documentElement || document.body).appendChild(hostEl);
   };
@@ -288,7 +297,7 @@ export function buildBrowserVimiumScript(token = ""): string {
 
   const cancelHints = () => {
     activeHints = null;
-    if (hintLayer) hintLayer.innerHTML = "";
+    if (hintLayer) hintLayer.replaceChildren();
     if (!passThrough) hideHud();
   };
 
@@ -341,9 +350,14 @@ export function buildBrowserVimiumScript(token = ""): string {
         item.badge.style.display = "none";
       } else {
         item.badge.style.display = "inline-flex";
-        item.badge.innerHTML =
-          (typed ? '<span class="matched">' + typed + "</span>" : "") +
-          item.label.slice(typed.length);
+        if (typed) {
+          const matchedSpan = document.createElement("span");
+          matchedSpan.className = "matched";
+          matchedSpan.textContent = typed;
+          item.badge.replaceChildren(matchedSpan, document.createTextNode(item.label.slice(typed.length)));
+        } else {
+          item.badge.textContent = item.label;
+        }
       }
     }
   };

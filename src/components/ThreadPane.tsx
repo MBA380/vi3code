@@ -57,7 +57,7 @@ import type { VimMode } from "../vim/types";
 import { ThreadToolbar, SidebarToggle } from "./ThreadToolbar";
 import { TranscriptFind, type FindHandle } from "./TranscriptFind";
 import { ThreadContextRail } from "./ThreadContextRail";
-import { TurnItemCard } from "./TurnItemCard";
+import { TurnItemCard, isTextEditableElement } from "./TurnItemCard";
 import { ProviderGlyph } from "./ProviderGlyph";
 import { ImageLightbox, type LightboxImage } from "./RichMarkdown";
 import { buildTranscriptRows, formatWorkDuration, type TranscriptRow, type WorkGroup } from "./transcriptRows";
@@ -119,15 +119,79 @@ function isSupportedPersistedImage(file: File): boolean {
   return PERSISTED_IMAGE_MIME_RE.test(file.type) && file.size <= MAX_PERSISTED_IMAGE_BYTES;
 }
 
-function revokeAttachmentPreview(a: { previewUrl?: string } | undefined) {
-  if (a?.previewUrl?.startsWith("blob:")) {
+const blobUrlRefCounts = new Map<string, number>();
+const draftOwnedBlobUrls = new Map<string, Set<string>>();
+
+function retainBlobUrl(url: string | undefined): void {
+  if (!url?.startsWith("blob:")) return;
+  blobUrlRefCounts.set(url, (blobUrlRefCounts.get(url) ?? 0) + 1);
+}
+
+function releaseBlobUrl(url: string | undefined): void {
+  if (!url?.startsWith("blob:")) return;
+  const count = blobUrlRefCounts.get(url);
+  if (count === undefined) {
     try {
-      URL.revokeObjectURL(a.previewUrl);
+      URL.revokeObjectURL(url);
     } catch {
       // ignore
     }
+    return;
+  }
+  if (count <= 1) {
+    blobUrlRefCounts.delete(url);
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      // ignore
+    }
+  } else {
+    blobUrlRefCounts.set(url, count - 1);
   }
 }
+
+function retainDraftBlobUrl(draftKey: string, url: string | undefined): void {
+  if (!url?.startsWith("blob:")) return;
+  let set = draftOwnedBlobUrls.get(draftKey);
+  if (!set) {
+    set = new Set();
+    draftOwnedBlobUrls.set(draftKey, set);
+  }
+  if (!set.has(url)) {
+    set.add(url);
+    retainBlobUrl(url);
+  }
+}
+
+function releaseDraftBlobUrl(draftKey: string, url: string | undefined): void {
+  if (!url?.startsWith("blob:")) return;
+  const set = draftOwnedBlobUrls.get(draftKey);
+  if (set?.delete(url)) {
+    if (set.size === 0) draftOwnedBlobUrls.delete(draftKey);
+    releaseBlobUrl(url);
+  }
+}
+
+type WaveformListener = (chunk: number[]) => void;
+
+const LiveWaveform = React.memo(function LiveWaveform({
+  subscribe,
+}: {
+  subscribe: (listener: WaveformListener) => () => void;
+}) {
+  const [levels, setLevels] = useState<number[]>(() => Array(48).fill(0));
+  useEffect(() => {
+    setLevels(Array(48).fill(0));
+    return subscribe((chunk) => {
+      setLevels((prev) => [...prev, ...chunk].slice(-48));
+    });
+  }, [subscribe]);
+  return (
+    <div className="vi-live pointer-events-auto" role="status" aria-label="Recording · Escape to discard">
+      <Wave levels={levels} />
+    </div>
+  );
+});
 
 function isVideoAttachment(a: TurnItemAttachment | ChatAttachmentInput): boolean {
   return Boolean(a.mimeType?.startsWith("video/"));
@@ -567,6 +631,7 @@ const TranscriptItemRow = React.memo(function TranscriptItemRow({
   item,
   checkpoint,
   timestampFormat,
+  nowMs,
   compact,
   selected,
   expanded,
@@ -584,6 +649,7 @@ const TranscriptItemRow = React.memo(function TranscriptItemRow({
   item: TurnItem;
   checkpoint?: import("../protocol/types").CheckpointTurnItem;
   timestampFormat?: "locale" | "12-hour" | "24-hour";
+  nowMs?: number;
   compact: boolean;
   selected: boolean;
   expanded: boolean;
@@ -596,7 +662,7 @@ const TranscriptItemRow = React.memo(function TranscriptItemRow({
   onOpenThread: (id: string, split?: boolean) => void;
   onApprove: (requestId: string, decision: import("../protocol/types").ApprovalDecision, feedback?: string) => void;
   onRollbackCheckpoint: (scopeId: string, checkpointId: string) => void;
-  onImplementPlanItem: (item: TurnItem) => void;
+  onImplementPlanItem: (item: TurnItem) => void | Promise<unknown>;
 }) {
   const handleSelect = useCallback(() => onSelectRow(rowIndex), [onSelectRow, rowIndex]);
   const handleToggleExpand = useCallback(() => onToggleExpandItem(item.id), [onToggleExpandItem, item.id]);
@@ -611,6 +677,7 @@ const TranscriptItemRow = React.memo(function TranscriptItemRow({
         item={item}
         checkpoint={checkpoint}
         timestampFormat={timestampFormat}
+        nowMs={nowMs}
         compact={compact}
         selected={selected}
         expanded={expanded}
@@ -739,18 +806,40 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
         : undefined,
     [running, activeRunWaiting, activeRunStartedAt],
   );
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => {
+      if (!document.hidden) setNowMs(Date.now());
+    }, 60_000);
+    const onVisibility = () => {
+      if (!document.hidden) setNowMs(Date.now());
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
   const rows = useMemo(
     () =>
       buildTranscriptRows(
         items,
         expandedItems,
-        Date.now(),
+        nowMs,
         pendingRequestIds,
         preferences.timestampFormat,
         activeRunContext,
       ),
-    [items, expandedItems, pendingRequestIds, preferences.timestampFormat, activeRunContext],
+    [items, expandedItems, nowMs, pendingRequestIds, preferences.timestampFormat, activeRunContext],
   );
+  const isHeroEmpty =
+    Boolean(projection) &&
+    rows.length === 0 &&
+    !execution.queuedMessages.length &&
+    !execution.pendingApprovals.length &&
+    !execution.latestRunError &&
+    !execution.latestTerminalNotice &&
+    !execution.isWaitingForBackground;
   // Keyboard actions must resolve exactly the rendered rows, including live work and the queue.
   React.useImperativeHandle(navigationRef, () => ({ rows, execution }), [rows, execution]);
   const hasActiveInterruptRequest = useMemo(
@@ -824,7 +913,7 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
       observer.disconnect();
       if (rafId !== null) cancelAnimationFrame(rafId);
     };
-  }, [thread?.id, scrollToBottom]);
+  }, [thread?.id, isHeroEmpty, scrollToBottom]);
   React.useLayoutEffect(() => {
     const el = scrollContainerRef.current;
     if (!el || !isNearBottomRef.current) return;
@@ -981,15 +1070,6 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
     thread?.updatedAt,
   ]);
 
-  const isHeroEmpty =
-    Boolean(projection) &&
-    rows.length === 0 &&
-    !execution.queuedMessages.length &&
-    !execution.pendingApprovals.length &&
-    !execution.latestRunError &&
-    !execution.latestTerminalNotice &&
-    !execution.isWaitingForBackground;
-
   const isScratch = isScratchProject(project);
   const providersForHero = useSyncExternalStore(
     workspaceStore.subscribe,
@@ -1033,10 +1113,10 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
             <p className="pb-3 text-[13px] text-[var(--text-muted)]">
               Open a new thread or jump straight into an existing one.
             </p>
-            <button className="vi-start shadow-sm" onClick={() => workspaceStore.setActiveModal("new-thread")}>
+            <button type="button" className="vi-start shadow-sm" onClick={() => workspaceStore.setActiveModal("new-thread")}>
               <SquarePen size={16} className="text-[var(--accent)]" />New thread<kbd>Space n</kbd>
             </button>
-            <button className="vi-start shadow-sm" onClick={() => workspaceStore.setActiveModal("fuzzy")}>
+            <button type="button" className="vi-start shadow-sm" onClick={() => workspaceStore.setActiveModal("fuzzy")}>
               <Search size={16} className="text-[var(--text-secondary)]" />Find a thread<kbd>Space Space</kbd>
             </button>
           </div>
@@ -1237,6 +1317,7 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
                           item={item}
                           checkpoint={row.checkpoint}
                           timestampFormat={preferences.timestampFormat}
+                          nowMs={nowMs}
                           compact={row.nested}
                           selected={isSelected}
                           expanded={itemExpanded}
@@ -1263,7 +1344,7 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
                         <div className="mt-2 flex flex-wrap gap-2 text-xs">
                           {([["accept", "Approve"], ["acceptForSession", "Allow Session"], ["decline", "Decline"]] as const)
                             .map(([decision, label]) => (
-                              <button key={decision} className={pill}
+                              <button type="button" key={decision} className={pill}
                                 onClick={() => void workspaceStore.respondToRequest(thread.id, a.requestId, decision)}>
                                 {label}
                               </button>
@@ -1300,7 +1381,7 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
                   {execution.isHeldQueue && (
                     <div className="flex items-center justify-between rounded-lg bg-[var(--amber)]/10 px-3 py-2 text-xs text-[var(--amber)]">
                       Queue paused
-                      <button className={pill} onClick={() => void workspaceStore.resumeQueue(thread.id)}>Resume</button>
+                      <button type="button" className={pill} onClick={() => void workspaceStore.resumeQueue(thread.id)}>Resume</button>
                     </div>
                   )}
                   {execution.queuedMessages.map((qm, qIdx) => {
@@ -1460,6 +1541,46 @@ const ThreadComposer = React.memo(function ThreadComposer({
     [saveDraft, readDraft],
   );
 
+  const readersRef = useRef<Map<string, FileReader>>(new Map());
+  const paneRetainedBlobUrlsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    const activeUrls = new Set<string>();
+    for (const a of attachments) {
+      if (a.previewUrl?.startsWith("blob:")) activeUrls.add(a.previewUrl);
+    }
+    const retained = paneRetainedBlobUrlsRef.current;
+    for (const url of activeUrls) {
+      if (!retained.has(url)) {
+        retainBlobUrl(url);
+        retained.add(url);
+      }
+    }
+    for (const url of Array.from(retained)) {
+      if (!activeUrls.has(url)) {
+        retained.delete(url);
+        releaseBlobUrl(url);
+      }
+    }
+  }, [attachments]);
+
+  useEffect(() => {
+    const readers = readersRef.current;
+    const retained = paneRetainedBlobUrlsRef.current;
+    return () => {
+      for (const reader of readers.values()) {
+        try {
+          reader.abort();
+        } catch {
+          // ignore
+        }
+      }
+      readers.clear();
+      for (const url of retained) releaseBlobUrl(url);
+      retained.clear();
+    };
+  }, []);
+
   const [draftLightboxIdx, setDraftLightboxIdx] = useState<number | null>(null);
   const picker = useRef<HTMLInputElement>(null);
   const [mention, setMention] = useState<{ query: string; end: number } | null>(null);
@@ -1471,9 +1592,12 @@ const ThreadComposer = React.memo(function ThreadComposer({
   }, [flow?.id, flow?.question.id]);
   const query = mention?.query;
   useEffect(() => {
-    setPaths([]);
+    if (query === undefined || !cwd) {
+      setPaths([]);
+      setIndex(0);
+      return;
+    }
     setIndex(0);
-    if (query === undefined) return;
     let liveSub = true;
     const timer = setTimeout(() => {
       void workspaceStore
@@ -1503,10 +1627,11 @@ const ThreadComposer = React.memo(function ThreadComposer({
     const match = el.value.slice(0, end).match(/(?:^|\s)@([^\s@]*)$/);
     setMention(match && end === el.selectionEnd ? { query: match[1], end } : null);
   }
-  function insert(path: string) {
-    if (!mention) return;
-    const before = draft.slice(0, mention.end - mention.query.length) + path + " ";
-    setDraft(before + draft.slice(mention.end));
+  function insert(path: string | undefined) {
+    if (!mention || !path) return;
+    const currentDraft = readDraft().draft;
+    const before = currentDraft.slice(0, mention.end - mention.query.length) + path + " ";
+    setDraft(before + currentDraft.slice(mention.end));
     setMention(null);
     requestAnimationFrame(() => {
       textareaRef.current?.focus();
@@ -1523,6 +1648,7 @@ const ThreadComposer = React.memo(function ThreadComposer({
           mimeType.startsWith("image/") || mimeType.startsWith("video/")
             ? URL.createObjectURL(file)
             : undefined;
+        if (previewUrl) retainDraftBlobUrl(draftKey, previewUrl);
         setAttachments((prev) => [
           ...prev,
           {
@@ -1546,8 +1672,12 @@ const ThreadComposer = React.memo(function ThreadComposer({
         { id, name: file.name || "image.png", mimeType, sizeBytes: file.size },
       ]);
       const reader = new FileReader();
+      readersRef.current.set(id, reader);
       // A timeout can move a still-loading answer attachment back into the thread.
       const finish = (dataUrl?: string) => {
+        if (readersRef.current.get(id) === reader) {
+          readersRef.current.delete(id);
+        }
         setReadingIds((prev) => {
           if (!prev.has(id)) return prev;
           const next = new Set(prev);
@@ -1570,6 +1700,11 @@ const ThreadComposer = React.memo(function ThreadComposer({
       };
       reader.onload = () => finish(String(reader.result));
       reader.onerror = () => finish();
+      reader.onabort = () => {
+        if (readersRef.current.get(id) === reader) {
+          readersRef.current.delete(id);
+        }
+      };
       reader.readAsDataURL(file);
     }
   }
@@ -1578,7 +1713,17 @@ const ThreadComposer = React.memo(function ThreadComposer({
     !(a.id && readingIds.has(a.id)) && Boolean(a.dataUrl || a.file || a.id);
 
   const [voiceState, setVoiceState] = useState<"idle" | "starting" | "recording" | "transcribing">("idle");
-  const [levels, setLevels] = useState<number[]>(Array(48).fill(0));
+  const voicePhaseRef = useRef<"idle" | "starting" | "recording" | "transcribing">("idle");
+  const waveformListenersRef = useRef(new Set<WaveformListener>());
+  const subscribeWaveform = useCallback((listener: WaveformListener) => {
+    waveformListenersRef.current.add(listener);
+    return () => {
+      waveformListenersRef.current.delete(listener);
+    };
+  }, []);
+  const emitWaveform = useCallback((chunk: number[]) => {
+    for (const listener of waveformListenersRef.current) listener(chunk);
+  }, []);
   const captureRaw = useRef(false);
   const requiresModifier =
     preferences.sendShortcut === "mod-enter" ||
@@ -1684,6 +1829,7 @@ const ThreadComposer = React.memo(function ThreadComposer({
       pcmRecorderRef.current = null;
       browserSpeechRef.current?.cancel();
       browserSpeechRef.current = null;
+      voicePhaseRef.current = "idle";
       setVoiceState("idle");
     }
     window.addEventListener("keydown", discard, true);
@@ -1719,15 +1865,17 @@ const ThreadComposer = React.memo(function ThreadComposer({
     providers?.find((p) => p.instanceId === providerId) ??
     providers?.find((p) => providerId && p.driverKind === providerId);
   const model = provider?.models?.find((m) => m.id === thread.modelSelection?.model);
-  const rawEnabled = model?.supportsAudioInput === true && rawAudioChoice() !== "false";
+  const rawEnabled = model?.supportsAudioInput === true && rawAudioChoice() !== false;
   const supported = provider?.supportedRuntimeModes;
   const available = supported ? modes.filter((mode) => supported.includes(mode)) : modes;
   const currentMode = available.length === 1 ? available[0] : thread.runtimeMode;
 
   const toggleVoiceDictation = async () => {
-    if (voiceState === "idle" && (!customAllowed || flow?.disabled)) return;
-    if (voiceState === "starting" || voiceState === "transcribing") return;
-    if (voiceState === "recording") {
+    const phase = voicePhaseRef.current;
+    if (phase === "idle" && (!customAllowed || flow?.disabled)) return;
+    if (phase === "starting" || phase === "transcribing") return;
+    if (phase === "recording") {
+      voicePhaseRef.current = "transcribing";
       setVoiceState("transcribing");
       try {
         if (browserSpeechRef.current) {
@@ -1758,6 +1906,7 @@ const ThreadComposer = React.memo(function ThreadComposer({
           "error",
         );
       } finally {
+        voicePhaseRef.current = "idle";
         setVoiceState("idle");
       }
       return;
@@ -1768,22 +1917,24 @@ const ThreadComposer = React.memo(function ThreadComposer({
     if (rawEnabled || currentBackend?.transcribeVoice) {
       const rec = new PcmVoiceRecorder();
       pcmRecorderRef.current = rec;
+      voicePhaseRef.current = "starting";
       setVoiceState("starting");
-      setLevels(Array(48).fill(0));
       try {
         await rec.start(
-          (chunk) => setLevels((prev) => [...prev.slice(chunk.length), ...chunk]),
+          (chunk) => emitWaveform(chunk),
           devicePreferences().voiceMicrophones?.[0]?.deviceId,
         );
         if (pcmRecorderRef.current !== rec) {
           await rec.cancel();
           return;
         }
+        voicePhaseRef.current = "recording";
         setVoiceState("recording");
         return;
       } catch (err) {
         await rec.cancel();
         pcmRecorderRef.current = null;
+        voicePhaseRef.current = "idle";
         setVoiceState("idle");
         if (rawEnabled || !isBrowserSpeechAvailable()) {
           workspaceStore.pushToast(
@@ -1799,11 +1950,13 @@ const ThreadComposer = React.memo(function ThreadComposer({
       const handle = startBrowserSpeech();
       if (handle) {
         browserSpeechRef.current = handle;
+        voicePhaseRef.current = "recording";
         setVoiceState("recording");
         return;
       }
     }
 
+    voicePhaseRef.current = "idle";
     workspaceStore.pushToast(
       "Voice dictation requires a microphone and T3 Code speech backend",
       "warning",
@@ -1870,7 +2023,7 @@ const ThreadComposer = React.memo(function ThreadComposer({
       if (scrollContainerRef.current) jumpToLatest();
       // Preserve edits made while awaiting the backend.
       if (readDraft() !== pending) return;
-      for (const a of pending.attachments) revokeAttachmentPreview(a);
+      for (const a of pending.attachments) releaseDraftBlobUrl(draftKey, a.previewUrl);
       saveDraft(emptyDraft);
       requestAnimationFrame(() => {
         const el = scrollContainerRef.current;
@@ -1930,9 +2083,26 @@ const ThreadComposer = React.memo(function ThreadComposer({
   }, [active, paneId, threadId, voiceToggleRequest]);
 
   const removeAttachment = (id?: string) => {
+    if (id) {
+      const reader = readersRef.current.get(id);
+      if (reader) {
+        readersRef.current.delete(id);
+        try {
+          reader.abort();
+        } catch {
+          // ignore
+        }
+      }
+      setReadingIds((prev) => {
+        if (!prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+    }
     setAttachments((prev) => {
       const removed = prev.find((x) => x.id === id);
-      if (removed) revokeAttachmentPreview(removed);
+      if (removed) releaseDraftBlobUrl(draftKey, removed.previewUrl);
       return prev.filter((x) => x.id !== id);
     });
   };
@@ -1945,14 +2115,11 @@ const ThreadComposer = React.memo(function ThreadComposer({
           : "absolute inset-x-0 bottom-0 z-20 pointer-events-none bg-gradient-to-t from-[var(--bg-app)] via-[var(--bg-app)]/75 to-transparent pt-8 pb-3 px-3 sm:px-4"
       }
     >
-      {voiceState === "recording" && (
-        <div className="vi-live pointer-events-auto" role="status" aria-label="Recording · Escape to discard">
-          <Wave levels={levels} />
-        </div>
-      )}
+      {voiceState === "recording" && <LiveWaveform subscribe={subscribeWaveform} />}
       {!isHero && showLatest && !mention && voiceState !== "recording" && (
         <div className="flex justify-center mb-2.5">
           <button
+            type="button"
             onClick={jumpToLatest}
             title="Jump to latest (G)"
             className="mx-auto pointer-events-auto flex items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--border)] bg-[var(--bg-elevated)]/85 backdrop-blur-md shadow-lg hover:bg-[var(--bg-hover)] text-xs py-1.5 px-3 transition-colors cursor-pointer"
@@ -2003,6 +2170,7 @@ const ThreadComposer = React.memo(function ThreadComposer({
             <div className="absolute bottom-full mb-2 z-20 w-full rounded-lg border border-[var(--border)] shadow-xl bg-[var(--bg-panel)] p-1 max-h-56 overflow-y-auto">
               {paths.map((path, i) => (
                 <button
+                  type="button"
                   key={path}
                   ref={(el) => {
                     if (i === index) el?.scrollIntoView({ block: "nearest" });
@@ -2142,9 +2310,12 @@ const ThreadComposer = React.memo(function ThreadComposer({
               workspaceStore.setActivePane(paneId);
               workspaceStore.setVimMode("INSERT");
             }}
-            onBlur={() => {
+            onBlur={(e) => {
               setMention(null);
-              if (workspaceStore.getState().vimMode === "INSERT") {
+              if (
+                workspaceStore.getState().vimMode === "INSERT" &&
+                !isTextEditableElement(e.relatedTarget)
+              ) {
                 workspaceStore.setVimMode("NORMAL");
               }
             }}
@@ -2270,6 +2441,7 @@ const ThreadComposer = React.memo(function ThreadComposer({
           )}
           <div className="vi-compose-actions">
             <button
+              type="button"
               hidden={!customAllowed}
               disabled={!!flow?.disabled}
               title="Attach files (images, video, audio, docs)"
@@ -2279,6 +2451,7 @@ const ThreadComposer = React.memo(function ThreadComposer({
               <Paperclip size={16} />
             </button>
             <button
+              type="button"
               className="vi-tool vi-model"
               title={`Model and options (Space m) · ${modelDisplay.providerLabel} · ${modelDisplay.rawModelId || modelDisplay.modelLabel}`}
               onClick={() => workspaceStore.setActiveModal("models")}
@@ -2301,6 +2474,7 @@ const ThreadComposer = React.memo(function ThreadComposer({
               <>
                 <PermissionMenu modes={available} current={currentMode} threadId={thread.id} />
                 <button
+                  type="button"
                   className="vi-tool"
                   title="Toggle plan mode (Space p)"
                   aria-pressed={thread.interactionMode === "plan"}
@@ -2317,10 +2491,11 @@ const ThreadComposer = React.memo(function ThreadComposer({
             )}
             <div className="ml-auto flex items-center gap-1.5">
               {flow && flow.index > 0 && (
-                <button className="vi-tool" disabled={questionDisabled} onClick={() => moveQuestion(-1)}>Back</button>
+                <button type="button" className="vi-tool" disabled={questionDisabled} onClick={() => moveQuestion(-1)}>Back</button>
               )}
               {running && !flow && (
                 <button
+                  type="button"
                   className="vi-tool disabled:opacity-50"
                   title={defaultSteer ? "Queue message" : "Steer current run"}
                   disabled={!canSend}
@@ -2418,7 +2593,17 @@ const ThreadComposer = React.memo(function ThreadComposer({
                   className="inline-flex items-center gap-1.5 px-3 h-8 rounded-lg bg-[var(--accent)] text-[var(--bg-status)] font-semibold disabled:text-[var(--text-muted)] disabled:bg-[var(--bg-hover)] hover:opacity-90 transition-colors cursor-pointer"
                 >
                   <Send className="w-3 h-3" />
-                  {sending ? "Sending…" : flow ? (flow.last ? "Submit" : "Next") : defaultSteer ? "Steer" : "Queue"}
+                  {sending
+                    ? "Sending…"
+                    : flow
+                      ? flow.last
+                        ? prompt?.questions.length === 1
+                          ? "Submit answer"
+                          : "Submit answers"
+                        : "Next"
+                      : defaultSteer
+                        ? "Steer"
+                        : "Queue"}
                 </button>
               )}
             </div>
@@ -2550,12 +2735,14 @@ function AttachmentThumb({
       ? attachment.path
       : undefined);
   const [resolved, setResolved] = useState<string | null | undefined>(directSrc);
+  const onResolvedRef = useRef(onResolved);
+  onResolvedRef.current = onResolved;
   const name = attachment.name || ("path" in attachment && attachment.path) || "image.png";
 
   useEffect(() => {
     if (directSrc) {
       setResolved(directSrc);
-      onResolved?.(directSrc);
+      onResolvedRef.current?.(directSrc);
       return;
     }
     if (!attachment.id) {
@@ -2577,7 +2764,7 @@ function AttachmentThumb({
         if (!live) return;
         const next = url || null;
         setResolved(next);
-        onResolved?.(next);
+        onResolvedRef.current?.(next);
       });
     return () => {
       live = false;
@@ -2604,7 +2791,7 @@ function AttachmentThumb({
             className="h-full w-full object-cover"
             onError={() => {
               setResolved(null);
-              onResolved?.(null);
+              onResolvedRef.current?.(null);
             }}
           />
         ) : (
@@ -2672,13 +2859,40 @@ const QueuedBubble = React.memo(function QueuedBubble({
   const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
   const editPickerRef = useRef<HTMLInputElement>(null);
   const editTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const editReadersRef = useRef<Map<string, FileReader>>(new Map());
+  const editBlobUrlsRef = useRef<Set<string>>(new Set());
+
+  const abortEditReaders = useCallback(() => {
+    for (const reader of editReadersRef.current.values()) {
+      try {
+        reader.abort();
+      } catch {
+        // ignore
+      }
+    }
+    editReadersRef.current.clear();
+  }, []);
+
+  const releaseAllEditBlobUrls = useCallback(() => {
+    for (const url of editBlobUrlsRef.current) releaseBlobUrl(url);
+    editBlobUrlsRef.current.clear();
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      abortEditReaders();
+      releaseAllEditBlobUrls();
+    };
+  }, [abortEditReaders, releaseAllEditBlobUrls]);
 
   const editQueuedRequest = useSyncExternalStore(
     workspaceStore.subscribe,
     () => workspaceStore.getState().editQueuedRequest,
   );
 
-  const startEditing = () => {
+  const startEditing = useCallback(() => {
+    abortEditReaders();
+    releaseAllEditBlobUrls();
     setEditDraft(qm.text);
     setEditAttachments(
       (Array.isArray(qm.attachments) ? qm.attachments : []).map((att, idx) => ({
@@ -2697,15 +2911,12 @@ const QueuedBubble = React.memo(function QueuedBubble({
         el.setSelectionRange(el.value.length, el.value.length);
       }
     });
-  };
+  }, [abortEditReaders, releaseAllEditBlobUrls, qm.text, qm.attachments, paneId, rowIndex]);
 
   const cancelEditing = () => {
-    setEditAttachments((prev) => {
-      for (const entry of prev) {
-        if ("previewUrl" in entry.attachment) revokeAttachmentPreview(entry.attachment);
-      }
-      return [];
-    });
+    abortEditReaders();
+    releaseAllEditBlobUrls();
+    setEditAttachments([]);
     setEditing(false);
     workspaceStore.setVimMode("NORMAL");
   };
@@ -2723,7 +2934,7 @@ const QueuedBubble = React.memo(function QueuedBubble({
     }
     workspaceStore.clearEditQueuedRequest(editQueuedRequest.nonce);
     startEditing();
-  }, [active, paneId, editQueuedRequest, threadId, qm.runId]);
+  }, [active, paneId, editQueuedRequest, threadId, qm.runId, startEditing]);
 
   const attachFilesToEdit = (files: File[]) => {
     for (const file of files) {
@@ -2735,6 +2946,10 @@ const QueuedBubble = React.memo(function QueuedBubble({
           mimeType.startsWith("image/") || mimeType.startsWith("video/")
             ? URL.createObjectURL(file)
             : undefined;
+        if (previewUrl) {
+          retainBlobUrl(previewUrl);
+          editBlobUrlsRef.current.add(previewUrl);
+        }
         setEditAttachments((prev) => [
           ...prev,
           {
@@ -2761,7 +2976,9 @@ const QueuedBubble = React.memo(function QueuedBubble({
         },
       ]);
       const reader = new FileReader();
+      editReadersRef.current.set(key, reader);
       reader.onload = () => {
+        if (editReadersRef.current.get(key) === reader) editReadersRef.current.delete(key);
         const dataUrl = String(reader.result);
         setEditAttachments((prev) =>
           prev.map((entry) =>
@@ -2772,17 +2989,33 @@ const QueuedBubble = React.memo(function QueuedBubble({
         );
       };
       reader.onerror = () => {
+        if (editReadersRef.current.get(key) === reader) editReadersRef.current.delete(key);
         setEditAttachments((prev) => prev.filter((entry) => entry.key !== key));
         workspaceStore.pushToast("Could not read " + file.name, "error");
+      };
+      reader.onabort = () => {
+        if (editReadersRef.current.get(key) === reader) editReadersRef.current.delete(key);
       };
       reader.readAsDataURL(file);
     }
   };
 
   const removeEditAttachment = (key: string) => {
+    const reader = editReadersRef.current.get(key);
+    if (reader) {
+      editReadersRef.current.delete(key);
+      try {
+        reader.abort();
+      } catch {
+        // ignore
+      }
+    }
     setEditAttachments((prev) => {
       const found = prev.find((x) => x.key === key);
-      if (found && "previewUrl" in found.attachment) revokeAttachmentPreview(found.attachment);
+      if (found && "previewUrl" in found.attachment) {
+        const url = found.attachment.previewUrl;
+        if (url && editBlobUrlsRef.current.delete(url)) releaseBlobUrl(url);
+      }
       return prev.filter((x) => x.key !== key);
     });
   };
@@ -2799,11 +3032,12 @@ const QueuedBubble = React.memo(function QueuedBubble({
         attachments: editAttachments.map((entry) => entry.attachment),
       });
       if (ok) {
-        for (const entry of editAttachments) {
-          if ("previewUrl" in entry.attachment) revokeAttachmentPreview(entry.attachment);
-        }
+        abortEditReaders();
+        releaseAllEditBlobUrls();
         setEditing(false);
-        workspaceStore.setVimMode("NORMAL");
+        if (document.activeElement === editTextareaRef.current) {
+          workspaceStore.setVimMode("NORMAL");
+        }
       }
     } finally {
       setSaving(false);
@@ -2935,8 +3169,11 @@ const QueuedBubble = React.memo(function QueuedBubble({
               value={editDraft}
               disabled={saving}
               onFocus={() => workspaceStore.setVimMode("INSERT")}
-              onBlur={() => {
-                if (workspaceStore.getState().vimMode === "INSERT") {
+              onBlur={(e) => {
+                if (
+                  workspaceStore.getState().vimMode === "INSERT" &&
+                  !isTextEditableElement(e.relatedTarget)
+                ) {
                   workspaceStore.setVimMode("NORMAL");
                 }
               }}

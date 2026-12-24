@@ -15,7 +15,7 @@ const LazyMcpAppCard = React.lazy(() =>
   import("./HtmlRenderCard").then((m) => ({ default: m.McpAppCard })),
 );
 import { workspaceStore } from "../state/store";
-import { formatMessageTimestamp } from "./transcriptRows";
+import { formatMessageTimestamp, isSecretRequestPending } from "./transcriptRows";
 import {
   AlertTriangle,
   Bot,
@@ -57,6 +57,7 @@ interface TurnItemCardProps {
   readonly item: TurnItem;
   readonly checkpoint?: CheckpointTurnItem;
   readonly timestampFormat?: "locale" | "12-hour" | "24-hour";
+  readonly nowMs?: number;
   readonly selected: boolean;
   readonly expanded: boolean;
   readonly compact?: boolean;
@@ -65,7 +66,7 @@ interface TurnItemCardProps {
   readonly threadId: string;
   readonly cwd: string;
   readonly onOpenThread?: (id: string, split?: boolean) => void;
-  readonly onImplementPlan?: (markdown: string) => void;
+  readonly onImplementPlan?: (markdown: string) => void | Promise<unknown>;
   readonly onRollbackCheckpoint?: (
     scopeId: string,
     checkpointId: string,
@@ -77,12 +78,43 @@ interface TurnItemCardProps {
   ) => void;
 }
 
+const NON_TEXT_INPUT_TYPES = new Set([
+  "button",
+  "checkbox",
+  "radio",
+  "range",
+  "file",
+  "submit",
+  "reset",
+  "image",
+  "hidden",
+  "color",
+]);
+
+export function isTextEditableElement(el: EventTarget | null): boolean {
+  if (!el || typeof HTMLElement === "undefined" || !(el instanceof HTMLElement)) {
+    return false;
+  }
+  if (el.isContentEditable) return true;
+  const tag = el.tagName.toLowerCase();
+  if (tag === "textarea") return true;
+  if (tag === "input") {
+    const type = ((el as HTMLInputElement).type || "text").toLowerCase();
+    return !NON_TEXT_INPUT_TYPES.has(type);
+  }
+  return false;
+}
+
 const action =
   "rounded border border-[var(--border)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] px-2 py-1 text-xs disabled:opacity-40";
 const inputProps = {
   className: action + " w-full",
   onFocus: () => workspaceStore.setVimMode("INSERT"),
-  onBlur: () => workspaceStore.setVimMode("NORMAL"),
+  onBlur: (e: React.FocusEvent<HTMLInputElement>) => {
+    if (!isTextEditableElement(e.relatedTarget)) {
+      workspaceStore.setVimMode("NORMAL");
+    }
+  },
   onKeyDown: (e: React.KeyboardEvent<HTMLInputElement>) => {
     e.stopPropagation();
     if (e.key === "Escape") e.currentTarget.blur();
@@ -117,6 +149,8 @@ function AssetImage({
 }) {
   const [url, setUrl] = React.useState<string | null>();
   const [zoom, setZoom] = React.useState(false);
+  const onResolvedRef = React.useRef(onResolved);
+  onResolvedRef.current = onResolved;
   const key = assetResourceKey(resource);
   React.useEffect(() => {
     let active = true;
@@ -128,7 +162,7 @@ function AssetImage({
         if (!active) return;
         const resolved = src || fallback || null;
         setUrl(resolved);
-        onResolved?.(resolved);
+        onResolvedRef.current?.(resolved);
       });
     return () => {
       active = false;
@@ -158,7 +192,7 @@ function AssetImage({
           onError={() => {
             const next = (url !== fallback && fallback) || null;
             setUrl(next);
-            onResolved?.(next);
+            onResolvedRef.current?.(next);
           }}
         />
       </button>
@@ -400,18 +434,18 @@ function SecretRequest({
   threadId: string;
 }) {
   const [busy, setBusy] = React.useState(false);
-  const pending = item.secretStatus === "pending" || item.status === "waiting";
+  const pending = isSecretRequestPending(item);
   const fields = item.fields?.length
     ? item.fields
     : [{ name: "secret", label: item.label }];
-  async function submit(form: HTMLFormElement, decline: boolean) {
-    if (busy || !pending) return;
-    const values = Object.fromEntries(
-      Array.from(form.querySelectorAll("input"), (input, i) => {
-        const field = fields[i];
-        return field ? [field.name, input.value] : null;
-      }).filter((entry): entry is [string, string] => entry !== null),
-    );
+  async function submit(form: HTMLFormElement | null, decline: boolean) {
+    if (!form || busy || !pending) return;
+    const formData = new FormData(form);
+    const values: Record<string, string> = {};
+    for (const field of fields) {
+      const entry = formData.get(field.name);
+      values[field.name] = typeof entry === "string" ? entry : "";
+    }
     setBusy(true);
     try {
       const ok = await workspaceStore.answerSecretRequest(
@@ -435,8 +469,10 @@ function SecretRequest({
       {pending && (
         <form
           className="space-y-2"
+          onClick={(e) => e.stopPropagation()}
           onSubmit={(e) => {
             e.preventDefault();
+            e.stopPropagation();
             void submit(e.currentTarget, false);
           }}
         >
@@ -455,6 +491,7 @@ function SecretRequest({
               {field.label || field.name}
               <input
                 {...inputProps}
+                name={field.name}
                 type="password"
                 autoComplete="off"
                 disabled={busy}
@@ -463,14 +500,17 @@ function SecretRequest({
               />
             </label>
           ))}
-          <button disabled={busy} className={action}>
+          <button type="submit" disabled={busy} className={action}>
             Save Secret
           </button>
           <button
             disabled={busy}
             type="button"
             className={action}
-            onClick={(e) => void submit(e.currentTarget.form!, true)}
+            onClick={(e) => {
+              e.stopPropagation();
+              void submit(e.currentTarget.form, true);
+            }}
           >
             Decline
           </button>
@@ -646,10 +686,39 @@ function WithRuntimeRequest({
   return <>{children(runtimeReq)}</>;
 }
 
+function formatDynamicToolTitle(item: TurnItem): string {
+  if (item.type === "dynamic_tool" && item.toolName === "schedule_task") {
+    const input = item.input;
+    const rec =
+      input && typeof input === "object" && !Array.isArray(input)
+        ? (input as Record<string, unknown>)
+        : null;
+    const args =
+      rec?.args && typeof rec.args === "object" && !Array.isArray(rec.args)
+        ? (rec.args as Record<string, unknown>)
+        : null;
+    const taskId = rec?.scheduledTaskId ?? args?.scheduledTaskId;
+    const isUpdate = typeof taskId === "string" && taskId.trim().length > 0;
+    if (isUpdate && (!item.title || /create/i.test(item.title) || item.title === "schedule_task")) {
+      return "Update scheduled task";
+    }
+    if (!item.title) {
+      return isUpdate ? "Update scheduled task" : "Create scheduled task";
+    }
+  }
+  return (
+    item.title ||
+    ("toolName" in item && typeof item.toolName === "string"
+      ? item.toolName
+      : item.type)
+  );
+}
+
 export const TurnItemCard: React.FC<TurnItemCardProps> = React.memo(function TurnItemCard({
   item,
   checkpoint,
   timestampFormat = "locale",
+  nowMs,
   selected,
   expanded,
   compact = false,
@@ -665,6 +734,8 @@ export const TurnItemCard: React.FC<TurnItemCardProps> = React.memo(function Tur
   const [live, setLive] = React.useState<string>();
   const [feedback, setFeedback] = React.useState("");
   const [confirm, setConfirm] = React.useState(false);
+  const [implementing, setImplementing] = React.useState(false);
+  const hydrateRetryAtRef = React.useRef(0);
   const running =
     item.type === "command_execution" && item.status === "running";
   const omitted =
@@ -676,16 +747,30 @@ export const TurnItemCard: React.FC<TurnItemCardProps> = React.memo(function Tur
           ? item.resultOmitted || item.promptOmitted
           : item.type === "reasoning" && item.textOmitted;
   React.useEffect(() => {
-    if (expanded && omitted)
-      void workspaceStore.hydrateTurnItem(threadId, item.id);
+    if (!expanded || !omitted) return;
+    if (Date.now() < hydrateRetryAtRef.current) return;
+    let cancelled = false;
+    void Promise.resolve(workspaceStore.hydrateTurnItem(threadId, item.id))
+      .then((res) => {
+        if (!cancelled && !res) hydrateRetryAtRef.current = Date.now() + 5000;
+      })
+      .catch(() => {
+        if (!cancelled) hydrateRetryAtRef.current = Date.now() + 5000;
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [threadId, item.id, expanded, omitted]);
   const initial = React.useRef("");
   initial.current =
     item.type === "command_execution" ? (item.output ?? "") : "";
   React.useEffect(() => {
-    if (!expanded || !running) return;
+    if (!expanded || !running) {
+      if (!running) setLive(undefined);
+      return;
+    }
     setLive(undefined);
-    return workspaceStore
+    const unsub = workspaceStore
       .getBackend()
       ?.subscribeCommandOutput(threadId, item.id, (frame) =>
         setLive((prev) =>
@@ -694,6 +779,10 @@ export const TurnItemCard: React.FC<TurnItemCardProps> = React.memo(function Tur
             : (prev ?? initial.current) + frame.text,
         ),
       );
+    return () => {
+      unsub?.();
+      setLive(undefined);
+    };
   }, [threadId, item.id, expanded, running]);
   React.useEffect(() => {
     if (confirm) {
@@ -708,7 +797,7 @@ export const TurnItemCard: React.FC<TurnItemCardProps> = React.memo(function Tur
   if (item.type === "user_message") {
     const timeText = formatMessageTimestamp(
       item.createdAt ?? item.startedAt ?? item.updatedAt,
-      Date.now(),
+      nowMs,
       timestampFormat,
     );
     const isAudioOnly =
@@ -1060,6 +1149,7 @@ export const TurnItemCard: React.FC<TurnItemCardProps> = React.memo(function Tur
                       decision === "decline";
                     return (
                       <button
+                        type="button"
                         key={i}
                         disabled={!valid}
                         className={
@@ -1068,8 +1158,9 @@ export const TurnItemCard: React.FC<TurnItemCardProps> = React.memo(function Tur
                             ? " text-[var(--red)]"
                             : " text-[var(--green)]")
                         }
-                        onClick={() => {
-                          if (valid)
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (valid) {
                             onApprove(
                               item.requestId,
                               decision,
@@ -1077,6 +1168,8 @@ export const TurnItemCard: React.FC<TurnItemCardProps> = React.memo(function Tur
                                 ? feedback.trim() || undefined
                                 : undefined,
                             );
+                            setFeedback("");
+                          }
                         }}
                       >
                         {option.label ?? decision}
@@ -1110,11 +1203,19 @@ export const TurnItemCard: React.FC<TurnItemCardProps> = React.memo(function Tur
         </RichMarkdown>
         {onImplementPlan && (
           <button
+            type="button"
             className={action + " mt-3 text-[var(--purple)]"}
-            disabled={item.streaming}
-            onClick={() => onImplementPlan(item.markdown)}
+            disabled={item.streaming || implementing}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (implementing) return;
+              setImplementing(true);
+              void Promise.resolve(onImplementPlan(item.markdown)).finally(() => {
+                setImplementing(false);
+              });
+            }}
           >
-            Implement Plan
+            {implementing ? "Implementing…" : "Implement Plan"}
           </button>
         )}
       </div>
@@ -1289,9 +1390,11 @@ export const TurnItemCard: React.FC<TurnItemCardProps> = React.memo(function Tur
         <span className="text-[var(--green)]">+{total("additions")}</span>
         <span className="text-[var(--red)]">-{total("deletions")}</span>
         <button
+          type="button"
           disabled={!onRollbackCheckpoint}
           className={action + " ml-auto text-[var(--red)]"}
-          onClick={() => {
+          onClick={(e) => {
+            e.stopPropagation();
             if (confirm)
               onRollbackCheckpoint?.(item.scopeId, item.checkpointId);
             setConfirm(!confirm);
@@ -1450,6 +1553,7 @@ export const TurnItemCard: React.FC<TurnItemCardProps> = React.memo(function Tur
       <WithRuntimeRequest threadId={threadId} requestId={requestId}>
         {(runtimeReq) => {
           const pending = runtimeReq ? runtimeReq.status === "pending" : itemPending;
+          const resumable = runtimeReq?.responseCapability?.type !== "not_resumable";
           const needsDecision =
             status === "pending" ||
             runtimeReq?.status === "pending" ||
@@ -1467,7 +1571,10 @@ export const TurnItemCard: React.FC<TurnItemCardProps> = React.memo(function Tur
                 <button
                   type="button"
                   className="break-all text-left text-[var(--accent)] underline"
-                  onClick={() => workspaceStore.openBrowserUrl(url)}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    workspaceStore.openBrowserUrl(url);
+                  }}
                 >
                   {url}
                 </button>
@@ -1477,19 +1584,30 @@ export const TurnItemCard: React.FC<TurnItemCardProps> = React.memo(function Tur
                   {failure}
                 </p>
               )}
-              {requestId && needsDecision && onApprove && (
+              {!resumable && (
+                <p className="text-[var(--text-secondary)]">
+                  Request expired / not resumable — send a follow-up message to continue
+                </p>
+              )}
+              {requestId && needsDecision && resumable && onApprove && (
                 <div className="flex gap-2">
                   <button
                     type="button"
                     className={action + " text-[var(--green)]"}
-                    onClick={() => onApprove(requestId, "accept")}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onApprove(requestId, "accept");
+                    }}
                   >
                     Approve
                   </button>
                   <button
                     type="button"
                     className={action + " text-[var(--red)]"}
-                    onClick={() => onApprove(requestId, "decline")}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onApprove(requestId, "decline");
+                    }}
                   >
                     Decline
                   </button>
@@ -1523,10 +1641,7 @@ export const TurnItemCard: React.FC<TurnItemCardProps> = React.memo(function Tur
       >
         <Wrench className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
         <span className="font-mono text-[12px] truncate">
-          {item.title ||
-            ("toolName" in item && typeof item.toolName === "string"
-              ? item.toolName
-              : item.type)}
+          {formatDynamicToolTitle(item)}
         </span>
         <span className="ml-auto flex items-center gap-1.5 font-mono text-[10px] text-[var(--text-muted)] shrink-0">
           {!compact && <span>{item.status}</span>}

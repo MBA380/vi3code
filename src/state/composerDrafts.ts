@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useSyncExternalStore } from "react";
+import { useCallback, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import type { ChatAttachmentInput, RuntimeRequestRecord } from "../protocol/types";
 import {
   buildPendingUserInputAnswers,
@@ -29,6 +29,38 @@ export function saveThreadDraft(key: string, value: ComposerDraft) {
   if (value.draft || value.attachments.length || value.sending) drafts.set(key, value);
   else drafts.delete(key);
   listeners.forEach((notify) => notify());
+}
+
+export function clearThreadDraftState(keyPrefixOrThreadId?: string): void {
+  let changed = false;
+  if (keyPrefixOrThreadId === undefined) {
+    if (drafts.size > 0) {
+      drafts.clear();
+      changed = true;
+    }
+    if (sessions.size > 0) {
+      sessions.clear();
+      changed = true;
+    }
+  } else {
+    const matches = (k: string) =>
+      k === keyPrefixOrThreadId ||
+      k.startsWith(keyPrefixOrThreadId + "::") ||
+      k.endsWith("::" + keyPrefixOrThreadId);
+    for (const k of [...drafts.keys()]) {
+      if (matches(k)) {
+        drafts.delete(k);
+        changed = true;
+      }
+    }
+    for (const k of [...sessions.keys()]) {
+      if (matches(k)) {
+        sessions.delete(k);
+        changed = true;
+      }
+    }
+  }
+  if (changed) listeners.forEach((notify) => notify());
 }
 
 type Answer = PendingUserInputDraftAnswer & { attachments?: ChatAttachmentInput[] };
@@ -81,7 +113,8 @@ export function questionFlow(key: string, prompt: PendingUserInputView) {
     options: Array.isArray(q.options) ? q.options : [],
     multiSelect: q.multiSelect ?? q.isMultiSelect ?? false,
   }));
-  const index = Math.min(session.index, questions.length - 1);
+  if (questions.length === 0) return null;
+  const index = Math.max(0, Math.min(session.index, questions.length - 1));
   const question = questions[index]!;
   const drafts = Object.fromEntries(
     questions.map((q) => {
@@ -107,7 +140,10 @@ export function questionFlow(key: string, prompt: PendingUserInputView) {
   function edit(value: Answer) {
     const latest = read();
     if (latest.sending) return;
-    update(key, id, { ...latest, answers: { ...latest.answers, [question.id]: value } });
+    update(key, id, {
+      ...latest,
+      answers: Object.assign(Object.create(null), latest.answers, { [question.id]: value }),
+    });
   }
   return {
     id,
@@ -168,10 +204,13 @@ export function useComposerDraft(
 ) {
   useLayoutEffect(() => reconcileQuestions(key, requests), [key, requests]);
   const id = prompt?.requestId;
-  useSyncExternalStore(subscribeDrafts, () =>
+  const session = useSyncExternalStore(subscribeDrafts, () =>
     id ? (sessions.get(key)?.get(id) ?? initial) : readThreadDraft(key),
   );
-  const flow = prompt ? questionFlow(key, prompt) : null;
+  const flow = useMemo(
+    () => (prompt ? questionFlow(key, prompt) : null),
+    [key, prompt, session],
+  );
   const readDraft = useCallback(() => (flow ? flow.getDraft() : readThreadDraft(key)), [flow, key]);
   const saveDraft = useCallback(
     (value: ComposerDraft) => (flow ? flow.write(value) : saveThreadDraft(key, value)),

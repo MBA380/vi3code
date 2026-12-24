@@ -43,8 +43,10 @@ export const UpdateNotification: React.FC<UpdateNotificationProps> = React.memo(
             <div className="mt-2.5 flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => onOpenRelease(update.url)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[var(--accent)] text-[#0b0e14] font-semibold hover:opacity-90 cursor-pointer"
+                onClick={() => {
+                  if (/^https:\/\//i.test(update.url)) onOpenRelease(update.url);
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[var(--accent)] text-[var(--bg-status)] font-semibold hover:opacity-90 cursor-pointer"
               >
                 <span>View Release</span>
                 <ExternalLink className="w-3 h-3" />

@@ -41,9 +41,10 @@ export function useDevicePreferences() {
 export function devicePreferences() {
   return snapshot;
 }
-export function rawAudioChoice() {
+export function rawAudioChoice(): boolean | null {
   try {
-    return localStorage.getItem(RAW);
+    const raw = localStorage.getItem(RAW);
+    return raw === "true" ? true : raw === "false" ? false : null;
   } catch {
     return null;
   }
@@ -117,7 +118,7 @@ export function projectGroupKey(
   const key = repo?.origin?.canonicalKey ?? repo?.canonicalKey;
   const path = p.workspaceRoot.replaceAll("\\", "/").replace(/\/+$/, "");
   const mode =
-    prefs.sidebarProjectGroupingOverrides?.[environmentId + ":" + path] ??
+    (environmentId ? prefs.sidebarProjectGroupingOverrides?.[environmentId + ":" + path] : undefined) ??
     prefs.sidebarProjectGroupingMode ??
     "repository";
   if (!key || mode === "separate") return "project:" + p.id;

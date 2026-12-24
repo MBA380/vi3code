@@ -561,3 +561,182 @@ describe("shared workspace display", () => {
     expect(resolveModelDisplay(null, null)).toMatchObject({ rawModelId: null, effortLabel: null });
   });
 });
+
+describe("Wave 1B store regressions", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  async function attach(store: WorkspaceStore, backend: BackendAdapter) {
+    await (store as unknown as { attachBackend: (b: BackendAdapter) => Promise<void> }).attachBackend(backend);
+  }
+
+  async function setupStore(overrides: Partial<BackendAdapter> = {}) {
+    const store = new WorkspaceStore();
+    const mock = makeBackend(overrides);
+    await attach(store, mock.backend);
+    mock.emitShell({
+      kind: "snapshot",
+      snapshot: {
+        sequence: 1,
+        projects: [{ id: "p1", title: "Proj", workspaceRoot: "/work" } as never],
+        threads: [makeThread("a"), makeThread("b"), makeThread("c")],
+        archivedThreads: [],
+      },
+    });
+    mock.emitThread("a", {
+      kind: "snapshot",
+      projection: { thread: makeThread("a"), runs: [], items: [] },
+    });
+    return { store, mock };
+  }
+
+  it("syncs latestRunId in shell threads and orders by completedAt then ordinal (BUG-P44, BUG-P45)", async () => {
+    const { store, mock } = await setupStore();
+    mock.emitThread("a", {
+      kind: "run.upserted",
+      run: {
+        id: "r1",
+        ordinal: 1,
+        status: "completed",
+        completedAt: "2026-12-22T12:05:00Z",
+      },
+    });
+    mock.emitThread("a", {
+      kind: "run.upserted",
+      run: {
+        id: "r2",
+        ordinal: 2,
+        status: "completed",
+        completedAt: "2026-12-22T12:01:00Z",
+      },
+    });
+    expect(store.getState().projections["a"]?.thread.latestRunId).toBe("r1");
+    expect(store.getThreadById("a")?.latestRunId).toBe("r1");
+    store.disconnect();
+  });
+
+  it("preserves pendingRoutePrimaryId on snapshot so archive.snapshot restores deep link (BUG-P46)", async () => {
+    const replaceState = vi.fn();
+    vi.stubGlobal("window", {
+      location: { hash: "#/split/arch-1/arch-2" },
+      history: { replaceState },
+    });
+    const store = new WorkspaceStore();
+    const mock = makeBackend();
+    await attach(store, mock.backend);
+    mock.emitShell({
+      kind: "snapshot",
+      snapshot: {
+        sequence: 1,
+        projects: [{ id: "p1", title: "Proj", workspaceRoot: "/work" } as never],
+        threads: [makeThread("a")],
+        archivedThreads: [],
+      },
+    });
+    expect(store.getState().primaryThreadId).toBe("arch-1");
+    expect(store.getState().secondaryThreadId).toBe("arch-2");
+    expect(replaceState).not.toHaveBeenCalled();
+    mock.emitShell({
+      kind: "archive.snapshot",
+      threads: [
+        makeThread("arch-1", { archivedAt: "2026-12-22T10:00:00Z" }),
+        makeThread("arch-2", { archivedAt: "2026-12-22T10:01:00Z" }),
+      ],
+    });
+    expect(store.getState().primaryThreadId).toBe("arch-1");
+    expect(store.getState().secondaryThreadId).toBe("arch-2");
+    // Once archiveSnapshotLoaded is true, a fresh snapshot without arch-1/arch-2 falls back and writes once.
+    mock.emitShell({
+      kind: "snapshot",
+      snapshot: {
+        sequence: 2,
+        projects: [{ id: "p1", title: "Proj", workspaceRoot: "/work" } as never],
+        threads: [makeThread("a")],
+        archivedThreads: [],
+      },
+    });
+    expect(store.getState().primaryThreadId).toBe("arch-1");
+    // Remove arch-1 from archivedThreads via thread.removed, then a fresh snapshot has neither.
+    mock.emitShell({ kind: "thread.removed", threadId: "arch-1", location: "archive" });
+    expect(store.getState().primaryThreadId).toBe("arch-2");
+    expect(replaceState).toHaveBeenCalledTimes(1);
+    store.disconnect();
+  });
+
+  it("guards sendMessage and launchThread against stale backend resolution (BUG-P47)", async () => {
+    let resolveSend: (() => void) | undefined;
+    let resolveLaunch: ((id: string) => void) | undefined;
+    const { store } = await setupStore({
+      sendMessage: vi.fn(() => new Promise<void>((r) => { resolveSend = r; })),
+      launchThread: vi.fn(() => new Promise<string>((r) => { resolveLaunch = r; })),
+    });
+    const sendPromise = store.sendMessage("a", "hello");
+    const launchPromise = store.launchThread({ projectId: "p1", title: "New" });
+
+    const nextMock = makeBackend();
+    await attach(store, nextMock.backend);
+    nextMock.emitShell({
+      kind: "snapshot",
+      snapshot: {
+        sequence: 1,
+        projects: [{ id: "p2", title: "Other", workspaceRoot: "/other" } as never],
+        threads: [makeThread("z")],
+        archivedThreads: [],
+      },
+    });
+
+    resolveSend?.();
+    resolveLaunch?.("stale-new-thread");
+    expect(await sendPromise).toBe(false);
+    await launchPromise;
+    expect(store.getState().primaryThreadId).toBe("z");
+    expect(store.getState().toasts).toHaveLength(0);
+    store.disconnect();
+  });
+
+  it("removes pendingRollbacks entries on thread deletion (BUG-P48)", async () => {
+    const { store, mock } = await setupStore({
+      rollbackCheckpoint: vi.fn(async () => "rb-1"),
+    });
+    await store.rollbackCheckpoint("a", "scope-1", "cp-1");
+    expect((store as unknown as { pendingRollbacks: Map<string, unknown> }).pendingRollbacks.has("rb-1")).toBe(true);
+    mock.emitShell({ kind: "thread.removed", threadId: "a", location: "active" });
+    expect((store as unknown as { pendingRollbacks: Map<string, unknown> }).pendingRollbacks.has("rb-1")).toBe(false);
+    store.disconnect();
+  });
+
+  it("reports partial failures in moveThreads via toast (BUG-P49)", async () => {
+    let call = 0;
+    const { store } = await setupStore({
+      updateThread: vi.fn(async () => {
+        call += 1;
+        if (call === 2) throw new Error("boom");
+      }),
+    });
+    await store.moveThreads({
+      threadIds: ["a", "b", "c"],
+      targetSection: "settled",
+      beforeOrderKey: null,
+      afterOrderKey: null,
+    });
+    const toasts = store.getState().toasts;
+    expect(toasts.some((t) => t.tone === "error" && t.text.includes("Moved 2 of 3 threads") && t.text.includes("boom"))).toBe(true);
+    store.disconnect();
+  });
+
+  it("clears pending toast timers on disconnect/teardown and dismissToast (BUG-P50)", async () => {
+    vi.useFakeTimers();
+    const { store } = await setupStore();
+    store.pushToast("first", "info");
+    store.pushToast("second", "info");
+    const firstId = store.getState().toasts[0]!.id;
+    store.dismissToast(firstId);
+    expect(store.getState().toasts.map((t) => t.text)).toEqual(["second"]);
+    store.disconnect();
+    expect((store as unknown as { toastTimers: Map<string, unknown> }).toastTimers.size).toBe(0);
+    vi.advanceTimersByTime(5000);
+    expect(store.getState().toasts.map((t) => t.text)).toEqual(["second"]);
+  });
+});

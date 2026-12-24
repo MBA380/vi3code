@@ -1,5 +1,5 @@
 import { inputDirection } from "../vim/navigation";
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   ArrowLeft,
@@ -99,6 +99,35 @@ const ModalDialog: React.FC<ModalDialogProps> = ({
       const help = helpBody && !event.ctrlKey && !event.metaKey && !event.altKey;
       const { key } = event;
       if (event.isComposing) return;
+      if (key === "Tab") {
+        const panel = panelRef.current;
+        if (!panel) return;
+        const focusables = Array.from(
+          panel.querySelectorAll<HTMLElement>(
+            'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          ),
+        ).filter((el) => el.getClientRects().length > 0);
+        if (focusables.length === 0) {
+          event.preventDefault();
+          panel.focus({ preventScroll: true });
+          return;
+        }
+        const first = focusables[0]!;
+        const last = focusables[focusables.length - 1]!;
+        const active = document.activeElement;
+        if (event.shiftKey) {
+          if (active === first || active === panel || !panel.contains(active)) {
+            event.preventDefault();
+            last.focus({ preventScroll: true });
+          }
+        } else {
+          if (active === last || !panel.contains(active)) {
+            event.preventDefault();
+            first.focus({ preventScroll: true });
+          }
+        }
+        return;
+      }
       const top = pendingTop && key === "g";
       pendingTop = !!help && key === "g";
       if (helpBody && event.target instanceof HTMLInputElement) {
@@ -467,22 +496,20 @@ export const ModelPickerModal: React.FC<{
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const optionsRef = useRef<HTMLDivElement | null>(null);
+  const userSwitchedTabRef = useRef(false);
 
-  const enabledProviders: ServerProviderInfo[] = (serverConfig?.providers ?? []).filter(
-    (p) => p.enabled !== false && Array.isArray(p.models) && p.models.length > 0,
+  const enabledProviders: ServerProviderInfo[] = useMemo(
+    () =>
+      (serverConfig?.providers ?? []).filter(
+        (p) => p.enabled !== false && Array.isArray(p.models) && p.models.length > 0,
+      ),
+    [serverConfig?.providers],
   );
 
-  const serverFavoriteSet = new Set(
-    (serverConfig?.favoriteModels ?? []).map((f) => JSON.stringify([f.provider, f.model])),
+  const serverFavoriteSet = useMemo(
+    () => new Set((serverConfig?.favoriteModels ?? []).map((f) => JSON.stringify([f.provider, f.model]))),
+    [serverConfig?.favoriteModels],
   );
-
-  const isFavorite = (instanceId: string, modelId: string, modelFlag?: boolean) => {
-    const key = JSON.stringify([instanceId, modelId]);
-    if (Object.prototype.hasOwnProperty.call(favoriteOverrides, key)) {
-      return Boolean(favoriteOverrides[key]);
-    }
-    return Boolean(modelFlag || serverFavoriteSet.has(key));
-  };
 
   type ModelEntry = {
     key: string;
@@ -495,49 +522,50 @@ export const ModelPickerModal: React.FC<{
     favorite: boolean;
   };
 
-  const allEntries: ModelEntry[] = [];
-  for (const p of enabledProviders) {
-    for (const m of p.models) {
-      const key = JSON.stringify([p.instanceId, m.id]);
-      const current = thread?.modelSelection;
-      const same = current?.model === m.id && (current.instanceId ?? thread?.providerInstanceId) === p.instanceId;
-      const options = same ? normalizeOptions(current?.options) : {};
-      for (const opt of m.options ?? []) {
-        const value = options[opt.id] ?? opt.currentValue ?? opt.default;
-        if (value !== undefined) options[opt.id] = value;
+  const allEntries: ModelEntry[] = useMemo(() => {
+    const entries: ModelEntry[] = [];
+    const current = thread?.modelSelection;
+    for (const p of enabledProviders) {
+      for (const m of p.models) {
+        const key = JSON.stringify([p.instanceId, m.id]);
+        const same = current?.model === m.id && (current.instanceId ?? thread?.providerInstanceId) === p.instanceId;
+        const options = same ? normalizeOptions(current?.options) : {};
+        for (const opt of m.options ?? []) {
+          const value = options[opt.id] ?? opt.currentValue ?? opt.default;
+          if (value !== undefined) options[opt.id] = value;
+        }
+        Object.assign(options, draft[key]);
+        const favorite = Object.prototype.hasOwnProperty.call(favoriteOverrides, key)
+          ? Boolean(favoriteOverrides[key])
+          : Boolean(m.favorite || serverFavoriteSet.has(key));
+        entries.push({
+          key,
+          providerId: p.instanceId,
+          driverKind: p.driverKind,
+          providerName: p.displayName ?? p.instanceId,
+          options: m.options,
+          selection: { instanceId: p.instanceId, model: m.id, options },
+          label: m.label ?? m.id,
+          favorite,
+        });
       }
-      Object.assign(options, draft[key]);
-      allEntries.push({
-        key,
-        providerId: p.instanceId,
-        driverKind: p.driverKind,
-        providerName: p.displayName ?? p.instanceId,
-        options: m.options,
-        selection: { instanceId: p.instanceId, model: m.id, options },
-        label: m.label ?? m.id,
-        favorite: isFavorite(p.instanceId, m.id, m.favorite),
-      });
     }
-  }
+    return entries;
+  }, [enabledProviders, thread?.modelSelection, thread?.providerInstanceId, draft, favoriteOverrides, serverFavoriteSet]);
 
-  const favoriteEntries = allEntries.filter((e) => e.favorite);
-  const railTabs = ["favorites", ...enabledProviders.map((p) => p.instanceId)];
+  const favoriteEntries = useMemo(() => allEntries.filter((e) => e.favorite), [allEntries]);
+  const railTabs = useMemo(
+    () => ["favorites", ...enabledProviders.map((p) => p.instanceId)],
+    [enabledProviders],
+  );
 
-  useEffect(() => {
-    if (!open) return;
-    setQuery("");
-    setDraft({});
-    setFocusPane("models");
-    setOptionCursor(0);
-    setRuntimeMenuOpen(false);
-    // Open on Favorites when the user has favorites, otherwise the current thread's provider
+  const pickInitialTabAndCursor = () => {
     const initialTab =
       favoriteEntries.length > 0
         ? "favorites"
         : enabledProviders.find(
             (p) => p.instanceId === (thread?.modelSelection?.instanceId ?? thread?.providerInstanceId),
           )?.instanceId ?? enabledProviders[0]?.instanceId ?? "favorites";
-    setActiveTab(initialTab);
     const listForInitial =
       initialTab === "favorites"
         ? favoriteEntries
@@ -547,18 +575,43 @@ export const ModelPickerModal: React.FC<{
         thread?.modelSelection?.model === e.selection.model &&
         (thread.modelSelection.instanceId ?? thread.providerInstanceId) === e.providerId,
     );
-    setCursor(currentIdx >= 0 ? currentIdx : 0);
-    setTimeout(() => inputRef.current?.focus(), 0);
+    return { initialTab, initialCursor: currentIdx >= 0 ? currentIdx : 0 };
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    userSwitchedTabRef.current = false;
+    setQuery("");
+    setDraft({});
+    setFocusPane("models");
+    setOptionCursor(0);
+    setRuntimeMenuOpen(false);
+    const { initialTab, initialCursor } = pickInitialTabAndCursor();
+    setActiveTab(initialTab);
+    setCursor(initialCursor);
+    const timer = setTimeout(() => inputRef.current?.focus(), 0);
+    return () => clearTimeout(timer);
   }, [open, thread?.id]);
 
+  useEffect(() => {
+    if (!open || !serverConfig || userSwitchedTabRef.current) return;
+    const { initialTab, initialCursor } = pickInitialTabAndCursor();
+    setActiveTab(initialTab);
+    setCursor(initialCursor);
+  }, [open, serverConfig]);
+
   const trimmed = query.trim().toLowerCase();
-  const visibleEntries = trimmed
-    ? allEntries.filter((e) =>
-        `${e.providerName} ${e.label} ${e.selection.model}`.toLowerCase().includes(trimmed),
-      )
-    : activeTab === "favorites"
-      ? favoriteEntries
-      : allEntries.filter((e) => e.providerId === activeTab);
+  const visibleEntries = useMemo(
+    () =>
+      trimmed
+        ? allEntries.filter((e) =>
+            `${e.providerName} ${e.label} ${e.selection.model}`.toLowerCase().includes(trimmed),
+          )
+        : activeTab === "favorites"
+          ? favoriteEntries
+          : allEntries.filter((e) => e.providerId === activeTab),
+    [trimmed, allEntries, activeTab, favoriteEntries],
+  );
 
   const clampedCursor = Math.min(cursor, Math.max(0, visibleEntries.length - 1));
 
@@ -604,6 +657,7 @@ export const ModelPickerModal: React.FC<{
   };
 
   const cycleRailTab = (direction: 1 | -1) => {
+    userSwitchedTabRef.current = true;
     const idx = railTabs.indexOf(activeTab);
     const next = railTabs[(((idx + direction) % railTabs.length) + railTabs.length) % railTabs.length]!;
     setQuery("");
@@ -710,6 +764,7 @@ export const ModelPickerModal: React.FC<{
             type="button"
             title="Favorites"
             onClick={() => {
+              userSwitchedTabRef.current = true;
               setActiveTab("favorites");
               setQuery("");
               setCursor(0);
@@ -740,6 +795,7 @@ export const ModelPickerModal: React.FC<{
                 type="button"
                 title={p.displayName ?? p.instanceId}
                 onClick={() => {
+                  userSwitchedTabRef.current = true;
                   setActiveTab(p.instanceId);
                   setQuery("");
                   setCursor(0);
@@ -1174,10 +1230,14 @@ export const ConnectionModal: React.FC<{
   const desktopBootstrap = detectDesktopBootstrap();
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setBusy(false);
+      return;
+    }
     const fresh = loadSavedRemoteConfig();
     setUrl(fresh.httpBaseUrl);
     setToken(fresh.token);
+    setBusy(false);
     setError(null);
   }, [open]);
 
@@ -1218,7 +1278,9 @@ export const ConnectionModal: React.FC<{
           {desktopBootstrap && (
             <button
               type="button"
+              disabled={busy}
               onClick={async () => {
+                if (busy) return;
                 setBusy(true);
                 setError(null);
                 try {
@@ -1235,7 +1297,7 @@ export const ConnectionModal: React.FC<{
                   setBusy(false);
                 }
               }}
-              className="px-2.5 py-1 rounded bg-[var(--green)] text-[#0b0e14] font-semibold cursor-pointer"
+              className="px-2.5 py-1 rounded bg-[var(--green)] text-[#0b0e14] font-semibold disabled:opacity-50 cursor-pointer"
             >
               Reconnect Desktop
             </button>
@@ -1270,11 +1332,18 @@ export const ConnectionModal: React.FC<{
           <div className="flex items-center justify-between pt-1">
             <button
               type="button"
+              disabled={busy}
               onClick={async () => {
-                await workspaceStore.connectDemo();
-                onClose();
+                if (busy) return;
+                setBusy(true);
+                try {
+                  await workspaceStore.connectDemo();
+                  onClose();
+                } finally {
+                  setBusy(false);
+                }
               }}
-              className="px-3 py-1.5 rounded border border-[var(--border)] text-[var(--amber)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              className="px-3 py-1.5 rounded border border-[var(--border)] text-[var(--amber)] hover:bg-[var(--bg-hover)] disabled:opacity-50 cursor-pointer"
             >
               Use Interactive Sandbox
             </button>
@@ -1308,30 +1377,20 @@ export const ConnectionModal: React.FC<{
   );
 };
 
-export const RenameThreadModal: React.FC<{
-  readonly open: boolean;
-  readonly thread: ThreadShell | null;
+const RenameThreadForm: React.FC<{
+  readonly thread: ThreadShell;
   readonly onClose: () => void;
-}> = ({ open, thread, onClose }) => {
-  const [title, setTitle] = useState(thread?.title ?? "");
+}> = ({ thread, onClose }) => {
+  const [title, setTitle] = useState(thread.title);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
-  const initializedForId = useRef<string | null>(null);
-
   useEffect(() => {
-    if (!open) {
-      initializedForId.current = null;
-    } else if (thread && initializedForId.current !== thread.id) {
-      initializedForId.current = thread.id;
-      setTitle(thread.title);
-      setTimeout(() => {
-        inputRef.current?.focus();
-        inputRef.current?.select();
-      }, 0);
-    }
-  }, [open, thread]);
-
-  if (!open || !thread) return null;
+    const timer = setTimeout(() => {
+      inputRef.current?.focus();
+      inputRef.current?.select();
+    }, 0);
+    return () => clearTimeout(timer);
+  }, []);
 
   return (
     <ModalShell
@@ -1374,6 +1433,15 @@ export const RenameThreadModal: React.FC<{
       </form>
     </ModalShell>
   );
+};
+
+export const RenameThreadModal: React.FC<{
+  readonly open: boolean;
+  readonly thread: ThreadShell | null;
+  readonly onClose: () => void;
+}> = ({ open, thread, onClose }) => {
+  if (!open || !thread) return null;
+  return <RenameThreadForm key={thread.id} thread={thread} onClose={onClose} />;
 };
 
 export const HelpModal: React.FC<{ readonly open: boolean; readonly onClose: () => void }> = ({
@@ -1495,19 +1563,20 @@ export const AddProjectModal: React.FC<DialogProps> = ({ open, onClose }) => {
   const nameInputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const reqSeqRef = useRef(0);
+  const openSessionRef = useRef(0);
   const skipNextDebounceRef = useRef(false);
 
-  const runBrowse = React.useCallback(async (target: string, syncInput: boolean) => {
+  const runBrowse = React.useCallback(async (target: string, syncInput: boolean): Promise<"ok" | "error" | "stale"> => {
     const seq = ++reqSeqRef.current;
     setLoading(true);
     setBrowseError(null);
     try {
       const res = await workspaceStore.browseFilesystem(target);
-      if (seq !== reqSeqRef.current) return false;
+      if (seq !== reqSeqRef.current) return "stale";
       if (!res) {
         setEntries([]);
         setBrowseError("Directory browsing is unavailable — type or paste a path above.");
-        return false;
+        return "error";
       }
       setParentPath(res.parentPath);
       setEntries(res.entries);
@@ -1517,18 +1586,19 @@ export const AddProjectModal: React.FC<DialogProps> = ({ open, onClose }) => {
         skipNextDebounceRef.current = true;
         setPath(asBrowseDir(res.parentPath));
       }
-      return true;
+      return "ok";
     } catch (err) {
-      if (seq !== reqSeqRef.current) return false;
+      if (seq !== reqSeqRef.current) return "stale";
       setEntries([]);
       setBrowseError(err instanceof Error ? err.message : "Unable to read directory");
-      return false;
+      return "error";
     } finally {
       if (seq === reqSeqRef.current) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
+    openSessionRef.current += 1;
     if (!open) {
       reqSeqRef.current++;
       return;
@@ -1546,11 +1616,11 @@ export const AddProjectModal: React.FC<DialogProps> = ({ open, onClose }) => {
 
     let active = true;
     void (async () => {
-      const ok = await runBrowse("~/", true);
+      const initialResult = await runBrowse("~/", true);
       if (!active) return;
-      if (!ok) {
-        const rootOk = await runBrowse("/", true);
-        if (active && !rootOk) {
+      if (initialResult === "error") {
+        const rootResult = await runBrowse("/", true);
+        if (active && rootResult === "error") {
           skipNextDebounceRef.current = true;
           setPath("/");
           setParentPath("/");
@@ -1561,6 +1631,7 @@ export const AddProjectModal: React.FC<DialogProps> = ({ open, onClose }) => {
 
     return () => {
       active = false;
+      openSessionRef.current += 1;
     };
   }, [open, runBrowse]);
 
@@ -1601,6 +1672,8 @@ export const AddProjectModal: React.FC<DialogProps> = ({ open, onClose }) => {
   const submitAdd = async () => {
     if (submitting) return;
     setSubmitError(null);
+    const session = openSessionRef.current;
+    const isCurrent = () => session === openSessionRef.current;
     const targetThreadId = workspaceStore.getState().modalTargetThreadId;
     if (isLocal) {
       const cleaned = cleanProjectPath(path);
@@ -1608,19 +1681,25 @@ export const AddProjectModal: React.FC<DialogProps> = ({ open, onClose }) => {
       setSubmitting(true);
       try {
         const res = await workspaceStore.addProject(cleaned, name.trim() || undefined);
+        if (!isCurrent()) return;
         if (!res.ok) {
           setSubmitError(res.error ?? "Failed to add project");
           return;
         }
         if (targetThreadId) {
-          await workspaceStore.moveThreadWorkspace(
+          const moveRes = await workspaceStore.moveThreadWorkspace(
             targetThreadId,
             res.projectId ? { type: "project", projectId: res.projectId } : { type: "project-directory", path: cleaned },
           );
+          if (!isCurrent()) return;
+          if (!moveRes.ok) {
+            setSubmitError(moveRes.error ?? "Failed to move thread to project");
+            return;
+          }
         }
         onClose();
       } finally {
-        setSubmitting(false);
+        if (isCurrent()) setSubmitting(false);
       }
     } else {
       const trimmedName = name.trim();
@@ -1628,16 +1707,22 @@ export const AddProjectModal: React.FC<DialogProps> = ({ open, onClose }) => {
       setSubmitting(true);
       try {
         const res = await workspaceStore.createNewProject(trimmedName);
+        if (!isCurrent()) return;
         if (!res.ok) {
           setSubmitError(res.error ?? "Failed to create project");
           return;
         }
         if (targetThreadId && res.projectId) {
-          await workspaceStore.moveThreadWorkspace(targetThreadId, { type: "project", projectId: res.projectId });
+          const moveRes = await workspaceStore.moveThreadWorkspace(targetThreadId, { type: "project", projectId: res.projectId });
+          if (!isCurrent()) return;
+          if (!moveRes.ok) {
+            setSubmitError(moveRes.error ?? "Failed to move thread to project");
+            return;
+          }
         }
         onClose();
       } finally {
-        setSubmitting(false);
+        if (isCurrent()) setSubmitting(false);
       }
     }
   };
@@ -1985,16 +2070,19 @@ function SearchList<T>({
   const [rows, setRows] = useState<readonly T[]>([]);
   const [cursor, setCursor] = useState(0);
   const [status, setStatus] = useState("");
+  const [loading, setLoading] = useState(false);
   const selected = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     let alive = true;
-    setRows([]);
     setCursor(0);
     if (split && !query.trim()) {
+      setRows([]);
+      setLoading(false);
       setStatus("");
       return;
     }
-    setStatus("Searching…");
+    setLoading(true);
+    setStatus("");
     const timer = setTimeout(() => {
       Promise.resolve()
         .then(() => load(query.trim()))
@@ -2002,11 +2090,15 @@ function SearchList<T>({
           if (alive) {
             const list = Array.isArray(items) ? items : [];
             setRows(list);
+            setLoading(false);
             setStatus(list.length ? "" : "No matches");
           }
         })
         .catch((err) => {
-          if (alive) setStatus(String(err));
+          if (alive) {
+            setLoading(false);
+            setStatus(err instanceof Error ? err.message : String(err));
+          }
         });
     }, 180);
     return () => {
@@ -2039,7 +2131,11 @@ function SearchList<T>({
         }}
       />
       {controls?.(query.trim())}
-      {status && <p role="status">{status}</p>}
+      {(loading || status) && (
+        <p role="status" className={loading ? "text-[var(--text-muted)]" : undefined}>
+          {loading ? "Searching…" : status}
+        </p>
+      )}
       <div className="max-h-[48vh] overflow-y-auto">
         {rows.map((item, i) => (
           <button
@@ -2116,20 +2212,24 @@ export const GitBranchModal: React.FC<DialogProps & { readonly cwd: string }> = 
     [backend, cwd],
   );
   if (!open || !backend) return null;
-  async function run(action: () => Promise<void>) {
+  const safeClose = () => {
+    if (!busy) onClose();
+  };
+  async function run(action: () => Promise<void>, successMessage: string) {
     if (busy) return;
     setBusy(true);
     try {
       await action();
+      workspaceStore.pushToast(successMessage, "success");
       if (workspaceStore.getState().activeModal === "git-branch") onClose();
     } catch (err) {
-      workspaceStore.pushToast(String(err), "error");
+      workspaceStore.pushToast(err instanceof Error ? err.message : String(err), "error");
     } finally {
       setBusy(false);
     }
   }
   return (
-    <ModalShell title="Git branches" icon={<GitBranch size={15} />} onClose={onClose}>
+    <ModalShell title="Git branches" icon={<GitBranch size={15} />} onClose={safeClose}>
       <SearchList<BranchRefInfo>
         disabled={busy}
         placeholder="Filter branches or type a new name…"
@@ -2141,17 +2241,23 @@ export const GitBranchModal: React.FC<DialogProps & { readonly cwd: string }> = 
             {b.isRemote ? " · remote" : ""}
           </span>
         )}
-        choose={(b) => (b.current ? onClose() : void run(() => backend.switchBranch(cwd, b.name)))}
+        choose={(b) =>
+          b.current ? safeClose() : void run(() => backend.switchBranch(cwd, b.name), `Switched to ${b.name}`)
+        }
         controls={(q) => (
           <div className="flex gap-2">
             <button
               className={pill}
               disabled={busy || !q}
-              onClick={() => void run(() => backend.createBranch(cwd, q))}
+              onClick={() => void run(() => backend.createBranch(cwd, q), `Created branch ${q}`)}
             >
               Create &amp; Switch Branch
             </button>
-            <button className={pill} disabled={busy} onClick={() => void run(() => backend.gitPull(cwd))}>
+            <button
+              className={pill}
+              disabled={busy}
+              onClick={() => void run(() => backend.gitPull(cwd), "Pulled latest changes")}
+            >
               Pull
             </button>
           </div>
@@ -2400,6 +2506,7 @@ export const MoveWorkspaceModal: React.FC<{
   const activeRef = useRef<HTMLButtonElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
   const customInputRef = useRef<HTMLInputElement | null>(null);
+  const openSessionRef = useRef(0);
 
   const nonScratchProjects = projects.filter((p) => !isScratchProject(p));
   const isThreadScratch = thread
@@ -2441,6 +2548,7 @@ export const MoveWorkspaceModal: React.FC<{
   ];
 
   useEffect(() => {
+    openSessionRef.current += 1;
     if (!open || !thread) return;
     setQuery("");
     setCustomOpen(false);
@@ -2448,10 +2556,19 @@ export const MoveWorkspaceModal: React.FC<{
     setFocusArea("search");
     setBusy(false);
     setError(null);
-    const firstValid = options.findIndex((opt) => !opt.isCurrent);
-    setCursor(firstValid >= 0 ? firstValid : 0);
+    const firstValidProjectIdx = nonScratchProjects.findIndex((p) => p.id !== thread.projectId);
+    const firstValid =
+      firstValidProjectIdx >= 0
+        ? firstValidProjectIdx
+        : isThreadScratch
+          ? 0
+          : nonScratchProjects.length;
+    setCursor(firstValid);
     const frame = requestAnimationFrame(() => searchRef.current?.focus({ preventScroll: true }));
-    return () => cancelAnimationFrame(frame);
+    return () => {
+      cancelAnimationFrame(frame);
+      openSessionRef.current += 1;
+    };
   }, [open, thread?.id]);
 
   const clampedCursor = Math.min(cursor, Math.max(0, options.length - 1));
@@ -2464,19 +2581,22 @@ export const MoveWorkspaceModal: React.FC<{
 
   const move = async (target: ThreadWorkspaceDestination) => {
     if (busy) return;
+    const session = openSessionRef.current;
+    const isCurrent = () => session === openSessionRef.current;
     setBusy(true);
     setError(null);
     try {
       const res = await workspaceStore.moveThreadWorkspace(thread.id, target);
+      if (!isCurrent()) return;
       if (res.ok) {
         onClose();
       } else {
         setError(res.error || "Failed to move thread workspace.");
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (isCurrent()) setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusy(false);
+      if (isCurrent()) setBusy(false);
     }
   };
 
@@ -2655,6 +2775,11 @@ export const MoveWorkspaceModal: React.FC<{
         {customOpen && (
           <form
             className="mt-2 flex items-center gap-2"
+            onBlur={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                setFocusArea("search");
+              }
+            }}
             onSubmit={(e) => {
               e.preventDefault();
               const clean = customPath.trim();
@@ -2667,7 +2792,6 @@ export const MoveWorkspaceModal: React.FC<{
               aria-label="Custom directory path"
               value={customPath}
               onFocus={() => setFocusArea("custom")}
-              onBlur={() => setFocusArea("search")}
               onChange={(e) => setCustomPath(e.target.value)}
               placeholder="/path/to/directory"
               spellCheck={false}
@@ -2690,12 +2814,14 @@ export const MoveWorkspaceModal: React.FC<{
           type="button"
           disabled={busy}
           onClick={async () => {
+            const session = openSessionRef.current;
+            const isCurrent = () => session === openSessionRef.current;
             setBusy(true);
             try {
               await workspaceStore.createProjectFromThread(thread.id);
-              onClose();
+              if (isCurrent()) onClose();
             } finally {
-              setBusy(false);
+              if (isCurrent()) setBusy(false);
             }
           }}
           className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] text-[11.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40 cursor-pointer transition-colors"

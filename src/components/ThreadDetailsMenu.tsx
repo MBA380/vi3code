@@ -15,7 +15,10 @@ import {
 export function ThreadDetailsMenu() {
   const ref = useRef<HTMLDialogElement>(null);
   const prefs = useDevicePreferences();
+  const prefsRef = useRef(prefs);
+  prefsRef.current = prefs;
   const [pending, setPending] = useState<DevicePreferences>();
+  const pendingRef = useRef<DevicePreferences>({});
   const settings = pending ?? prefs;
   const visible = visibility(settings);
   const order = blockOrder(settings.threadDetailsOrder);
@@ -25,11 +28,15 @@ export function ThreadDetailsMenu() {
   const close = () => workspaceStore.setActiveModal(null);
   function save(patch: DevicePreferences) {
     const current = ++revision.current;
-    setPending({ ...settings, ...patch });
+    pendingRef.current = { ...pendingRef.current, ...patch };
+    setPending({ ...prefsRef.current, ...pendingRef.current });
     void updatePreferences(patch)
       .catch(() => workspaceStore.pushToast("Could not save thread details", "error"))
       .finally(() => {
-        if (revision.current === current) setPending(undefined);
+        if (revision.current === current) {
+          pendingRef.current = {};
+          setPending(undefined);
+        }
       });
   }
   useLayoutEffect(() => {

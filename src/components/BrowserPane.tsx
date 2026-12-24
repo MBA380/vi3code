@@ -119,6 +119,18 @@ function report(error: unknown) {
   workspaceStore.pushToast(error instanceof Error ? error.message : String(error), "error");
 }
 
+export function isSelfOriginUrl(
+  url: string,
+  hostOrigin = typeof window !== "undefined" ? window.location.origin : "",
+): boolean {
+  if (!url || !hostOrigin || hostOrigin === "null") return false;
+  try {
+    return new URL(url).origin === hostOrigin;
+  } catch {
+    return false;
+  }
+}
+
 function address(input: string) {
   const value = input.trim();
   if (!value || value === "about:blank") return "";
@@ -632,18 +644,26 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
   }, [threadId, envKey, desktopPreview]);
 
   // A local open and its stream event may arrive in either order. Keep the mounted guest.
+  const mountedRef = useRef(true);
   useEffect(() => {
-    let disposed = false;
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  const attachedSessionsRef = useRef(new Set<string>());
+  useEffect(() => {
     for (const item of tabs) {
-      if (!item.session || item.serverTabId) continue;
+      if (!item.session || item.serverTabId || attachedSessionsRef.current.has(item.runtimeTabId)) continue;
+      const runtimeTabId = item.runtimeTabId;
+      attachedSessionsRef.current.add(runtimeTabId);
       void item.session.then(session => {
-        if (disposed) return;
+        attachedSessionsRef.current.delete(runtimeTabId);
+        if (!mountedRef.current) return;
         setTabs(items => {
-          if (!session) return items.map(t => t.runtimeTabId === item.runtimeTabId ? { ...t, session: undefined } : t);
-          const streamed = items.find(t => t.runtimeTabId !== item.runtimeTabId && t.serverTabId === session.tabId);
+          if (!session) return items.map(t => t.runtimeTabId === runtimeTabId ? { ...t, session: undefined } : t);
+          const streamed = items.find(t => t.runtimeTabId !== runtimeTabId && t.serverTabId === session.tabId);
           return items
             .filter(t => t !== streamed)
-            .map(t => t.runtimeTabId !== item.runtimeTabId ? t : {
+            .map(t => t.runtimeTabId !== runtimeTabId ? t : {
               ...t,
               serverTabId: session.tabId,
               runtime: streamed?.runtime ?? session.runtime ?? t.runtime,
@@ -658,7 +678,6 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
         });
       });
     }
-    return () => { disposed = true; };
   }, [tabs]);
 
   const update = useCallback((id: string, patch: Partial<Tab>) => {
@@ -668,10 +687,13 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
   const open = useCallback((raw = "", background = false) => {
     const url = address(raw);
     if (raw && !url) return report("Enter an HTTP or HTTPS address.");
+    if (!desktopPreview && url && isSelfOriginUrl(url)) {
+      return report("Cannot preview the vi3code host origin inside itself.");
+    }
     const next = url ? visit(makeTab(), url, threadId) : makeTab();
     setTabs(items => [...items, next]);
     if (!background) select(next.tabId);
-  }, [threadId]);
+  }, [threadId, desktopPreview]);
 
   const navigate = useCallback((raw: string): boolean => {
     const url = address(raw);
@@ -679,10 +701,14 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
       report("Enter an HTTP or HTTPS address.");
       return false;
     }
+    if (!desktopPreview && isSelfOriginUrl(url)) {
+      report("Cannot preview the vi3code host origin inside itself.");
+      return false;
+    }
     if (tab) update(tab.runtimeTabId, visit(tab, url, threadId));
     else open(url);
     return true;
-  }, [tab, threadId, update, open]);
+  }, [tab, threadId, desktopPreview, update, open]);
 
   const consumed = useRef<string | null>(null);
   useEffect(() => {
@@ -1222,9 +1248,16 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
             }
           }}
           update={update} open={open}/> :
-          <iframe key={item.revision} title={item.title || "Preview"} className="h-full w-full border-0 bg-white"
-            sandbox="allow-scripts allow-same-origin allow-forms allow-popups" src={item.url}
-            onLoad={() => update(item.runtimeTabId, { loading: false })}/>}
+          isSelfOriginUrl(item.url) ? (
+            <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center font-mono text-xs text-[var(--text-muted)]">
+              <p className="text-[var(--text-primary)]">Preview blocked</p>
+              <p>Cannot frame the vi3code host origin ({safeHost(item.url)}) inside itself. Open a different dev-server port or origin.</p>
+            </div>
+          ) : (
+            <iframe key={item.revision} title={item.title || "Preview"} className="h-full w-full border-0 bg-white"
+              sandbox="allow-scripts allow-same-origin allow-forms allow-popups" src={item.url}
+              onLoad={() => update(item.runtimeTabId, { loading: false })}/>
+          )}
       </div>)}
     </div>
   </section>;

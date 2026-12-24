@@ -18,8 +18,12 @@ export function prewarmPreviewConfig(environmentId?: string): Promise<DesktopPre
   const req = desktopPreview
     .getPreviewConfig(envKey)
     .then((cfg) => {
-      if (cfg) previewConfigValueCache.set(envKey, cfg);
-      return cfg || undefined;
+      if (cfg) {
+        previewConfigValueCache.set(envKey, cfg);
+        return cfg;
+      }
+      previewConfigPromiseCache.delete(envKey);
+      return undefined;
     })
     .catch((err) => {
       previewConfigPromiseCache.delete(envKey);

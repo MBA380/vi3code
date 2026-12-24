@@ -209,6 +209,7 @@ function UsageOverview({ backend, providers, openInstalled }: Props & { openInst
   }, [limits, backend]);
   useEffect(() => {
     setSummary(undefined);
+    setFilter("");
   }, [backend]);
   useEffect(() => {
     try {

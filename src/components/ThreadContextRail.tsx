@@ -88,8 +88,10 @@ export function selectThreadTasks(
     if (plan.status === "superseded") continue;
     if (plan.kind !== "todo_list" && !(plan.steps && plan.steps.length > 0)) continue;
     if (!plan.steps || plan.steps.length === 0) continue;
-    const planOrd = plan.runId ? (runOrdinals.get(plan.runId) ?? -1) : -1;
-    const bestOrd = latestTodoPlan?.runId ? (runOrdinals.get(latestTodoPlan.runId) ?? -1) : -1;
+    const planRunId = plan.reportedByRunId ?? plan.runId ?? "";
+    const bestRunId = latestTodoPlan ? (latestTodoPlan.reportedByRunId ?? latestTodoPlan.runId ?? "") : "";
+    const planOrd = planRunId ? (runOrdinals.get(planRunId) ?? -1) : -1;
+    const bestOrd = bestRunId ? (runOrdinals.get(bestRunId) ?? -1) : -1;
     if (!latestTodoPlan || planOrd >= bestOrd) {
       latestTodoPlan = plan;
     }
@@ -294,11 +296,35 @@ export const ThreadContextRail: React.FC<ThreadContextRailProps> = React.memo(({
   const [addingScript, setAddingScript] = useState(false);
   const [scriptName, setScriptName] = useState("");
   const [scriptCommand, setScriptCommand] = useState("");
+  const [savingScript, setSavingScript] = useState(false);
+  const savingScriptRef = useRef(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const copyTimerRef = useRef<number | undefined>(undefined);
 
   useEffect(() => {
     return () => {
       window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!addingScript) return;
+    return () => {
+      if (workspaceStore.getState().vimMode === "INSERT") {
+        workspaceStore.setVimMode("NORMAL");
+      }
+    };
+  }, [addingScript]);
+
+  useEffect(() => {
+    const tick = () => {
+      if (!document.hidden) setNowMs(Date.now());
+    };
+    const interval = window.setInterval(tick, 30_000);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", tick);
     };
   }, []);
 
@@ -343,19 +369,33 @@ export const ThreadContextRail: React.FC<ThreadContextRailProps> = React.memo(({
 
   const handleAddScript = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!project || !scriptName.trim() || !scriptCommand.trim()) return;
-    const next: ProjectScript = {
-      id: `scr-${Date.now().toString(36)}`,
-      name: scriptName.trim(),
-      command: scriptCommand.trim(),
-      icon: "play",
-      runOnWorktreeCreate: false,
-    };
-    const ok = await workspaceStore.updateProjectScripts(project.id, [...scripts, next]);
-    if (ok) {
-      setScriptName("");
-      setScriptCommand("");
-      setAddingScript(false);
+    if (savingScriptRef.current || !project || !scriptName.trim() || !scriptCommand.trim()) return;
+    savingScriptRef.current = true;
+    setSavingScript(true);
+    try {
+      const id =
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? crypto.randomUUID()
+          : `scr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      const next: ProjectScript = {
+        id,
+        name: scriptName.trim(),
+        command: scriptCommand.trim(),
+        icon: "play",
+        runOnWorktreeCreate: false,
+      };
+      const ok = await workspaceStore.updateProjectScripts(project.id, [...scripts, next]);
+      if (ok) {
+        setScriptName("");
+        setScriptCommand("");
+        setAddingScript(false);
+        if (workspaceStore.getState().vimMode === "INSERT") {
+          workspaceStore.setVimMode("NORMAL");
+        }
+      }
+    } finally {
+      savingScriptRef.current = false;
+      setSavingScript(false);
     }
   };
 
@@ -597,7 +637,7 @@ export const ThreadContextRail: React.FC<ThreadContextRailProps> = React.memo(({
               </button>
               <button
                 type="submit"
-                disabled={!scriptName.trim() || !scriptCommand.trim()}
+                disabled={savingScript || !scriptName.trim() || !scriptCommand.trim()}
                 className="px-2 py-0.5 rounded bg-[var(--accent)] text-[#0b0e14] font-semibold text-[11px] disabled:opacity-40 cursor-pointer"
               >
                 Save
@@ -1036,11 +1076,11 @@ export const ThreadContextRail: React.FC<ThreadContextRailProps> = React.memo(({
         )}
       </div>
       <div className="vi-details-body">
-        {isThreadSnoozed(thread) && (
+        {isThreadSnoozed(thread, nowMs) && (
           <div className="flex items-center gap-2 px-2 py-1.5 mb-1.5 rounded-lg border border-[var(--amber)]/35 bg-[var(--amber)]/10 text-[11.5px]">
             <Clock className="w-3.5 h-3.5 text-[var(--amber)] shrink-0" />
             <span className="text-[var(--text-primary)] truncate flex-1">
-              Snoozed · {formatSnoozeRemaining(thread.snoozedUntil!)}
+              Snoozed · {formatSnoozeRemaining(thread.snoozedUntil!, nowMs)}
             </span>
             <button
               type="button"

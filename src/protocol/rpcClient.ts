@@ -101,6 +101,8 @@ export class EffectRpcSocket {
   private lastInboundMs = 0;
   private pingSentAtMs: number | null = null;
   private closed = false;
+  private detachListeners: (() => void) | null = null;
+  private cancelPendingConnect: ((reason: string) => void) | null = null;
   private readonly onDisconnect?: (reason: string) => void;
 
   constructor(
@@ -116,20 +118,17 @@ export class EffectRpcSocket {
         reject(new Error("Socket already closed"));
         return;
       }
+      if (this.ws || this.cancelPendingConnect) {
+        this.teardownSocket("Replaced by new connection");
+      }
+
       let settled = false;
       let opened = false;
       const ws = new WebSocket(this.socketUrl);
       this.ws = ws;
 
-      const timer = setTimeout(() => {
-        if (!settled) {
-          settled = true;
-          ws.close();
-          reject(new Error("WebSocket connection timed out"));
-        }
-      }, timeoutMs);
-
-      ws.addEventListener("open", () => {
+      const onOpen = () => {
+        if (this.ws !== ws) return;
         clearTimeout(timer);
         opened = true;
         this.lastInboundMs = Date.now();
@@ -137,28 +136,36 @@ export class EffectRpcSocket {
         this.startHeartbeat();
         if (!settled) {
           settled = true;
+          this.cancelPendingConnect = null;
           resolve();
         }
-      });
+      };
 
-      ws.addEventListener("message", (event) => {
+      const onMessage = (event: MessageEvent) => {
+        if (this.ws !== ws) return;
         this.lastInboundMs = Date.now();
         this.pingSentAtMs = null;
         this.handleRawMessage(event.data);
-      });
+      };
 
-      ws.addEventListener("error", () => {
+      const onError = () => {
+        if (this.ws !== ws) return;
         if (!settled) {
           settled = true;
+          this.cancelPendingConnect = null;
           clearTimeout(timer);
           reject(new Error("WebSocket connection failed"));
         }
-      });
+      };
 
-      ws.addEventListener("close", (ev) => {
+      const onClose = (ev: CloseEvent) => {
+        if (this.ws !== ws) return;
         clearTimeout(timer);
         this.stopHeartbeat();
-        if (this.ws === ws) this.ws = null;
+        this.ws = null;
+        detach();
+        if (this.detachListeners === detach) this.detachListeners = null;
+        this.cancelPendingConnect = null;
         const reason = ev.reason || `WebSocket closed (code ${ev.code})`;
         if (!settled) {
           settled = true;
@@ -168,15 +175,58 @@ export class EffectRpcSocket {
         if (opened && !this.closed) {
           this.onDisconnect?.(reason);
         }
-      });
+      };
+
+      const detach = () => {
+        clearTimeout(timer);
+        if (typeof ws.removeEventListener === "function") {
+          ws.removeEventListener("open", onOpen);
+          ws.removeEventListener("message", onMessage);
+          ws.removeEventListener("error", onError);
+          ws.removeEventListener("close", onClose);
+        }
+      };
+      this.detachListeners = detach;
+      this.cancelPendingConnect = (reason: string) => {
+        if (!settled) {
+          settled = true;
+          reject(new Error(reason));
+        }
+      };
+
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          this.closed = true;
+          this.cancelPendingConnect = null;
+          this.stopHeartbeat();
+          detach();
+          if (this.detachListeners === detach) this.detachListeners = null;
+          if (this.ws === ws) this.ws = null;
+          try {
+            ws.close();
+          } catch {}
+          reject(new Error("WebSocket connection timed out"));
+        }
+      }, timeoutMs);
+
+      ws.addEventListener("open", onOpen);
+      ws.addEventListener("message", onMessage);
+      ws.addEventListener("error", onError);
+      ws.addEventListener("close", onClose);
     });
   }
 
-  close(): void {
-    this.closed = true;
+  private teardownSocket(reason: string): void {
     this.stopHeartbeat();
+    const cancel = this.cancelPendingConnect;
+    this.cancelPendingConnect = null;
+    const detach = this.detachListeners;
+    this.detachListeners = null;
     const ws = this.ws;
     this.ws = null;
+    detach?.();
+    cancel?.(reason);
     for (const [id, entry] of this.pending.entries()) {
       if (entry.kind === "stream" && ws && ws.readyState === WebSocket.OPEN) {
         try {
@@ -184,10 +234,40 @@ export class EffectRpcSocket {
         } catch {}
       }
     }
-    this.failAllPending(new Error("Client disconnected"));
+    this.failAllPending(new Error(reason));
     if (ws && ws.readyState <= WebSocket.OPEN) {
-      ws.close(1000, "client close");
+      try {
+        ws.close(1000, "client close");
+      } catch {}
     }
+  }
+
+  private handleFatalDisconnect(reason: string): void {
+    const wasClosed = this.closed;
+    this.closed = true;
+    this.stopHeartbeat();
+    const cancel = this.cancelPendingConnect;
+    this.cancelPendingConnect = null;
+    const detach = this.detachListeners;
+    this.detachListeners = null;
+    const ws = this.ws;
+    this.ws = null;
+    detach?.();
+    cancel?.(reason);
+    this.failAllPending(new Error(reason));
+    if (ws && ws.readyState <= WebSocket.OPEN) {
+      try {
+        ws.close(4000, reason.slice(0, 120));
+      } catch {}
+    }
+    if (!wasClosed) {
+      this.onDisconnect?.(reason);
+    }
+  }
+
+  close(): void {
+    this.closed = true;
+    this.teardownSocket("Client disconnected");
   }
 
   call<T = unknown>(tag: string, payload: Record<string, unknown> = {}): Promise<T> {
@@ -202,13 +282,17 @@ export class EffectRpcSocket {
         resolve: resolve as (value: unknown) => void,
         reject,
       });
-      this.sendRaw({
+      const sendErr = this.sendRaw({
         _tag: "Request",
         id,
         tag,
         payload,
         headers: [],
       });
+      if (sendErr) {
+        this.pending.delete(id);
+        reject(sendErr);
+      }
     });
   }
 
@@ -228,13 +312,18 @@ export class EffectRpcSocket {
       onItem: onItem as (item: unknown) => void,
       onEnd,
     });
-    this.sendRaw({
+    const sendErr = this.sendRaw({
       _tag: "Request",
       id,
       tag,
       payload,
       headers: [],
     });
+    if (sendErr) {
+      this.pending.delete(id);
+      onEnd?.(sendErr);
+      return () => {};
+    }
 
     let unsubscribed = false;
     return () => {
@@ -246,9 +335,15 @@ export class EffectRpcSocket {
     };
   }
 
-  private sendRaw(frame: Record<string, unknown>): void {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+  private sendRaw(frame: Record<string, unknown>): Error | null {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      return new Error("WebSocket is not connected");
+    }
+    try {
       this.ws.send(JSON.stringify(frame));
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err : new Error(String(err));
     }
   }
 
@@ -268,8 +363,8 @@ export class EffectRpcSocket {
       if (!frame || typeof frame !== "object") continue;
       if (frame._tag === "Pong") continue;
       if (frame._tag === "Defect") {
-        this.failAllPending(new Error(formatRpcFailure(frame.defect)));
-        continue;
+        this.handleFatalDisconnect(formatRpcFailure(frame.defect));
+        return;
       }
       if (frame._tag === "Chunk") {
         const reqId = String(frame.requestId);
@@ -331,8 +426,7 @@ export class EffectRpcSocket {
       if (!ws || ws.readyState !== WebSocket.OPEN) return;
       const now = Date.now();
       if (this.pingSentAtMs !== null && now - this.pingSentAtMs >= 20_000) {
-        this.stopHeartbeat();
-        ws.close(4000, "Heartbeat timed out");
+        this.handleFatalDisconnect("Heartbeat timed out");
         return;
       }
       const idleMs = now - this.lastInboundMs;

@@ -44,6 +44,19 @@ function frontendProof(
   );
 }
 
+function isUnsupportedAlgorithmError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const e = err as { code?: unknown; message?: unknown };
+  const msg = typeof e.message === "string" ? e.message : "";
+  return (
+    e.code === "ERR_CRYPTO_INVALID_KEYTYPE" ||
+    e.code === "ERR_INVALID_ARG_VALUE" ||
+    e.code === "ERR_CRYPTO_UNKNOWN_CIPHER" ||
+    e.code === "ERR_OSSL_EVP_UNSUPPORTED" ||
+    /ml-dsa-44|unsupported|invalid key\s*type|unknown.*algorithm|argument 'type'.*invalid/i.test(msg)
+  );
+}
+
 function worktreeKey(root: string, directory: string) {
   const { dev, ino, birthtimeMs } = NodeFS.statSync(root);
   const id = NodeCrypto.createHash("sha256")
@@ -55,10 +68,16 @@ function worktreeKey(root: string, directory: string) {
     const { privateKey } = NodeCrypto.generateKeyPairSync(
       DESKTOP_FRONTEND_KEY_TYPE as never,
     );
-    NodeFS.writeFileSync(file, privateKey.export({ format: "pem", type: "pkcs8" }), {
-      flag: "wx",
-      mode: 0o600,
-    });
+    try {
+      NodeFS.writeFileSync(file, privateKey.export({ format: "pem", type: "pkcs8" }), {
+        flag: "wx",
+        mode: 0o600,
+      });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") {
+        throw err;
+      }
+    }
   }
   const key = NodeCrypto.createPrivateKey(NodeFS.readFileSync(file));
   const publicKey = NodeCrypto.createPublicKey(key)
@@ -85,20 +104,24 @@ export function t3DesktopFrontendPlugin(
           return next();
         }
         const url = req.url ?? "/";
-        if (req.method !== "GET" || isDevProxiedPath(url.split("?")[0]!)) {
+        const pathname = url.split("?")[0]!;
+        if (req.method !== "GET" || isDevProxiedPath(pathname)) {
           res.writeHead(404).end();
           return;
         }
         try {
           identity ??= worktreeKey(server.config.root, keyDirectory);
-        } catch {
+        } catch (err) {
           // Node < 24 may lack ml-dsa-44; fall back gracefully for plain browser dev.
-          return next();
+          if (isUnsupportedAlgorithmError(err)) {
+            return next();
+          }
+          throw err;
         }
         const { key, publicKey, fingerprint } = identity;
         res.setHeader("Cache-Control", "no-store");
         res.setHeader(DESKTOP_FRONTEND_HEADER, instance);
-        if (url === DESKTOP_FRONTEND_WATCH_PATH) {
+        if (pathname === DESKTOP_FRONTEND_WATCH_PATH) {
           server.config.logger.info(`[vi3code] T3 Code Desktop fingerprint: ${fingerprint}`);
           res.setHeader(DESKTOP_FRONTEND_KEY, publicKey);
           res.setHeader(
@@ -108,11 +131,29 @@ export function t3DesktopFrontendPlugin(
           res.setHeader("Content-Type", "text/event-stream");
           res.setHeader("Cache-Control", "no-store, no-transform");
           res.write(": connected\n\n");
-          const heartbeat = setInterval(
-            () => res.write(": ping\n\n"),
-            DESKTOP_FRONTEND_HEARTBEAT_MS,
-          );
-          res.on("close", () => clearInterval(heartbeat));
+          let cleaned = false;
+          let heartbeat: ReturnType<typeof setInterval> | undefined;
+          const cleanup = () => {
+            if (cleaned) return;
+            cleaned = true;
+            if (heartbeat !== undefined) {
+              clearInterval(heartbeat);
+              heartbeat = undefined;
+            }
+          };
+          res.on("close", cleanup);
+          res.on("error", cleanup);
+          heartbeat = setInterval(() => {
+            if (res.destroyed || res.writableEnded) {
+              cleanup();
+              return;
+            }
+            try {
+              res.write(": ping\n\n");
+            } catch {
+              cleanup();
+            }
+          }, DESKTOP_FRONTEND_HEARTBEAT_MS);
           return;
         }
 
@@ -120,6 +161,7 @@ export function t3DesktopFrontendPlugin(
         let size = 0;
         const end = res.end.bind(res);
         const writeHead = res.writeHead;
+        const write = res.write;
         res.writeHead = (
           status: number,
           reason?: string | NodeHttp.OutgoingHttpHeaders | NodeHttp.OutgoingHttpHeader[],
@@ -162,10 +204,14 @@ export function t3DesktopFrontendPlugin(
             res.write(chunk, typeof encoding === "string" ? encoding : "utf8");
           }
           res.writeHead = writeHead;
+          res.write = write;
           if (size > DESKTOP_FRONTEND_MAX_BYTES) {
             chunks.length = 0;
+            chunks.push(Buffer.from("Proxied response exceeded 64 MB limit", "utf8"));
             res.statusCode = 502;
             res.removeHeader("Content-Length");
+            res.removeHeader("Content-Encoding");
+            res.setHeader("Content-Type", "text/plain; charset=utf-8");
           }
           const body = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks);
           const type = String(res.getHeader("Content-Type") ?? "");

@@ -32,6 +32,15 @@ describe("orderKeys (upstream-compatible lexicographical ordering)", () => {
     expect(tOld < mixed && mixed < "n").toBe(true);
   });
 
+  it("BUG-P33: throws RangeError for degenerate all-zero keys instead of returning a larger key", () => {
+    for (const k of ["", "0", "00", "000"]) {
+      expect(() => orderKeyBetween(null, k)).toThrow(RangeError);
+    }
+    // Non-degenerate 0-prefixed keys remain strictly ordered in [0a-z] alphabet
+    expect(orderKeyBetween(null, "0a") < "0a").toBe(true);
+    expect(orderKeyBetween(null, "00a") < "00a").toBe(true);
+  });
+
   it("supports repeated insertions at the same boundary and multi-key batches", () => {
     let hi = "n";
     for (let i = 0; i < 20; i++) {

@@ -143,7 +143,15 @@ export const App: React.FC = () => {
   React.useLayoutEffect(() => {
     const prev = previous.current;
     previous.current = { sidebarOpen, inspectorOpen, activePane, overlay };
-    if (!overlay || workspaceStore.getState() !== state) return;
+    if (!overlay) return;
+    const current = workspaceStore.getState();
+    if (
+      current.sidebarOpen !== sidebarOpen ||
+      current.inspectorOpen !== inspectorOpen ||
+      current.activePane !== activePane
+    ) {
+      return;
+    }
     if (!prev.overlay && (activePane === "primary" || activePane === "secondary")) {
       if (sidebarOpen) workspaceStore.toggleSidebar();
       if (inspectorOpen) workspaceStore.toggleInspector();
@@ -166,7 +174,7 @@ export const App: React.FC = () => {
         else workspaceStore.toggleInspector();
       }
     }
-  }, [overlay, sidebarOpen, inspectorOpen, activePane, state]);
+  }, [overlay, sidebarOpen, inspectorOpen, activePane]);
 
   const closeOverlay = useCallback(() => {
     if (sidebarOpen) workspaceStore.toggleSidebar();
@@ -248,7 +256,7 @@ export const App: React.FC = () => {
       if (event.defaultPrevented || event.isComposing || event.shiftKey || event.metaKey ||
           event.altKey === event.ctrlKey || event.getModifierState("AltGraph")) return;
       const current = workspaceStore.getState();
-      if (current.activeModal) return;
+      if (current.activeModal || current.vimMode === "COMMAND" || current.vimMode === "SEARCH") return;
       const key = event.key.toLowerCase();
       const composer = current.activePane === "primary" ? primaryComposerRef.current
         : current.activePane === "secondary" ? secondaryComposerRef.current : null;
@@ -339,6 +347,18 @@ export const App: React.FC = () => {
     if (state.connection.status !== "connected") return;
     void prewarmPreviewConfig(state.serverConfig?.environmentId).catch(() => {});
   }, [state.connection.status, state.serverConfig?.environmentId]);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const tick = () => {
+      if (!document.hidden) setNowMs(Date.now());
+    };
+    const timer = window.setInterval(tick, 30_000);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, []);
   const threadGroupsEnabled = state.serverConfig?.threadGroupsEnabled === true;
   const groupTintEnabled = prefs.sidebarThreadGroupTint === true;
   const { rows: sidebarRows, indexedThreads } = useMemo(
@@ -359,6 +379,7 @@ export const App: React.FC = () => {
         state.collapsedGroups,
         state.primaryThreadId,
         snoozedShelfOpen,
+        nowMs,
       ),
     [
       state.projects,
@@ -376,6 +397,7 @@ export const App: React.FC = () => {
       state.collapsedGroups,
       state.primaryThreadId,
       snoozedShelfOpen,
+      nowMs,
     ],
   );
 
@@ -1391,6 +1413,7 @@ export const App: React.FC = () => {
         keyState,
         {
           key: event.key,
+          code: event.code,
           ctrlKey: event.ctrlKey,
           metaKey: event.metaKey,
           altKey: event.altKey,

@@ -198,4 +198,21 @@ describe("usage indicator", () => {
     expect(usageMetrics({ ...session, resetsAt: undefined }, now, false).pace).toBeNull();
     expect(usageMetrics({ ...session, windowDurationMins: undefined }, now, false).pace).toBeNull();
   });
+
+  it("BUG-P35: filters non-string entries from modelIds", () => {
+    const providers = parseUsageProviders([
+      {
+        instanceId: "work",
+        driver: "codex",
+        usageLimits: {
+          windows: [
+            { ...session, modelIds: ["gpt-5", 123, null, "gpt-5-mini"] },
+            { ...weekly, modelIds: [42, {}] },
+          ],
+        },
+      },
+    ]);
+    expect(providers[0]?.windows[0]?.modelIds).toEqual(["gpt-5", "gpt-5-mini"]);
+    expect(providers[0]?.windows[1]?.modelIds).toBeUndefined();
+  });
 });

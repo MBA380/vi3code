@@ -83,7 +83,10 @@ export function PermissionMenu({
             }}
             onKeyDown={(e) => {
               e.stopPropagation();
-              if (e.key === "Escape") close();
+              if (e.key === "Escape") {
+                e.preventDefault();
+                close();
+              }
               const rows = Array.from(
                 e.currentTarget.querySelectorAll("button"),
               );

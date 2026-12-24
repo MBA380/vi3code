@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { deriveThreadExecution, type PendingUserInputView } from "./store";
 import {
+  clearThreadDraftState,
   emptyDraft,
   questionFlow,
   readThreadDraft,
@@ -50,7 +51,7 @@ describe("question lifecycle", () => {
     ]);
   });
   it("waits for input, preserves progress across navigation, and never submits twice", () => {
-    const read = () => questionFlow("progress", prompt);
+    const read = () => questionFlow("progress", prompt)!;
     expect(read().canAdvance).toBe(false);
     read().select(" x ");
     read().move(1);
@@ -58,7 +59,7 @@ describe("question lifecycle", () => {
     expect(read().index).toBe(1);
     expect(read().answers).toBeNull();
     read().write({ ...emptyDraft, draft: " test " });
-    expect(questionFlow("other", prompt).index).toBe(0);
+    expect(questionFlow("other", prompt)?.index).toBe(0);
     expect(read().answers).toEqual({ ["__proto__"]: " x ", two: "test" });
     const latest = read();
     expect(latest.begin()).toBe(true);
@@ -72,7 +73,7 @@ describe("question lifecycle", () => {
   });
   it.each(["expired", "cancelled"])("returns unfinished text and images exactly once after %s", (status) => {
     saveThreadDraft(status, { ...emptyDraft, draft: "ordinary message" });
-    questionFlow(status, prompt).write({ ...emptyDraft, draft: "unfinished", attachments: [file] });
+    questionFlow(status, prompt)!.write({ ...emptyDraft, draft: "unfinished", attachments: [file] });
     reconcileQuestions(status, [request]);
     expect(readThreadDraft(status).draft).toBe("ordinary message");
     for (let i = 0; i < 2; i++) reconcileQuestions(status, [{ ...request, status }]);
@@ -82,7 +83,7 @@ describe("question lifecycle", () => {
     });
   });
   it("sets displaced text and images aside instead of sending them with a selection", () => {
-    const read = () => questionFlow("files", prompt);
+    const read = () => questionFlow("files", prompt)!;
     read().write({ ...emptyDraft, draft: "notes", attachments: [file] });
     expect(read().files).toEqual({ ["__proto__"]: [file] });
     read().select("There");
@@ -91,12 +92,12 @@ describe("question lifecycle", () => {
     expect(read().selected).toEqual(["There"]);
   });
   it("blocks expired capabilities, unfinished uploads and incomplete multi-selects", () => {
-    expect(questionFlow("blocked", { ...prompt, responseCapability: "not_resumable" }).begin()).toBe(false);
+    expect(questionFlow("blocked", { ...prompt, responseCapability: "not_resumable" })?.begin()).toBe(false);
     const read = () =>
       questionFlow("multi", {
         ...prompt,
         questions: [{ ...question, multiSelect: true, minSelections: 2, required: true }],
-      });
+      })!;
     read().select("There");
     expect(read().canAdvance).toBe(false);
     read().select(" x ");
@@ -106,12 +107,53 @@ describe("question lifecycle", () => {
   });
 
   it("reads latest session state inside select and refuses selection while sending", () => {
-    const flow = questionFlow("stale-select", prompt);
+    const flow = questionFlow("stale-select", prompt)!;
     flow.write({ ...emptyDraft, draft: "typed after flow created" });
     // Calling select on the earlier `flow` handle restores the latest typed text.
     expect(flow.select("There")).toBe(true);
     expect(readThreadDraft("stale-select").draft).toBe("typed after flow created");
-    expect(questionFlow("stale-select", prompt).begin()).toBe(true);
+    expect(questionFlow("stale-select", prompt)?.begin()).toBe(true);
     expect(flow.select(" x ")).toBe(false);
+  });
+
+  it("returns null for empty questions array (BUG-P40)", () => {
+    expect(questionFlow("empty-q", { ...prompt, questions: [] })).toBeNull();
+  });
+
+  it("handles prototype-named question ids safely after editing (BUG-P41)", () => {
+    const protoPrompt: PendingUserInputView = {
+      ...prompt,
+      requestId: "r-proto",
+      questions: [
+        { id: "toString", question: "Name?", options: [] },
+        { id: "constructor", question: "Other?", options: [] },
+      ],
+    };
+    const flow = questionFlow("proto-key", protoPrompt)!;
+    flow.write({ ...emptyDraft, draft: "hello" });
+    const after = questionFlow("proto-key", protoPrompt)!;
+    // Editing "toString" must not populate "constructor" via prototype inheritance.
+    expect(after.answers).toBeNull();
+    expect(after.getDraft().draft).toBe("hello");
+    after.move(1);
+    const second = questionFlow("proto-key", protoPrompt)!;
+    expect(second.getDraft().draft).toBe("");
+    second.write({ ...emptyDraft, draft: "world" });
+    expect(questionFlow("proto-key", protoPrompt)!.answers).toEqual({
+      toString: "hello",
+      constructor: "world",
+    });
+  });
+
+  it("clears thread drafts and question sessions via clearThreadDraftState (IMP-P07)", () => {
+    saveThreadDraft("env1::t1", { ...emptyDraft, draft: "hello t1" });
+    saveThreadDraft("env1::t2", { ...emptyDraft, draft: "hello t2" });
+    questionFlow("env1::t1", prompt)!.write({ ...emptyDraft, draft: "q t1" });
+    clearThreadDraftState("t1");
+    expect(readThreadDraft("env1::t1").draft).toBe("");
+    expect(readThreadDraft("env1::t2").draft).toBe("hello t2");
+    expect(questionFlow("env1::t1", prompt)!.getDraft().draft).toBe("");
+    clearThreadDraftState();
+    expect(readThreadDraft("env1::t2").draft).toBe("");
   });
 });

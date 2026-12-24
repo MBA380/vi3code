@@ -138,4 +138,44 @@ describe("checkForUpdate", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("BUG-P30: expires cached result when system clock moves backward", async () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => { store.set(k, v); },
+      removeItem: (k: string) => { store.delete(k); },
+    });
+    try {
+      const fetchMock = vi.fn().mockImplementation(async () =>
+        new Response(JSON.stringify({ tag_name: "v0.2.0" }), { status: 200 }),
+      );
+      await checkForUpdate({ currentVersion: "0.1.0", repo: "org/repo-a", fetchImpl: fetchMock, now: 10_000 });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      // Clock rollback: now < checkedAt must bypass cache
+      await checkForUpdate({ currentVersion: "0.1.0", repo: "org/repo-a", fetchImpl: fetchMock, now: 5_000 });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("BUG-P31: returns error for non-semver release tags and rejects empty prerelease identifiers", () => {
+    const nightly = parseReleasePayload({ tag_name: "nightly" }, "0.1.0");
+    expect(nightly.status).toBe("error");
+    const emptyPre = parseReleasePayload({ tag_name: "1.0.0-alpha..1" }, "0.1.0");
+    expect(emptyPre.status).toBe("error");
+    expect(compareSemver("1.0.0-alpha..1", "1.0.0")).toBe(0);
+  });
+
+  it("BUG-P32: rejects invalid repository names before calling fetch", async () => {
+    const fetchMock = vi.fn();
+    const res = await checkForUpdate({
+      repo: "invalid/repo/extra?x=1",
+      force: true,
+      fetchImpl: fetchMock,
+    });
+    expect(res.status).toBe("error");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });

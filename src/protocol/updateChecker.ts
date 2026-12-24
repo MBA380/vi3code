@@ -54,7 +54,11 @@ function parseSemver(raw: string): ParsedSemver | null {
   const minor = Number(match[2] ?? "0");
   const patch = Number(match[3] ?? "0");
   if (!Number.isFinite(major) || !Number.isFinite(minor) || !Number.isFinite(patch)) return null;
-  const prerelease = match[4] ? match[4].split(".").filter(Boolean) : [];
+  let prerelease: string[] = [];
+  if (match[4] !== undefined) {
+    prerelease = match[4].split(".");
+    if (prerelease.some((id) => id.length === 0)) return null;
+  }
   return { core: [major, minor, patch], prerelease };
 }
 
@@ -129,6 +133,9 @@ export function parseReleasePayload(
 
   const normalizedCurrent = normalizeVersion(currentVersion);
   const latestVersion = normalizeVersion(tagName);
+  if (!parseSemver(latestVersion)) {
+    return { status: "error", message: `Invalid release version tag: ${tagName}` };
+  }
   if (compareSemver(latestVersion, normalizedCurrent) <= 0) {
     return { status: "up-to-date", currentVersion: normalizedCurrent, latestVersion };
   }
@@ -202,6 +209,7 @@ function readCachedCheck(currentVersion: string, repo: string, now: number): Upd
       typeof parsed.checkedAt !== "number" ||
       parsed.currentVersion !== normalizeVersion(currentVersion) ||
       parsed.repo !== repo ||
+      now < parsed.checkedAt ||
       now - parsed.checkedAt > UPDATE_CHECK_TTL_MS ||
       parsed.result?.status === "error"
     ) {
@@ -243,6 +251,10 @@ export async function checkForUpdate(
   const currentVersion = normalizeVersion(options.currentVersion ?? getAppVersion());
   const repo = options.repo ?? getUpdateRepo();
   const now = options.now ?? Date.now();
+
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) {
+    return { status: "error", message: `Invalid repository name: ${repo}` };
+  }
 
   if (!options.force) {
     const cached = readCachedCheck(currentVersion, repo, now);

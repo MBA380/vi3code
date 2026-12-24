@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   ArrowDownToLine,
   ChevronRight,
@@ -276,15 +276,34 @@ export function GitActions({ cwd, threadId }: { cwd: string; threadId: string })
   const [busy, setBusy] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [message, setMessage] = useState("");
+  const mountedRef = useRef(true);
+  const latestRef = useRef({ cwd, threadId });
+  latestRef.current = { cwd, threadId };
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    setBusy(false);
+  }, [cwd, threadId]);
   const run = async (action: "pull" | "commit" | "commit_push" | "commit_push_pr") => {
     const backend = workspaceStore.getBackend();
     if (!backend || busy) return;
+    const captured = { cwd, threadId };
+    const isSame = () =>
+      mountedRef.current &&
+      latestRef.current.cwd === captured.cwd &&
+      latestRef.current.threadId === captured.threadId;
     setBusy(true);
     try {
-      if (action === "pull") await backend.gitPull(cwd);
-      else await backend.gitRunAction(cwd, action, message.trim() || undefined, threadId);
-      setMessage("");
-      setExpanded(false);
+      if (action === "pull") await backend.gitPull(captured.cwd);
+      else await backend.gitRunAction(captured.cwd, action, message.trim() || undefined, captured.threadId);
+      if (isSame()) {
+        setMessage("");
+        setExpanded(false);
+      }
       workspaceStore.pushToast(
         action === "pull" ? "Pulled latest changes" : "Git action complete",
         "success",
@@ -292,7 +311,7 @@ export function GitActions({ cwd, threadId }: { cwd: string; threadId: string })
     } catch (err) {
       report(err);
     } finally {
-      setBusy(false);
+      if (isSame()) setBusy(false);
     }
   };
   return (
@@ -435,7 +454,7 @@ export function Servers({ threadId }: { threadId: string }) {
 export function Automations({ threadId }: { threadId: string }) {
   const backend = useConnectedBackend();
   const [tasks, setTasks] = useState<Automation[]>([]);
-  const [busy, setBusy] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
   useEffect(() => {
     setTasks([]);
     return backend?.subscribeAutomations?.((list) =>
@@ -444,15 +463,15 @@ export function Automations({ threadId }: { threadId: string }) {
   }, [backend, threadId]);
   if (!tasks.length) return null;
   const run = async (id: string, action: "run" | "pause" | "resume") => {
-    if (!backend?.changeAutomation || busy) return;
-    setBusy(true);
+    if (!backend?.changeAutomation || busyId !== null) return;
+    setBusyId(id);
     try {
       await backend.changeAutomation(id, action);
       workspaceStore.pushToast(action === "run" ? "Run requested" : "Schedule updated", "success");
     } catch (err) {
       report(err);
     } finally {
-      setBusy(false);
+      setBusyId((cur) => (cur === id ? null : cur));
     }
   };
   return (
@@ -481,7 +500,7 @@ export function Automations({ threadId }: { threadId: string }) {
           {t.schedule?.type !== "webhook" && (
             <button
               className="vi-tool"
-              disabled={busy || !!t.blockedByPolicy || t.lastRunStatus === "running"}
+              disabled={busyId === t.id || !!t.blockedByPolicy || t.lastRunStatus === "running"}
               title="Run now"
               onClick={() => void run(t.id, "run")}
             >
@@ -490,7 +509,7 @@ export function Automations({ threadId }: { threadId: string }) {
           )}
           <button
             className="vi-tool"
-            disabled={busy}
+            disabled={busyId === t.id}
             title={t.enabled ? "Pause" : "Resume"}
             onClick={() => void run(t.id, t.enabled ? "pause" : "resume")}
           >

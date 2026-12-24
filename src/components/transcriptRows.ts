@@ -44,14 +44,29 @@ export type TranscriptRow =
       readonly checkpoint?: CheckpointTurnItem;
     };
 
+const INTERACTIVE_REQUEST_KINDS = new Set<TurnItem["type"]>([
+  "approval_request",
+  "user_input_request",
+  "feedback_request",
+  "secret_request",
+  "link_request",
+  "handoff_request",
+]);
+
+export function isSecretRequestPending(
+  item: Pick<Extract<TurnItem, { type: "secret_request" }>, "status" | "secretStatus">,
+): boolean {
+  return (
+    item.status === "waiting" ||
+    item.status === "running" ||
+    item.secretStatus === "pending" ||
+    item.secretStatus === "waiting"
+  );
+}
+
 function isPendingInteractive(item: TurnItem): boolean {
   if (item.type === "secret_request") {
-    return (
-      item.status === "waiting" ||
-      item.status === "running" ||
-      item.secretStatus === "pending" ||
-      item.secretStatus === "waiting"
-    );
+    return isSecretRequestPending(item);
   }
   return item.status === "waiting" || item.status === "running";
 }
@@ -266,7 +281,7 @@ function buildWorkGroup(
   const hasRunningItem = groupItems.some(
     (item) =>
       // Grouped requests have resolved even if their item status is stale.
-      (item.status === "running" && item.type !== "approval_request" && item.type !== "user_input_request") ||
+      (item.status === "running" && !INTERACTIVE_REQUEST_KINDS.has(item.type)) ||
       ("streaming" in item && Boolean(item.streaming)),
   );
   const isLiveTail = Boolean(activeRun?.running && !activeRun.waiting && followingStandalone === null);
@@ -392,12 +407,21 @@ export function buildTranscriptRows(
     }
 
     // Trailing/standalone checkpoint-only runs are turn metadata (not a "Continued · 1 step" workgroup).
-    // Attach the latest checkpoint to the preceding assistant message so rollback remains available on hover.
+    // Attach the latest checkpoint to the preceding rollback-capable row so rollback remains available,
+    // or emit a standalone checkpoint row when no preceding row can host it.
     if (groupItems.every((it): it is CheckpointTurnItem => it.type === "checkpoint")) {
       const latestCp = groupItems[groupItems.length - 1]!;
       const prevRow = rows[rows.length - 1];
-      if (prevRow && prevRow.kind === "item" && prevRow.item.type === "assistant_message") {
+      if (
+        prevRow &&
+        prevRow.kind === "item" &&
+        (prevRow.item.type === "assistant_message" ||
+          prevRow.item.type === "proposed_plan" ||
+          prevRow.item.type === "error")
+      ) {
         rows[rows.length - 1] = { ...prevRow, checkpoint: latestCp };
+      } else {
+        rows.push({ kind: "item", id: latestCp.id, item: latestCp, nested: false });
       }
       continue;
     }
@@ -462,27 +486,47 @@ export function buildTranscriptRows(
 }
 
 /** Collects every foldable key (both workgroup headers and individual turn items) for zR / zM. */
-export function collectFoldableIds(items: ReadonlyArray<TurnItem>): ReadonlyArray<string> {
+export function collectFoldableIds(
+  items: ReadonlyArray<TurnItem>,
+  pendingRequestIds?: ReadonlySet<string>,
+): ReadonlyArray<string> {
   const ids: string[] = [];
   let i = 0;
+  let lastStandaloneType: TurnItem["type"] | null = null;
   while (i < items.length) {
     const item = items[i]!;
-    if (!isWorkLogItem(item)) {
+    if (item.type === "user_input_request" && pendingRequestIds?.has(item.requestId)) {
+      i += 1;
+      continue;
+    }
+    if (!isWorkLogItem(item, pendingRequestIds)) {
       ids.push(item.id);
+      lastStandaloneType = item.type;
       i += 1;
       continue;
     }
     const groupItems: TurnItem[] = [item];
     i += 1;
-    while (i < items.length && isWorkLogItem(items[i]!)) {
+    while (i < items.length && isWorkLogItem(items[i]!, pendingRequestIds)) {
       groupItems.push(items[i]!);
       i += 1;
     }
-    if (groupItems.every((it) => it.type === "checkpoint")) continue;
+    if (groupItems.every((it) => it.type === "checkpoint")) {
+      if (
+        lastStandaloneType !== "assistant_message" &&
+        lastStandaloneType !== "proposed_plan" &&
+        lastStandaloneType !== "error"
+      ) {
+        ids.push(groupItems[groupItems.length - 1]!.id);
+        lastStandaloneType = "checkpoint";
+      }
+      continue;
+    }
     ids.push(`workgroup:${groupItems[0]!.id}`);
     for (const child of groupItems) {
       ids.push(child.id);
     }
+    lastStandaloneType = null;
   }
   return ids;
 }

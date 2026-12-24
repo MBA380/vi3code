@@ -134,8 +134,8 @@ export function parseSidebarRowToken(raw: string): SidebarRowLayoutToken | null 
   if (!trimmed) return null;
   if (trimmed === "spacer") return { id: "spacer" };
   const colonIdx = trimmed.indexOf(":");
-  const id = colonIdx >= 0 ? trimmed.slice(0, colonIdx) : trimmed;
-  const rawForm = colonIdx >= 0 ? trimmed.slice(colonIdx + 1) : undefined;
+  const id = (colonIdx >= 0 ? trimmed.slice(0, colonIdx) : trimmed).trim();
+  const rawForm = colonIdx >= 0 ? trimmed.slice(colonIdx + 1).trim() : undefined;
   if (!VALID_ITEM_IDS.has(id)) return null;
   const itemId = id as SidebarRowItemId;
   const form = normalizeForm(itemId, rawForm);
@@ -291,6 +291,13 @@ export function moveSidebarRowToken(
 
   if (token.id !== "spacer" && toZone === "hidden" && !SIDEBAR_ROW_ITEM_MAP[token.id].canHide) {
     return layout;
+  }
+
+  if (fromZone === toZone) {
+    const adjusted = fromIndex < toIndex
+      ? Math.max(0, Math.min(toIndex - 1, sourceList.length - 1))
+      : Math.max(0, Math.min(toIndex, sourceList.length - 1));
+    if (adjusted === fromIndex) return layout;
   }
 
   const next: Record<SidebarRowZone, SidebarRowLayoutToken[]> = {

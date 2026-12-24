@@ -9,6 +9,7 @@ import {
   isSameHeightRowLayout,
   moveSidebarRowToken,
   normalizeSidebarRowLayout,
+  parseSidebarRowToken,
   removeSidebarRowSpacer,
   serializeSidebarRowLayout,
   setSidebarRowHeightMode,
@@ -169,5 +170,12 @@ describe("sidebarRowLayout", () => {
     const backToFit = setSidebarRowHeightMode(layout, "fit");
     expect(backToFit.keep).toEqual([]);
     expect(isSameHeightRowLayout(backToFit)).toBe(false);
+  });
+
+  it("trims whitespace around ':' in parseSidebarRowToken and preserves reference on no-op move (BUG-S15)", () => {
+    expect(parseSidebarRowToken("  branch : compact  ")).toEqual({ id: "branch", form: "compact" });
+    expect(parseSidebarRowToken(" title : wrap ")).toEqual({ id: "title", form: "wrap" });
+    expect(moveSidebarRowToken(STOCK_SIDEBAR_ROW_LAYOUT, "top", 1, "top", 1)).toBe(STOCK_SIDEBAR_ROW_LAYOUT);
+    expect(moveSidebarRowToken(STOCK_SIDEBAR_ROW_LAYOUT, "top", 1, "top", 2)).toBe(STOCK_SIDEBAR_ROW_LAYOUT);
   });
 });

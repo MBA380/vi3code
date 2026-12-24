@@ -34,7 +34,7 @@ import {
 } from "lucide-react";
 import { orderKeyForTimestamp, orderKeysBetween } from "../protocol/orderKeys";
 import { getThreadGroupTint } from "../protocol/threadGroups";
-import type { OlderSettledThreadsInfo, ProjectShell, ServerConfigSnapshot, ServerProviderInfo, ThreadGroup, ThreadShell } from "../protocol/types";
+import type { BackendAdapter, OlderSettledThreadsInfo, ProjectShell, ServerConfigSnapshot, ServerProviderInfo, ThreadGroup, ThreadShell } from "../protocol/types";
 import { SIDEBAR_FILTERS, isThreadAttention, isThreadRunning, useWorkspaceSelector, workspaceStore } from "../state/store";
 import { resolveModelDisplay } from "../utils/display";
 import type { SidebarFilter, SidebarViewMode } from "../vim/types";
@@ -227,11 +227,11 @@ export function buildSidebarRows(
   collapsedGroups: Readonly<Record<string, boolean>> = {},
   activeThreadId: string | null = null,
   snoozedShelfOpen = false,
+  nowMs = Date.now(),
 ): { rows: SidebarRow[]; indexedThreads: ThreadShell[] } {
   const source = filter === "archived" ? archivedThreads : threads;
   const q = search.trim().toLowerCase();
   const projectMap = new Map(projects.map((p) => [p.id, p]));
-  const nowMs = Date.now();
 
   const listed = source.filter((t) => {
     if (!isListedSidebarThread(t)) return false;
@@ -286,7 +286,11 @@ export function buildSidebarRows(
       const group = groups.get(project.id) ?? [];
       if ((q || filter !== "all") && !group.length) continue;
       rows.push({ kind: "project", project, count: group.length });
-      if (q || !collapsedProjects[project.id]) {
+      const groupKey = keys.get(project.id);
+      const isCollapsed = groupKey
+        ? (collapsedProjects[groupKey] ?? collapsedProjects[project.id])
+        : collapsedProjects[project.id];
+      if (q || !isCollapsed) {
         for (const t of group) {
           rows.push({
             kind: "thread",
@@ -423,10 +427,14 @@ export function buildSidebarRows(
       emittedGroupIds.add(gid);
 
       const members = membersByGroupId.get(gid) ?? [t];
-      const icon = members.find((m) => m.group?.icon)?.group?.icon;
+      const latestMember = members.reduce(
+        (best, m) => (parseMs(m.updatedAt) > parseMs(best.updatedAt) ? m : best),
+        members[0] ?? t,
+      );
+      const icon = latestMember.group?.icon ?? members.find((m) => m.group?.icon)?.group?.icon;
       const group: ThreadGroup = {
         id: gid,
-        name: t.group!.name,
+        name: latestMember.group?.name ?? t.group!.name,
         ...(icon ? { icon } : {}),
       };
       const groupKey = `${section}:${gid}`;
@@ -657,6 +665,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   onToggleSnoozedShelf,
 }) => {
   const storeProviders = useWorkspaceSelector((s) => s.serverConfig?.providers);
+  const environmentId = useWorkspaceSelector((s) => s.serverConfig?.environmentId);
   const providers = providersProp ?? storeProviders;
   const prefs = useDevicePreferences();
   const rowLayout = React.useMemo(
@@ -789,6 +798,38 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     el.style.top = `${top}px`;
   }, [contextMenu]);
 
+  const runBulkThreadAction = async (
+    targets: ReadonlyArray<ThreadShell>,
+    action: Parameters<BackendAdapter["updateThread"]>[1],
+    label: string,
+    isMulti: boolean,
+  ) => {
+    const backend = workspaceStore.getBackend();
+    if (!backend) {
+      workspaceStore.pushToast("Not connected to backend", "error");
+      return;
+    }
+    const results = await Promise.allSettled(
+      targets.map((t) => backend.updateThread(t.id, action)),
+    );
+    const failedIds: string[] = [];
+    let succeeded = 0;
+    results.forEach((res, i) => {
+      if (res.status === "fulfilled") succeeded += 1;
+      else failedIds.push(targets[i]!.id);
+    });
+    if (failedIds.length > 0) {
+      workspaceStore.pushToast(
+        `${label}: ${succeeded} succeeded, ${failedIds.length} failed`,
+        succeeded > 0 ? "warning" : "error",
+      );
+      if (isMulti) setSelectedIds(failedIds);
+    } else if (isMulti) {
+      workspaceStore.pushToast(`${label}: ${succeeded} succeeded`, "success");
+      setSelectedIds([]);
+    }
+  };
+
   const executeDrop = (drag: SidebarDragState, target: Exclude<SidebarDropTarget, null>) => {
     updateDragState(null);
     updateDropTarget(null);
@@ -803,7 +844,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         beforeOrderKey: null,
         afterOrderKey: null,
       });
-      setSelectedIds([]);
+      setSelectedIds((prev) => prev.filter((id) => !dragIdSet.has(id)));
       return;
     }
 
@@ -876,7 +917,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       ...(targetGroup !== undefined ? { targetGroup } : {}),
       ...(backfillKeys ? { backfillKeys } : {}),
     });
-    setSelectedIds([]);
+    setSelectedIds((prev) => prev.filter((id) => !dragIdSet.has(id)));
   };
 
   useEffect(() => {
@@ -1508,7 +1549,10 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         {topRows.map((row, idx) => {
           const isCursor = active && idx === cursor;
           if (row.kind === "project") {
-            const collapsed = !search.trim() && Boolean(collapsedProjects[row.project.id]);
+            const projGroupKey = projectGroupKey(row.project, prefs, environmentId);
+            const collapsed =
+              !search.trim() &&
+              Boolean(collapsedProjects[projGroupKey] ?? collapsedProjects[row.project.id]);
             return (
               <div
                 key={`proj-${row.project.id}`}
@@ -1824,12 +1868,12 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                   className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-hover)] cursor-pointer text-left"
                   onClick={() => {
                     setContextMenu(null);
-                    void Promise.all(
-                      targets.map((t) =>
-                        workspaceStore.updateThread(t.id, { type: "pin", pinned: !allPinned }),
-                      ),
+                    void runBulkThreadAction(
+                      targets,
+                      { type: "pin", pinned: !allPinned },
+                      allPinned ? "Unpin" : "Pin",
+                      multi,
                     );
-                    if (multi) setSelectedIds([]);
                   }}
                 >
                   <Pin size={13} className="text-[var(--text-muted)]" />
@@ -1841,12 +1885,12 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                   className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-hover)] cursor-pointer text-left"
                   onClick={() => {
                     setContextMenu(null);
-                    void Promise.all(
-                      targets.map((t) =>
-                        workspaceStore.updateThread(t.id, { type: "settle", settled: !allSettled }),
-                      ),
+                    void runBulkThreadAction(
+                      targets,
+                      { type: "settle", settled: !allSettled },
+                      allSettled ? "Un-settle" : "Settle",
+                      multi,
                     );
-                    if (multi) setSelectedIds([]);
                   }}
                 >
                   <CheckCircle2 size={13} className="text-[var(--text-muted)]" />
@@ -1855,7 +1899,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                 {!multi && (
                   <>
                     <div className="my-1 border-t border-[var(--border)]" />
-                    {isThreadSnoozed(single) ? (
+                    {isThreadSnoozed(single, nowMs) ? (
                       <button
                         type="button"
                         role="menuitem"
@@ -1970,12 +2014,12 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                   className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-hover)] cursor-pointer text-left text-[var(--amber)]"
                   onClick={() => {
                     setContextMenu(null);
-                    void Promise.all(
-                      targets.map((t) =>
-                        workspaceStore.updateThread(t.id, { type: "archive", archived: !allArchived }),
-                      ),
+                    void runBulkThreadAction(
+                      targets,
+                      { type: "archive", archived: !allArchived },
+                      allArchived ? "Restore" : "Archive",
+                      multi,
                     );
-                    if (multi) setSelectedIds([]);
                   }}
                 >
                   <Archive size={13} />

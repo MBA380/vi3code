@@ -43,6 +43,9 @@ export function orderKeyBetween(before: string | null, after: string | null): st
   }
 
   if (before === null && after !== null) {
+    if (!after || /^0+$/.test(after)) {
+      throw new RangeError(`Cannot generate an order key strictly before "${after}"`);
+    }
     if (after.startsWith("0")) {
       return `0${orderKeyBetween(null, after.slice(1))}`;
     }

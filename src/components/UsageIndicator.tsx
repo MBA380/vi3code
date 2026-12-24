@@ -90,9 +90,17 @@ export function UsageIndicator({
   storageKey: string;
 }) {
   const [prefs, setPrefs] = useState(() => readPreferences(storageKey));
+  const prefsRef = useRef(prefs);
+  prefsRef.current = prefs;
   const { usageLimitsShowUsed } = useDevicePreferences();
   useEffect(() => {
-    if (usageLimitsShowUsed !== undefined) setPrefs((value) => ({ ...value, used: usageLimitsShowUsed }));
+    if (usageLimitsShowUsed !== undefined) {
+      setPrefs((value) => {
+        const next = { ...value, used: usageLimitsShowUsed };
+        prefsRef.current = next;
+        return next;
+      });
+    }
   }, [usageLimitsShowUsed]);
   const live = React.useSyncExternalStore(
     workspaceStore.subscribe,
@@ -102,35 +110,55 @@ export function UsageIndicator({
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const refreshing = useRef(false);
+  const refreshGenRef = useRef(0);
+  const mountedRef = useRef(true);
   const dialog = useRef<HTMLDialogElement>(null);
+  const hasConfig = Boolean(config);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      refreshGenRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    refreshGenRef.current += 1;
+    refreshing.current = false;
+  }, [backend]);
 
   function save(patch: Partial<Preferences>) {
-    const value = { ...prefs, ...patch };
+    const value = { ...prefsRef.current, ...patch };
+    prefsRef.current = value;
     setPrefs(value);
-    if (patch.used !== undefined)
-      void updatePreferences({ usageLimitsShowUsed: patch.used }).catch(() =>
-        workspaceStore.pushToast("Could not sync display mode with T3 Code", "warning"),
-      );
     try {
       localStorage.setItem(storageKey, JSON.stringify(value));
     } catch {
       workspaceStore.pushToast("Usage preferences could not be saved", "warning");
     }
+    if (patch.used !== undefined)
+      void updatePreferences({ usageLimitsShowUsed: patch.used }).catch(() =>
+        workspaceStore.pushToast("Could not sync display mode with T3 Code", "warning"),
+      );
   }
 
   const refresh = React.useCallback(
     async (fresh: boolean) => {
       if (!backend?.refreshUsage || refreshing.current) return;
+      const gen = ++refreshGenRef.current;
       refreshing.current = true;
       if (fresh) setBusy(true);
       try {
         await backend.refreshUsage(fresh);
-        setFailed(false);
+        if (mountedRef.current && refreshGenRef.current === gen) setFailed(false);
       } catch {
-        setFailed(true);
+        if (mountedRef.current && refreshGenRef.current === gen) setFailed(true);
       } finally {
-        refreshing.current = false;
-        setBusy(false);
+        if (refreshGenRef.current === gen) {
+          refreshing.current = false;
+          if (mountedRef.current) setBusy(false);
+        }
       }
     },
     [backend],
@@ -147,7 +175,7 @@ export function UsageIndicator({
         setNow(Date.now());
       });
     };
-    const start = setTimeout(subscribe, config ? 0 : 1500);
+    const start = setTimeout(subscribe, hasConfig ? 0 : 1500);
     const update = () => {
       if (!document.hidden) {
         setNow(Date.now());
@@ -168,7 +196,7 @@ export function UsageIndicator({
       clearInterval(tick);
       document.removeEventListener("visibilitychange", update);
     };
-  }, [backend, config, refresh]);
+  }, [backend, hasConfig, refresh]);
 
   useEffect(() => {
     const el = dialog.current;

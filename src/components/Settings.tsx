@@ -33,9 +33,34 @@ export function Settings({ state, onCheckForUpdate }: { state: WorkspaceState; o
   const [native, setNative] = useState(state.activeModal==="automations");
   const [acceleration, setAcceleration] = useState(readScrollAcceleration);
   const [audio, setAudio] = useState(rawAudioChoice);
-  const [saving, setSaving] = useState(false);
+  const [savingKeys, setSavingKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const mountedRef = useRef(true);
   const [autoUpdateCheck, setAutoUpdateCheck] = useState(isUpdateCheckEnabled);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const startSaving = (key: string) =>
+    setSavingKeys((prev) => {
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+  const stopSaving = (key: string) => {
+    if (!mountedRef.current) return;
+    setSavingKeys((prev) => {
+      if (!prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.delete(key);
+      return next;
+    });
+  };
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    setNative(state.activeModal === "automations");
+  }, [state.activeModal]);
   const desktop =
     import.meta.env.VI3_SETTINGS &&
     window.desktopBridge &&
@@ -67,7 +92,7 @@ export function Settings({ state, onCheckForUpdate }: { state: WorkspaceState; o
       void loadPreferences().catch(() =>
         workspaceStore.pushToast("Could not reload preferences", "warning"),
       );
-      setAudio(rawAudioChoice());
+      if (mountedRef.current) setAudio(rawAudioChoice());
       void workspaceStore
         .refreshSettings()
         .catch(() =>
@@ -139,12 +164,12 @@ export function Settings({ state, onCheckForUpdate }: { state: WorkspaceState; o
             <input
               type="checkbox"
               checked={threadGroupsEnabled}
-              disabled={saving}
+              disabled={savingKeys.has("threadGroupsEnabled")}
               onChange={(e) => {
-                setSaving(true);
+                startSaving("threadGroupsEnabled");
                 void workspaceStore
                   .setThreadGroupsEnabled(e.target.checked)
-                  .finally(() => setSaving(false));
+                  .finally(() => stopSaving("threadGroupsEnabled"));
               }}
             />
           </label>
@@ -158,9 +183,9 @@ export function Settings({ state, onCheckForUpdate }: { state: WorkspaceState; o
             <input
               type="checkbox"
               checked={groupTintEnabled}
-              disabled={saving}
+              disabled={savingKeys.has("sidebarThreadGroupTint")}
               onChange={(e) => {
-                setSaving(true);
+                startSaving("sidebarThreadGroupTint");
                 void updatePreferences({
                   sidebarThreadGroupTint: e.target.checked,
                 })
@@ -170,7 +195,7 @@ export function Settings({ state, onCheckForUpdate }: { state: WorkspaceState; o
                       "error",
                     ),
                   )
-                  .finally(() => setSaving(false));
+                  .finally(() => stopSaving("sidebarThreadGroupTint"));
               }}
             />
           </label>
@@ -193,9 +218,9 @@ export function Settings({ state, onCheckForUpdate }: { state: WorkspaceState; o
               Project grouping
               <select
                 value={prefs.sidebarProjectGroupingMode ?? "repository"}
-                disabled={saving}
+                disabled={savingKeys.has("sidebarProjectGroupingMode")}
                 onChange={(e) => {
-                  setSaving(true);
+                  startSaving("sidebarProjectGroupingMode");
                   void updatePreferences({
                     sidebarProjectGroupingMode: e.target.value as GroupMode,
                   })
@@ -205,7 +230,7 @@ export function Settings({ state, onCheckForUpdate }: { state: WorkspaceState; o
                         "error",
                       ),
                     )
-                    .finally(() => setSaving(false));
+                    .finally(() => stopSaving("sidebarProjectGroupingMode"));
                 }}
               >
                 <option value="repository">By repository</option>
@@ -260,7 +285,7 @@ export function Settings({ state, onCheckForUpdate }: { state: WorkspaceState; o
             </span>
             <input
               type="checkbox"
-              checked={audio !== "false"}
+              checked={audio !== false}
               onChange={(e) => {
                 setRawAudio(e.target.checked);
                 setAudio(rawAudioChoice());

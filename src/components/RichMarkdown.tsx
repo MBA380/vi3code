@@ -468,7 +468,7 @@ const components: Components = {
         /(:\d+(:\d+)?|#L\d+)$/,
         "",
       );
-      const relative = path.startsWith(cwd + "/")
+      const relative = cwd && path.startsWith(cwd + "/")
         ? path.slice(cwd.length + 1)
         : path;
       return (

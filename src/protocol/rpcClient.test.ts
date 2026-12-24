@@ -23,6 +23,10 @@ class MockWebSocket {
     set.add(fn);
   }
 
+  removeEventListener(type: string, fn: (ev: unknown) => void) {
+    this.listeners.get(type)?.delete(fn);
+  }
+
   send(data: string) {
     this.sent.push(data);
   }
@@ -169,6 +173,104 @@ describe("EffectRpcSocket", () => {
       vi.advanceTimersByTime(15_000);
       expect(ws.readyState).toBe(MockWebSocket.CLOSED);
       client.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("BUG-P10: does not trigger onDisconnect after connect() timeout followed by late open/close", async () => {
+    vi.useFakeTimers();
+    try {
+      const onDisconnect = vi.fn();
+      const client = new EffectRpcSocket("ws://127.0.0.1:3773/ws", { onDisconnect });
+      const connecting = client.connect(100);
+      const ws = MockWebSocket.instances[0]!;
+      vi.advanceTimersByTime(100);
+      await expect(connecting).rejects.toThrow("WebSocket connection timed out");
+      ws.open();
+      ws.close(1006, "late close");
+      expect(onDisconnect).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("BUG-P11: calling connect() twice closes the first socket without disabling future onDisconnect", async () => {
+    const onDisconnect = vi.fn();
+    const client = new EffectRpcSocket("ws://127.0.0.1:3773/ws", { onDisconnect });
+    const c1 = client.connect();
+    const ws1 = MockWebSocket.instances[0]!;
+    ws1.open();
+    await c1;
+
+    const c2 = client.connect();
+    const ws2 = MockWebSocket.instances[1]!;
+    expect(ws1.readyState).toBe(MockWebSocket.CLOSED);
+    ws2.open();
+    await c2;
+
+    ws2.close(1006, "real drop");
+    expect(onDisconnect).toHaveBeenCalledTimes(1);
+    expect(onDisconnect).toHaveBeenCalledWith("real drop");
+  });
+
+  it("BUG-P12: cleans up pending entry and notifies error when ws.send throws", async () => {
+    const client = new EffectRpcSocket("ws://127.0.0.1:3773/ws");
+    const connecting = client.connect();
+    const ws = MockWebSocket.instances[0]!;
+    ws.open();
+    await connecting;
+
+    ws.send = () => {
+      throw new Error("send boom");
+    };
+    await expect(client.call("server.getConfig")).rejects.toThrow("send boom");
+    expect((client as unknown as { pending: Map<string, unknown> }).pending.size).toBe(0);
+
+    const onEnd = vi.fn();
+    client.subscribe("stream", {}, () => {}, onEnd);
+    expect(onEnd).toHaveBeenCalledTimes(1);
+    expect(onEnd.mock.calls[0]?.[0]?.message).toBe("send boom");
+    expect((client as unknown as { pending: Map<string, unknown> }).pending.size).toBe(0);
+    client.close();
+  });
+
+  it("BUG-P13: Defect frame fails pending requests, closes socket, and triggers onDisconnect", async () => {
+    const onDisconnect = vi.fn();
+    const client = new EffectRpcSocket("ws://127.0.0.1:3773/ws", { onDisconnect });
+    const connecting = client.connect();
+    const ws = MockWebSocket.instances[0]!;
+    ws.open();
+    await connecting;
+
+    const pending = client.call("server.getConfig");
+    ws.receive({ _tag: "Defect", defect: { message: "fatal defect" } });
+    await expect(pending).rejects.toThrow("fatal defect");
+    expect(ws.readyState).toBe(MockWebSocket.CLOSED);
+    expect(onDisconnect).toHaveBeenCalledTimes(1);
+    expect(onDisconnect).toHaveBeenCalledWith("fatal defect");
+  });
+
+  it("BUG-P14: heartbeat timeout immediately fails pending requests and invokes onDisconnect even if close stalls", async () => {
+    vi.useFakeTimers();
+    try {
+      const onDisconnect = vi.fn();
+      const client = new EffectRpcSocket("ws://127.0.0.1:3773/ws", { onDisconnect });
+      const connecting = client.connect();
+      const ws = MockWebSocket.instances[0]!;
+      ws.open();
+      await connecting;
+
+      // Simulate half-open TCP where close() never emits "close"
+      ws.close = () => {
+        ws.readyState = MockWebSocket.CLOSED;
+      };
+      const pending = client.call("slow.op");
+      vi.advanceTimersByTime(5_000); // sends Ping
+      vi.advanceTimersByTime(20_000); // heartbeat timeout
+      await expect(pending).rejects.toThrow("Heartbeat timed out");
+      expect(onDisconnect).toHaveBeenCalledTimes(1);
+      expect(onDisconnect).toHaveBeenCalledWith("Heartbeat timed out");
     } finally {
       vi.useRealTimers();
     }

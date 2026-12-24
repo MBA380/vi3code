@@ -74,6 +74,18 @@ export const ThreadGroupModal: React.FC<ThreadGroupModalProps> = ({
   const previousFocusRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
+    const editGroup = request?.mode === "edit" ? request.group : undefined;
+    setName(editGroup?.name ?? "");
+    setIconKind(editGroup?.icon?.kind ?? "lucide");
+    setLucideName(editGroup?.icon?.kind === "lucide" ? editGroup.icon.name : "layers");
+    setEmoji(editGroup?.icon?.kind === "emoji" ? editGroup.icon.emoji : "✨");
+    setMonogram(editGroup?.icon?.kind === "monogram" ? editGroup.icon.text : "TG");
+    setColor(getThreadGroupIconColor(editGroup?.icon) ?? "violet");
+    setShowCreateForm(request?.mode === "edit" || existingGroups.length === 0);
+    setBusy(false);
+  }, [request]);
+
+  useEffect(() => {
     if (!request) return;
     previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     return () => {
@@ -100,6 +112,7 @@ export const ThreadGroupModal: React.FC<ThreadGroupModalProps> = ({
   useEffect(() => {
     if (!request) return;
     const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Escape" || (e.ctrlKey && e.key === "[")) {
         e.preventDefault();
         e.stopPropagation();

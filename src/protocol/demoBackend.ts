@@ -833,6 +833,19 @@ export class DemoBackend implements BackendAdapter {
   private previewSessions = new Map<string, PreviewSessionInfo[]>();
   private currentBranchByCwd = new Map<string, string>();
   private activeTimers = new Set<ReturnType<typeof setTimeout>>();
+  private idCounter = 0;
+
+  private nextId(prefix: string): string {
+    return `${prefix}-${Date.now().toString(36)}-${++this.idCounter}`;
+  }
+
+  private schedule(fn: () => void, ms: number): void {
+    const timer = setTimeout(() => {
+      this.activeTimers.delete(timer);
+      fn();
+    }, ms);
+    this.activeTimers.add(timer);
+  }
 
   async connect(): Promise<void> {
     return Promise.resolve();
@@ -1070,8 +1083,8 @@ export class DemoBackend implements BackendAdapter {
     if (options?.activeRunId && !options.steer) {
       const runs = this.runsByThread.get(threadId) ?? [];
       const msgs = this.messagesByThread.get(threadId) ?? [];
-      const messageId = `demo-qmsg-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
-      const runId = `demo-qrun-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+      const messageId = this.nextId("demo-qmsg");
+      const runId = this.nextId("demo-qrun");
       const message: ThreadMessageRecord = {
         id: messageId,
         role: "user",
@@ -1112,7 +1125,7 @@ export class DemoBackend implements BackendAdapter {
     const isFirstMessage = list.length === 0;
     const nextOrd = (list[list.length - 1]?.ordinal ?? 0) + 1;
     const userItem: TurnItem = {
-      id: `demo-user-${Date.now()}`,
+      id: this.nextId("demo-user"),
       type: "user_message",
       ordinal: nextOrd,
       status: "completed",
@@ -1137,7 +1150,7 @@ export class DemoBackend implements BackendAdapter {
     this.itemsByThread.set(threadId, list);
     this.emitThread(threadId, { kind: "item.upserted", item: userItem });
 
-    const runId = `demo-run-${Date.now()}`;
+    const runId = this.nextId("demo-run");
     const activeRun: ThreadRunRecord = {
       id: runId,
       threadId,
@@ -1161,7 +1174,7 @@ export class DemoBackend implements BackendAdapter {
       updatedAt: new Date().toISOString(),
     });
 
-    const assistantId = `demo-asst-${Date.now()}`;
+    const assistantId = this.nextId("demo-asst");
     const assistantItem: TurnItem = {
       id: assistantId,
       type: "assistant_message",
@@ -1193,8 +1206,7 @@ export class DemoBackend implements BackendAdapter {
           id: assistantId,
           chunk,
         });
-        const t = setTimeout(tick, 24);
-        this.activeTimers.add(t);
+        this.schedule(tick, 24);
       } else {
         const curr = list.find((i) => i.id === assistantId);
         if (curr && curr.type === "assistant_message") {
@@ -1212,8 +1224,7 @@ export class DemoBackend implements BackendAdapter {
       }
     };
 
-    const startTimer = setTimeout(tick, 150);
-    this.activeTimers.add(startTimer);
+    this.schedule(tick, 150);
   }
 
   private finishRun(threadId: string, runId: string, status: "completed" | "interrupted") {
@@ -1229,7 +1240,9 @@ export class DemoBackend implements BackendAdapter {
   }
 
   async stopThread(threadId: string): Promise<void> {
-    this.finishRun(threadId, this.findThread(threadId)?.activeRunId ?? "", "interrupted");
+    const activeRunId = this.findThread(threadId)?.activeRunId;
+    if (!activeRunId) return;
+    this.finishRun(threadId, activeRunId, "interrupted");
   }
 
   async snoozeThread(threadId: string, snoozedUntil: string): Promise<void> {
@@ -1373,7 +1386,7 @@ export class DemoBackend implements BackendAdapter {
   async createProjectFromThread(threadId: string): Promise<{ readonly projectId: string }> {
     const thread = this.findThread(threadId);
     const title = thread?.title.split(/\s+/).slice(0, 3).join("-") || "thread-project";
-    const id = `proj-${Date.now().toString(36)}`;
+    const id = this.nextId("proj");
     const workspaceRoot = thread?.worktreePath || `/home/dev/projects/${title.toLowerCase().replace(/[^a-z0-9-]+/g, "-")}`;
     const proj: ProjectShell = {
       id,
@@ -1433,7 +1446,7 @@ export class DemoBackend implements BackendAdapter {
     const nextOrd = (list[list.length - 1]?.ordinal ?? 0) + 1;
     const outcome: TurnItem = answers
       ? {
-          id: `demo-ans-${Date.now()}`,
+          id: this.nextId("demo-ans"),
           type: "assistant_message",
           ordinal: nextOrd,
           status: "completed",
@@ -1443,7 +1456,7 @@ export class DemoBackend implements BackendAdapter {
         }
       : decision === "decline" || decision === "cancel"
         ? {
-            id: `demo-dec-${Date.now()}`,
+            id: this.nextId("demo-dec"),
             type: "system_notice",
             ordinal: nextOrd,
             status: "completed",
@@ -1451,7 +1464,7 @@ export class DemoBackend implements BackendAdapter {
             message: list[reqIndex]?.type === "user_input_request" ? "Question dismissed." : "Approval declined by user.",
           }
         : {
-            id: `demo-cmd-${Date.now()}`,
+            id: this.nextId("demo-cmd"),
             type: "command_execution",
             ordinal: nextOrd,
             status: "completed",
@@ -1486,7 +1499,7 @@ export class DemoBackend implements BackendAdapter {
   }
 
   async launchThread(options: LaunchThreadOptions): Promise<string> {
-    const id = `thr-demo-${Date.now().toString(36)}`;
+    const id = this.nextId("thr-demo");
     const slug = (options.title || "new-task")
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, "-")
@@ -1523,7 +1536,7 @@ export class DemoBackend implements BackendAdapter {
   ): Promise<string | null> {
     const src = this.findThread(threadId);
     if (!src) return null;
-    const id = options?.sideChat ? `thr-side-${Date.now().toString(36)}` : `thr-fork-${Date.now().toString(36)}`;
+    const id = options?.sideChat ? this.nextId("thr-side") : this.nextId("thr-fork");
     const forked: ThreadShell = {
       ...src,
       id,
@@ -1566,6 +1579,12 @@ export class DemoBackend implements BackendAdapter {
   async deleteThread(threadId: string): Promise<void> {
     this.threads = this.threads.filter((t) => t.id !== threadId);
     this.archivedThreads = this.archivedThreads.filter((t) => t.id !== threadId);
+    this.itemsByThread.delete(threadId);
+    this.runsByThread.delete(threadId);
+    this.messagesByThread.delete(threadId);
+    this.threadListeners.delete(threadId);
+    this.promptSuggestionListeners.delete(threadId);
+    this.previewSessions.delete(threadId);
     this.emitShell({ kind: "thread.removed", location: "active", threadId });
     this.emitShell({ kind: "thread.removed", location: "archive", threadId });
   }
@@ -1618,7 +1637,7 @@ export class DemoBackend implements BackendAdapter {
       const existingPath = "path" in a ? a.path : undefined;
       const url = previewUrl || existingUrl || a.dataUrl || existingPath;
       return {
-        id: a.id ?? `demo-att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        id: a.id ?? this.nextId("demo-att"),
         type: ("type" in a && a.type) || (mimeType.startsWith("image/") ? "image" : "file"),
         name: a.name || "Attachment",
         mimeType,
@@ -1658,7 +1677,7 @@ export class DemoBackend implements BackendAdapter {
   }
 
   async rollbackCheckpoint(threadId: string, _scopeId: string, checkpointId: string): Promise<string> {
-    const commandId = `demo-rb-${Date.now()}`;
+    const commandId = this.nextId("demo-rb");
     const list = this.itemsByThread.get(threadId) ?? [];
     const nextOrd = (list[list.length - 1]?.ordinal ?? 0) + 1;
     const notice: TurnItem = {
@@ -1698,7 +1717,7 @@ export class DemoBackend implements BackendAdapter {
     const trimmed = workspaceRoot.trim();
     const cleaned = trimmed.length > 1 ? trimmed.replace(/[\\/]+$/, "") || "/" : trimmed;
     const proj: ProjectShell = {
-      id: `proj-${Date.now().toString(36)}`,
+      id: this.nextId("proj"),
       title: title?.trim() || cleaned.split("/").filter(Boolean).pop() || cleaned,
       workspaceRoot: cleaned,
       createdAt: new Date().toISOString(),
@@ -1947,7 +1966,7 @@ export class DemoBackend implements BackendAdapter {
   async openPreviewSession(threadId: string, url = "http://127.0.0.1:5173"): Promise<PreviewSessionInfo | null> {
     const session: PreviewSessionInfo = {
       threadId,
-      tabId: `tab-${Date.now().toString(36)}`,
+      tabId: this.nextId("tab"),
       url,
       title: url,
       loading: false,

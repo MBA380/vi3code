@@ -15,7 +15,7 @@ export function QuestionPanel({
   advance,
   dismiss,
 }: {
-  flow: ReturnType<typeof questionFlow>;
+  flow: NonNullable<ReturnType<typeof questionFlow>>;
   prompt: PendingUserInputView;
   threadId: string;
   cwd: string;
@@ -32,6 +32,7 @@ export function QuestionPanel({
   const title = useId();
   const timer = useRef<number | undefined>(undefined);
   const latest = useRef({ advance, selected, questionId: q.id });
+  const selectRef = useRef<(value: string) => void>(() => {});
   useLayoutEffect(() => {
     latest.current = { advance, selected, questionId: q.id };
   });
@@ -67,6 +68,9 @@ export function QuestionPanel({
     }, 200);
   };
   useLayoutEffect(() => {
+    selectRef.current = select;
+  });
+  useLayoutEffect(() => {
     if (!active || disabled || collapsed || !q.options.length) return;
     const handle = (e: KeyboardEvent) => {
       if (
@@ -95,11 +99,11 @@ export function QuestionPanel({
       if (!option || n > 9) return;
       e.preventDefault();
       e.stopPropagation();
-      if (!e.repeat) select(option.value ?? option.label);
+      if (!e.repeat) selectRef.current(option.value ?? option.label);
     };
     document.addEventListener("keydown", handle);
     return () => document.removeEventListener("keydown", handle);
-  });
+  }, [active, disabled, collapsed, q.options, editor]);
   return (
     <section
       className="vi-question"

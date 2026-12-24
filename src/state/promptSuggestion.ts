@@ -21,6 +21,19 @@ function ready(thread: ThreadShell, run?: ThreadRunRecord) {
   );
 }
 
+// A reordered queue can finish in a different order than it was created.
+// Fall back to ordinal when completedAt is missing or invalid.
+export function compareRuns(a: ThreadRunRecord, b: ThreadRunRecord): number {
+  const parsedA = a.completedAt ? Date.parse(a.completedAt) : NaN;
+  const parsedB = b.completedAt ? Date.parse(b.completedAt) : NaN;
+  const endA = Number.isFinite(parsedA) ? parsedA : null;
+  const endB = Number.isFinite(parsedB) ? parsedB : null;
+  if (endA !== null && endB !== null && endA !== endB) {
+    return endA - endB;
+  }
+  return a.ordinal - b.ordinal;
+}
+
 // Shell, detail and suggestions arrive on independent streams. Wait for a known
 // completed run, including when the shell announces a newer run before detail.
 export function suggestionRunId(thread: ThreadShell | null, projection?: ThreadProjection | null) {
@@ -37,7 +50,6 @@ export function suggestionRunId(thread: ThreadShell | null, projection?: ThreadP
   // The shell supplies those until live run events update the projection.
   const runs = projection.runs ?? [];
   let latest: ThreadRunRecord | undefined;
-  let latestEnd: number | null = null;
   let shellRun: ThreadRunRecord | undefined;
   let detailRun: ThreadRunRecord | undefined;
   for (const run of runs) {
@@ -52,18 +64,8 @@ export function suggestionRunId(thread: ThreadShell | null, projection?: ThreadP
       run.status === "waiting"
     )
       return null;
-    // A reordered queue can finish in a different order than it was created.
-    // Fall back to ordinal when completedAt is missing or invalid.
-    const parsedEnd = run.completedAt ? Date.parse(run.completedAt) : NaN;
-    const end = Number.isFinite(parsedEnd) ? parsedEnd : null;
-    if (
-      !latest ||
-      (end !== null && latestEnd !== null
-        ? end > latestEnd || (end === latestEnd && run.ordinal > latest.ordinal)
-        : run.ordinal > latest.ordinal)
-    ) {
+    if (!latest || compareRuns(run, latest) > 0) {
       latest = run;
-      latestEnd = end;
     }
   }
   if (latest?.status !== "completed") return null;
@@ -79,6 +81,31 @@ const listeners = new Set<() => void>();
 function dismiss(key: string) {
   dismissed.add(key);
   for (const notify of listeners) notify();
+}
+
+export function clearDismissedSuggestions(threadId?: string): void {
+  let changed = false;
+  if (!threadId) {
+    if (dismissed.size > 0) {
+      dismissed.clear();
+      changed = true;
+    }
+  } else {
+    for (const k of [...dismissed]) {
+      try {
+        const parsed = JSON.parse(k);
+        if (Array.isArray(parsed) && parsed[1] === threadId) {
+          dismissed.delete(k);
+          changed = true;
+        }
+      } catch {
+        // Ignore malformed keys.
+      }
+    }
+  }
+  if (changed) {
+    for (const notify of listeners) notify();
+  }
 }
 
 export function suggestionStream(

@@ -47,6 +47,9 @@ export function AudioNote({
     const abort = new AbortController();
     let objectUrl = "";
     let started = false;
+    setSrc("");
+    setSeconds(0);
+    setLevels(Array(40).fill(0.15));
     setError(false);
     setPlaying(false);
     setTime(0);

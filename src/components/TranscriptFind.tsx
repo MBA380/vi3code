@@ -63,7 +63,10 @@ export function TranscriptFind({
       return len ? (i + direction + len) % len : 0;
     });
   }
-  const close = () => setOpen(false);
+  const close = () => {
+    setOpen(false);
+    scroller.current?.focus({ preventScroll: true });
+  };
   React.useImperativeHandle(ref, () => ({ open: focus, next, close }));
 
   const name = "find-" + paneId;

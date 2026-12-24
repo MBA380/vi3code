@@ -16,7 +16,7 @@ import {
 import type { ProjectShell, ServerConfigSnapshot, ThreadGroup, ThreadShell } from "../protocol/types";
 import { isThreadAttention, useWorkspaceSelector } from "../state/store";
 import { resolveModelDisplay } from "../utils/display";
-import { EX_COMMANDS } from "../vim/commands";
+import { canonicalCommandName, EX_COMMANDS } from "../vim/commands";
 import { ProviderGlyph } from "./ProviderGlyph";
 import {
   buildSidebarRows,
@@ -112,11 +112,13 @@ export const FuzzyFinder: React.FC<FuzzyFinderProps> = ({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const activatedRef = useRef(false);
   const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     if (!open) return;
     previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    activatedRef.current = false;
     lastPointerRef.current = null;
     setQuery("");
     setCursor(0);
@@ -126,7 +128,7 @@ export const FuzzyFinder: React.FC<FuzzyFinderProps> = ({
       clearTimeout(timer);
       const prev = previousFocusRef.current;
       previousFocusRef.current = null;
-      if (prev?.isConnected && typeof prev.focus === "function") {
+      if (!activatedRef.current && prev?.isConnected && typeof prev.focus === "function") {
         prev.focus({ preventScroll: true });
       }
     };
@@ -137,9 +139,10 @@ export const FuzzyFinder: React.FC<FuzzyFinderProps> = ({
   const uniqueCommands = useMemo(() => {
     const grouped = new Map<string, { cmd: (typeof EX_COMMANDS)[number]; names: string[] }>();
     for (const cmd of EX_COMMANDS) {
-      const existing = grouped.get(cmd.description);
+      const canonical = canonicalCommandName(cmd.name);
+      const existing = grouped.get(canonical);
       if (existing) existing.names.push(`:${cmd.name}`);
-      else grouped.set(cmd.description, { cmd, names: [`:${cmd.name}`] });
+      else grouped.set(canonical, { cmd, names: [`:${cmd.name}`] });
     }
     return [...grouped.values()].map(
       ({ cmd, names }): Extract<FuzzyActionItem, { kind: "command" }> => ({
@@ -336,6 +339,7 @@ export const FuzzyFinder: React.FC<FuzzyFinderProps> = ({
       setSettledExpanded((v) => !v);
       return;
     }
+    activatedRef.current = true;
     onClose();
     if (item.kind === "thread") {
       onSelectThread(item.threadId, split);
@@ -447,7 +451,9 @@ export const FuzzyFinder: React.FC<FuzzyFinderProps> = ({
                       <CheckCircle2 className="w-3.5 h-3.5 opacity-75" />
                       <span>Settled</span>
                     </span>
-                    <span className="text-[10.5px] opacity-80">{item.count}</span>
+                    <span className="text-[10.5px] opacity-80">
+                      {item.open && item.count > 60 ? `60 / ${item.count}` : item.count}
+                    </span>
                   </button>
                 );
               }

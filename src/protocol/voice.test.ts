@@ -7,6 +7,7 @@ import {
   encodeSpeechPcmRequest,
   encodeWav,
   parseWavPcm,
+  startBrowserSpeech,
   waveform,
   resampleTo16kHz,
 } from "./voice";
@@ -123,4 +124,105 @@ it("stops tracks if PcmVoiceRecorder is cancelled while awaiting getUserMedia or
     vi.stubGlobal("navigator", origNav);
     vi.stubGlobal("window", origWin);
   }
+});
+
+it("BUG-P26: startBrowserSpeech returns null when rec.start() throws synchronously", () => {
+  const origWin = globalThis.window;
+  vi.stubGlobal("window", {
+    SpeechRecognition: class {
+      start() {
+        throw new Error("already started");
+      }
+      stop() {}
+      abort() {}
+    },
+  });
+  try {
+    expect(startBrowserSpeech()).toBeNull();
+  } finally {
+    vi.stubGlobal("window", origWin);
+  }
+});
+
+it("BUG-P27: PcmVoiceRecorder falls back to default AudioContext when forced 16 kHz throws", async () => {
+  const calls: Array<unknown> = [];
+  const trackStop = vi.fn();
+  const origNav = globalThis.navigator;
+  const origWin = globalThis.window;
+  vi.stubGlobal("navigator", {
+    mediaDevices: {
+      getUserMedia: async () => ({ getTracks: () => [{ stop: trackStop }] }),
+    },
+  });
+  vi.stubGlobal("window", {
+    AudioContext: class {
+      sampleRate = 48_000;
+      destination = {};
+      constructor(opts?: unknown) {
+        calls.push(opts);
+        if (opts) throw new DOMException("unsupported rate", "NotSupportedError");
+      }
+      createMediaStreamSource() {
+        return { connect() {}, disconnect() {} };
+      }
+      createScriptProcessor() {
+        return { onaudioprocess: null, connect() {}, disconnect() {} };
+      }
+      async close() {}
+    },
+  });
+  try {
+    const rec = new PcmVoiceRecorder();
+    await rec.start();
+    expect(calls).toEqual([{ sampleRate: 16_000 }, undefined]);
+    await rec.cancel();
+    expect(trackStop).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.stubGlobal("navigator", origNav);
+    vi.stubGlobal("window", origWin);
+  }
+});
+
+it("BUG-P28: decodeDataUrlBytes strips base64 whitespace, handles invalid input, and decodes multi-byte UTF-8", () => {
+  const ws = decodeDataUrlBytes("data:text/plain;base64,aGVs\n bG8=");
+  expect(ws).not.toBeNull();
+  expect(new TextDecoder().decode(ws!.bytes)).toBe("hello");
+
+  const utf8 = decodeDataUrlBytes("data:text/plain,caf%C3%A9%20%F0%9F%9A%80");
+  expect(utf8).not.toBeNull();
+  expect(new TextDecoder().decode(utf8!.bytes)).toBe("café 🚀");
+
+  expect(decodeDataUrlBytes("data:text/plain;base64,!!!invalid!!!")).toBeNull();
+  expect(decodeDataUrlBytes("data:text/plain,%E0%A4%A")).toBeNull();
+});
+
+it("BUG-P29: parseWavPcm averages all channels for stereo WAVs", () => {
+  const frameCount = 2;
+  const channels = 2;
+  const bytes = new Uint8Array(44 + frameCount * channels * 2);
+  const view = new DataView(bytes.buffer);
+  const tag = (off: number, s: string) => bytes.set(new TextEncoder().encode(s), off);
+  tag(0, "RIFF");
+  view.setUint32(4, bytes.length - 8, true);
+  tag(8, "WAVEfmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, channels, true);
+  view.setUint32(24, 16_000, true);
+  view.setUint32(28, 16_000 * channels * 2, true);
+  view.setUint16(32, channels * 2, true);
+  view.setUint16(34, 16, true);
+  tag(36, "data");
+  view.setUint32(40, frameCount * channels * 2, true);
+  // Frame 0: L = 0.0, R = 1.0 (approx 32767/32768) => avg ~ 0.5
+  view.setInt16(44, 0, true);
+  view.setInt16(46, 32767, true);
+  // Frame 1: L = -0.5, R = 0.5 => avg ~ 0.0
+  view.setInt16(48, -16384, true);
+  view.setInt16(50, 16384, true);
+
+  const parsed = parseWavPcm(bytes);
+  expect(parsed).not.toBeNull();
+  expect(parsed!.samples[0]).toBeCloseTo(0.5, 3);
+  expect(parsed!.samples[1]).toBeCloseTo(0.0, 3);
 });

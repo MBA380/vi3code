@@ -35,11 +35,15 @@ function parseWindow(raw: unknown): UsageWindow[] {
     return [];
   // Some providers call any short quota a session. Don't label a different period as 5h.
   if (kind === "session" && windowDurationMins && windowDurationMins !== 300) return [];
+  const rawModelIds = (raw as UsageWindow).modelIds;
+  const modelIds = Array.isArray(rawModelIds)
+    ? rawModelIds.filter((entry): entry is string => typeof entry === "string")
+    : undefined;
   return [
     {
       id,
       kind,
-      ...(Array.isArray((raw as UsageWindow).modelIds) ? { modelIds: (raw as UsageWindow).modelIds } : {}),
+      ...(modelIds && modelIds.length > 0 ? { modelIds } : {}),
       label: typeof label === "string" && label.trim() ? label : kind,
       usedPercent: Math.max(0, Math.min(100, usedPercent)),
       resetsAt: typeof resetsAt === "string" && Number.isFinite(Date.parse(resetsAt)) ? resetsAt : undefined,
