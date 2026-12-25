@@ -770,6 +770,8 @@ function parseServerConfig(raw: unknown): ServerConfigSnapshot {
     promptSuggestionsEnabled: settings.promptSuggestionsEnabled === true,
     threadGroupsEnabled: settings.threadGroupsEnabled === true,
     threadGroupsSupported: capabilities.threadGroups === true,
+    freshContextSupported: capabilities.freshContext === true,
+    pastedSecretFiles: data.pastedSecretFiles === true || capabilities.pastedSecretFiles === true,
     providers,
   };
 }
@@ -1414,12 +1416,14 @@ export class T3LiveBackend implements BackendAdapter {
       readonly attachments?: ReadonlyArray<ChatAttachmentInput>;
       readonly sourcePlanRef?: { readonly threadId: string; readonly planId: string };
       readonly context?: ComposerContextPayload;
+      readonly freshContext?: boolean;
     },
   ): Promise<void> {
     const messageId = randomId("msg");
     const socket = this.requireSocket();
+    const canSteer = Boolean(options?.steer) && !options?.freshContext;
     const dispatchMode =
-      options?.activeRunId && options.steer
+      options?.activeRunId && canSteer
         ? { type: "steer_active", targetRunId: options.activeRunId }
         : options?.activeRunId
           ? { type: "queue_after_active" }
@@ -1445,6 +1449,7 @@ export class T3LiveBackend implements BackendAdapter {
       ...(titleSeed ? { titleSeed } : {}),
       ...(options?.modelSelection ? { modelSelection: encodeModelSelection(options.modelSelection) } : {}),
       ...(options?.sourcePlanRef ? { sourcePlanRef: options.sourcePlanRef } : {}),
+      ...(options?.freshContext ? { freshContext: true } : {}),
       dispatchMode,
     });
   }
@@ -1683,6 +1688,31 @@ export class T3LiveBackend implements BackendAdapter {
 
   async answerSecretRequest(threadId: string, turnItemId: string, answer: Parameters<BackendAdapter["answerSecretRequest"]>[2]) {
     await this.requireSocket().call("secrets.answerRequest", { threadId, turnItemId, answer });
+  }
+
+  async storePastedSecret(threadId: string, value: string): Promise<{ readonly file: string }> {
+    const trimmed = value.trim();
+    if (!trimmed) throw new Error("Secret value cannot be empty");
+    const res = (await this.requireSocket().call("secrets.storePasted", {
+      threadId,
+      value: trimmed,
+    })) as { file?: unknown };
+    if (typeof res?.file !== "string" || !res.file) {
+      throw new Error("Server did not return a secret file path");
+    }
+    return { file: res.file };
+  }
+
+  async uploadFeedback(threadId: string, reason?: string): Promise<{ readonly feedbackId: string }> {
+    const trimmed = reason?.trim();
+    const res = (await this.requireSocket().call("provider.uploadFeedback", {
+      threadId,
+      ...(trimmed ? { reason: trimmed } : {}),
+    })) as { feedbackId?: unknown };
+    if (typeof res?.feedbackId !== "string" || !res.feedbackId) {
+      throw new Error("Server did not return a feedbackId");
+    }
+    return { feedbackId: res.feedbackId };
   }
 
   async respondToRequest(

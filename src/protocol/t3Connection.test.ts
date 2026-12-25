@@ -2050,4 +2050,52 @@ describe("T3LiveBackend", () => {
 
     backend.disconnect();
   });
+
+  it("supports slash command RPCs: freshContext (never steers), secrets.storePasted, provider.uploadFeedback, and server capabilities", async () => {
+    const { backend, ws } = await connect();
+
+    const cfgPromise = backend.getServerConfig(true);
+    const cfgReq = requestsFor(ws, "server.getConfig")[0]!;
+    complete(ws, cfgReq.id, {
+      pastedSecretFiles: true,
+      environment: { capabilities: { freshContext: true } },
+      providers: [],
+    });
+    const cfg = await cfgPromise;
+    expect(cfg.freshContextSupported).toBe(true);
+    expect(cfg.pastedSecretFiles).toBe(true);
+
+    // freshContext: true must queue (never steer) when an active run exists
+    const sendFresh = backend.sendMessage("thr-1", "start fresh", {
+      activeRunId: "run-9",
+      steer: true,
+      freshContext: true,
+    });
+    const dispatch = requestsFor(ws, "orchestration.dispatchCommand")[0]!;
+    expect(dispatch.payload).toMatchObject({
+      type: "message.dispatch",
+      threadId: "thr-1",
+      text: "start fresh",
+      freshContext: true,
+      dispatchMode: { type: "queue_after_active" },
+    });
+    complete(ws, dispatch.id);
+    await sendFresh;
+
+    const secretPromise = backend.storePastedSecret("thr-1", "sk-secret-123");
+    const secretReq = requestsFor(ws, "secrets.storePasted")[0]!;
+    expect(secretReq.payload).toEqual({ threadId: "thr-1", value: "sk-secret-123" });
+    complete(ws, secretReq.id, { file: "/tmp/t3/secrets/files/0123456789abcdef0123456789abcdef" });
+    await expect(secretPromise).resolves.toEqual({
+      file: "/tmp/t3/secrets/files/0123456789abcdef0123456789abcdef",
+    });
+
+    const fbPromise = backend.uploadFeedback("thr-1", "slow tool call");
+    const fbReq = requestsFor(ws, "provider.uploadFeedback")[0]!;
+    expect(fbReq.payload).toEqual({ threadId: "thr-1", reason: "slow tool call" });
+    complete(ws, fbReq.id, { feedbackId: "fb-42" });
+    await expect(fbPromise).resolves.toEqual({ feedbackId: "fb-42" });
+
+    backend.disconnect();
+  });
 });

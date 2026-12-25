@@ -1,9 +1,21 @@
 import { describe, expect, it } from "vitest";
 import {
+  armFreshSession,
   detectComposerTrigger,
+  disarmFreshSession,
+  isClearComposerCommand,
+  isCompactComposerCommand,
   isCurrencyAmountQuery,
+  isForkComposerCommand,
+  isFreshSessionArmed,
   isLineReferenceQuery,
+  isModelComposerCommand,
   isPathWord,
+  isSecretComposerCommand,
+  isUsageLimitsCommand,
+  parseCodexFeedbackCommand,
+  parseSideChatCommand,
+  pastedSecretReference,
   searchProviderSkills,
   searchSlashCommandItems,
 } from "./composerTriggers";
@@ -39,6 +51,13 @@ describe("composerTriggers", () => {
     expect(detectComposerTrigger("/mod", 4)).toEqual({
       kind: "slash",
       query: "mod",
+      start: 0,
+      end: 4,
+      atPromptStart: true,
+    });
+    expect(detectComposerTrigger("/btw", 4)).toEqual({
+      kind: "slash",
+      query: "btw",
       start: 0,
       end: 4,
       atPromptStart: true,
@@ -85,9 +104,11 @@ describe("composerTriggers", () => {
     expect(all.find((s) => s.name === "hidden-skill")).toBeUndefined();
   });
 
-  it("merges built-in, provider, and skill slash commands by prompt position", () => {
+  it("merges built-in, provider, and skill slash commands by prompt position and availability", () => {
     const providerCommands = [
       { name: "fork", description: "provider duplicate fork" },
+      { name: "btw", description: "provider duplicate btw" },
+      { name: "compact", description: "Compact thread context" },
       { name: "review", description: "Run review", input: { hint: "path" } },
     ];
     const skills = [
@@ -95,21 +116,75 @@ describe("composerTriggers", () => {
       { name: "off", enabled: false },
     ];
 
-    const atStart = searchSlashCommandItems(providerCommands, skills, "", true);
+    const atStart = searchSlashCommandItems(providerCommands, skills, "", true, {
+      usageLimitsAvailable: true,
+    });
     expect(atStart.map((i) => i.insertText)).toEqual([
       "/model",
+      "/secret",
+      "/side",
+      "/btw",
       "/fork",
       "/clear",
+      "/compact",
       "/review",
+      "/usage-limits",
       "/skill:commit",
     ]);
     expect(atStart.find((i) => i.name === "fork")?.source).toBe("builtin");
+    expect(atStart.find((i) => i.name === "btw")?.source).toBe("builtin");
     expect(atStart.find((i) => i.name === "review")?.hint).toBe("path");
 
-    const midPrompt = searchSlashCommandItems(providerCommands, skills, "", false);
-    expect(midPrompt.map((i) => i.insertText)).toEqual(["/model", "/skill:commit"]);
+    const restricted = searchSlashCommandItems(providerCommands, skills, "", true, {
+      secretAvailable: false,
+      sideChatAvailable: false,
+      forkAvailable: false,
+      freshSessionAvailable: false,
+      compactAvailable: false,
+    });
+    expect(restricted.map((i) => i.insertText)).toEqual(["/model", "/review", "/skill:commit"]);
 
-    const queried = searchSlashCommandItems(providerCommands, skills, "com", true);
-    expect(queried.map((i) => i.insertText)).toEqual(["/skill:commit"]);
+    const midPrompt = searchSlashCommandItems(providerCommands, skills, "", false);
+    expect(midPrompt.map((i) => i.insertText)).toEqual(["/model", "/secret", "/skill:commit"]);
+
+    const btwQueried = searchSlashCommandItems(providerCommands, skills, "btw", true);
+    expect(btwQueried.map((i) => i.insertText)).toEqual(["/btw"]);
+  });
+
+  it("parses /btw, /side, /clear, /fork, /model, /secret, /usage-limits, /compact, and /feedback", () => {
+    expect(parseSideChatCommand("/btw how does auth work?")).toEqual({ prompt: "how does auth work?" });
+    expect(parseSideChatCommand("/btw /btw double prefix")).toEqual({ prompt: "double prefix" });
+    expect(parseSideChatCommand("/btw")).toEqual({ prompt: "" });
+    expect(parseSideChatCommand("/side /btw stays literal")).toEqual({ prompt: "/btw stays literal" });
+    expect(parseSideChatCommand("/side\nmultiline question")).toEqual({ prompt: "multiline question" });
+    expect(parseSideChatCommand("/sideways nope")).toBeNull();
+    expect(parseSideChatCommand("not /btw")).toBeNull();
+
+    expect(isClearComposerCommand("/clear")).toBe(true);
+    expect(isClearComposerCommand("  /CLEAR  ")).toBe(true);
+    expect(isClearComposerCommand("/clear extra")).toBe(false);
+
+    expect(isForkComposerCommand("/fork")).toBe(true);
+    expect(isForkComposerCommand("/fork extra")).toBe(false);
+
+    expect(isModelComposerCommand("/model")).toBe(true);
+    expect(isSecretComposerCommand("/secret")).toBe(true);
+    expect(isUsageLimitsCommand("/usage-limits")).toBe(true);
+    expect(isCompactComposerCommand("/compact")).toBe(true);
+    expect(isCompactComposerCommand("/compact focus on tests")).toBe(true);
+    expect(isCompactComposerCommand("/compaction")).toBe(false);
+
+    expect(parseCodexFeedbackCommand("/feedback")).toEqual({});
+    expect(parseCodexFeedbackCommand("/feedback slow response")).toEqual({ reason: "slow response" });
+    expect(parseCodexFeedbackCommand("hello /feedback")).toBeNull();
+
+    expect(pastedSecretReference("API_KEY", "/tmp/secrets/files/abc")).toBe(
+      "API_KEY (saved in `/tmp/secrets/files/abc`; read it inside commands and never print it)",
+    );
+
+    armFreshSession("t-fresh");
+    expect(isFreshSessionArmed("t-fresh")).toBe(true);
+    disarmFreshSession("t-fresh");
+    expect(isFreshSessionArmed("t-fresh")).toBe(false);
   });
 });

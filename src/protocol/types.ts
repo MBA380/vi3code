@@ -282,6 +282,8 @@ export interface ServerConfigSnapshot {
   readonly favoriteModels?: ReadonlyArray<FavoriteModelRef>;
   readonly threadGroupsEnabled?: boolean;
   readonly threadGroupsSupported?: boolean;
+  readonly freshContextSupported?: boolean;
+  readonly pastedSecretFiles?: boolean;
   readonly providers: ReadonlyArray<ServerProviderInfo>;
 }
 
@@ -1254,6 +1256,7 @@ export interface BackendAdapter extends DetailsBackend {
       readonly attachments?: ReadonlyArray<ChatAttachmentInput>;
       readonly sourcePlanRef?: { readonly threadId: string; readonly planId: string };
       readonly context?: ComposerContextPayload;
+      readonly freshContext?: boolean;
     },
   ): Promise<void>;
   stopThread(threadId: string, activeRunId?: string | null): Promise<void>;
@@ -1311,6 +1314,8 @@ export interface BackendAdapter extends DetailsBackend {
       | { readonly type: "save"; readonly values: Record<string, string> }
       | { readonly type: "decline" },
   ): Promise<void>;
+  storePastedSecret?(threadId: string, value: string): Promise<{ readonly file: string }>;
+  uploadFeedback?(threadId: string, reason?: string): Promise<{ readonly feedbackId: string }>;
   launchThread(options: LaunchThreadOptions): Promise<string>;
   forkThread(
     threadId: string,

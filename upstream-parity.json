@@ -27,6 +27,8 @@
       "orchestration.launchThread",
       "orchestration.searchThreads",
       "secrets.answerRequest",
+      "secrets.storePasted",
+      "provider.uploadFeedback",
       "review.getDiffPreview",
       "review.getDiffFileContents",
       "review.getBranchCommits",
@@ -124,8 +126,7 @@
         "mcpApps.*",
         "tools.list",
         "tools.agentMcpServers",
-        "agentFeedback.answerRequest",
-        "secrets.storePasted"
+        "agentFeedback.answerRequest"
       ],
       "Live VCS, Worktree & Session Import": [
         "agentSessions.scan",

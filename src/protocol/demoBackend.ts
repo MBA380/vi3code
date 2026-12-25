@@ -953,6 +953,8 @@ export class DemoBackend implements BackendAdapter {
       ],
       threadGroupsEnabled: this.threadGroupsEnabled,
       threadGroupsSupported: true,
+      freshContextSupported: true,
+      pastedSecretFiles: true,
       providers: [
         {
           instanceId: "antigravity",
@@ -1114,6 +1116,7 @@ export class DemoBackend implements BackendAdapter {
       readonly steer?: boolean;
       readonly attachments?: ReadonlyArray<ChatAttachmentInput>;
       readonly context?: ComposerContextPayload;
+      readonly freshContext?: boolean;
     },
   ): Promise<void> {
     const thread = this.findThread(threadId);
@@ -1442,6 +1445,15 @@ export class DemoBackend implements BackendAdapter {
     this.emitShell({ kind: "project.updated", project: proj });
     if (thread) this.patchThread(threadId, { projectId: id });
     return { projectId: id };
+  }
+
+  async storePastedSecret(_threadId: string, _value: string): Promise<{ readonly file: string }> {
+    const hex = `${Date.now().toString(16)}${Math.random().toString(16).slice(2)}`.padEnd(32, "0").slice(0, 32);
+    return { file: `/tmp/vi3code-demo/secrets/files/${hex}` };
+  }
+
+  async uploadFeedback(_threadId: string, _reason?: string): Promise<{ readonly feedbackId: string }> {
+    return { feedbackId: this.nextId("fb") };
   }
 
   async answerSecretRequest(threadId: string, turnItemId: string, answer: Parameters<BackendAdapter["answerSecretRequest"]>[2]) {

@@ -10,9 +10,22 @@ import {
   type DraftReviewComment,
 } from "../state/reviewComments";
 import {
+  armFreshSession,
   detectComposerTrigger,
+  disarmFreshSession,
+  isClearComposerCommand,
+  isCompactComposerCommand,
+  isForkComposerCommand,
+  isFreshSessionArmed,
+  isModelComposerCommand,
+  isSecretComposerCommand,
+  isUsageLimitsCommand,
+  parseCodexFeedbackCommand,
+  parseSideChatCommand,
+  pastedSecretReference,
   searchProviderSkills,
   searchSlashCommandItems,
+  subscribeFreshSession,
   type ComposerTrigger,
   type ProviderSkillEntry,
   type ProviderSlashCommandEntry,
@@ -46,6 +59,7 @@ import {
   FolderPlus,
   GitBranch,
   GitFork,
+  KeyRound,
   Laptop,
   MessageSquareCode,
   SquarePen,
@@ -1660,9 +1674,14 @@ const ThreadComposer = React.memo(function ThreadComposer({
     };
   }, []);
 
-  const providers = useSyncExternalStore(
+  const serverConfig = useSyncExternalStore(
     workspaceStore.subscribe,
-    () => workspaceStore.getState().serverConfig?.providers,
+    () => workspaceStore.getState().serverConfig,
+  );
+  const providers = serverConfig?.providers;
+  const freshSessionArmed = useSyncExternalStore(
+    subscribeFreshSession,
+    () => isFreshSessionArmed(thread.id),
   );
   const reviewComments = useSyncExternalStore(
     subscribeReviewComments,
@@ -1672,6 +1691,18 @@ const ThreadComposer = React.memo(function ThreadComposer({
     subscribePromptStash,
     getStashEntries,
   );
+
+  const hasThreadMessages = !isHero || (thread.itemCount ?? 0) > 0;
+  const sideChatAvailable = hasThreadMessages;
+  const forkAvailable = hasThreadMessages;
+  const freshSessionAvailable =
+    hasThreadMessages && (serverConfig?.freshContextSupported ?? true);
+  const secretAvailable =
+    serverConfig?.pastedSecretFiles === true || Boolean(workspaceStore.getBackend()?.storePastedSecret);
+  const usageLimitsAvailable = Boolean(serverConfig?.usageProviders?.length);
+  const hasNonPromptContent = attachments.length > 0 || reviewComments.length > 0;
+  const compactAvailable = hasThreadMessages && !hasNonPromptContent;
+  const sideChatDraft = !flow ? parseSideChatCommand(draft) : null;
 
   const modelDisplay = useMemo(
     () => resolveModelDisplay(thread.modelSelection, providers),
@@ -1725,12 +1756,17 @@ const ThreadComposer = React.memo(function ThreadComposer({
   const [index, setIndex] = useState(0);
   const [stashOpen, setStashOpen] = useState(false);
   const stashPopoverRef = useRef<HTMLDivElement>(null);
+  const [secretPrompt, setSecretPrompt] = useState<{ readonly insertAt: number } | null>(null);
+  const [secretName, setSecretName] = useState("API_KEY");
+  const [secretValue, setSecretValue] = useState("");
+  const [savingSecret, setSavingSecret] = useState(false);
 
   useEffect(() => {
     setTrigger(null);
     setDraftLightboxIdx(null);
     setStashOpen(false);
-  }, [flow?.id, flow?.question.id]);
+    setSecretPrompt(null);
+  }, [flow?.id, flow?.question.id, thread.id]);
 
   useEffect(() => {
     if (stashedEntries.length === 0) setStashOpen(false);
@@ -1812,10 +1848,29 @@ const ThreadComposer = React.memo(function ThreadComposer({
       providerSkills,
       trigger.query,
       trigger.atPromptStart,
+      {
+        secretAvailable,
+        sideChatAvailable,
+        forkAvailable,
+        freshSessionAvailable,
+        usageLimitsAvailable,
+        compactAvailable,
+      },
     )
       .slice(0, 12)
       .map((command) => ({ kind: "slash", id: command.id, command }));
-  }, [trigger, providerSkills, providerSlashCommands, paths]);
+  }, [
+    trigger,
+    providerSkills,
+    providerSlashCommands,
+    paths,
+    secretAvailable,
+    sideChatAvailable,
+    forkAvailable,
+    freshSessionAvailable,
+    usageLimitsAvailable,
+    compactAvailable,
+  ]);
 
   useEffect(() => {
     setIndex(0);
@@ -1859,6 +1914,50 @@ const ThreadComposer = React.memo(function ThreadComposer({
     setTrigger(null);
   }
 
+  function openSecretComposer(insertAt: number) {
+    setSecretName("API_KEY");
+    setSecretValue("");
+    setSecretPrompt({ insertAt });
+  }
+
+  async function submitSecretComposer() {
+    if (!secretPrompt || savingSecret) return;
+    const trimmedVal = secretValue.trim();
+    if (!trimmedVal) return;
+    const currentBackend = workspaceStore.getBackend();
+    if (!currentBackend?.storePastedSecret) {
+      workspaceStore.pushToast("Server does not support storing pasted secrets", "warning");
+      return;
+    }
+    setSavingSecret(true);
+    try {
+      const { file } = await currentBackend.storePastedSecret(thread.id, trimmedVal);
+      const refText = `${pastedSecretReference(secretName, file)} `;
+      const currentDraft = readDraft().draft;
+      const at = Math.max(0, Math.min(secretPrompt.insertAt, currentDraft.length));
+      const before = currentDraft.slice(0, at) + refText;
+      const after = currentDraft.slice(at);
+      setDraft(before + after);
+      setSecretValue("");
+      setSecretPrompt(null);
+      workspaceStore.pushToast("Secret saved out of chat", "success");
+      requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (!el) return;
+        el.focus();
+        el.setSelectionRange(before.length, before.length);
+        workspaceStore.setVimMode("INSERT");
+      });
+    } catch (err) {
+      workspaceStore.pushToast(
+        `Could not store secret: ${err instanceof Error ? err.message : String(err)}`,
+        "error",
+      );
+    } finally {
+      setSavingSecret(false);
+    }
+  }
+
   function acceptTriggerItem(item: TriggerMenuItem | undefined) {
     if (!trigger || !item) return;
     const activeTrigger = trigger;
@@ -1877,25 +1976,41 @@ const ThreadComposer = React.memo(function ThreadComposer({
         workspaceStore.setActiveModal("models");
         return;
       }
+      if (cmd.name === "secret") {
+        clearTriggerToken(activeTrigger);
+        openSecretComposer(activeTrigger.start);
+        return;
+      }
+      if (cmd.name === "side" || cmd.name === "btw") {
+        replaceTriggerToken(activeTrigger, `/${cmd.name} `);
+        return;
+      }
       if (cmd.name === "fork") {
+        if (hasNonPromptContent) {
+          workspaceStore.pushToast("Remove attachments or review comments before running /fork", "warning");
+          return;
+        }
         clearTriggerToken(activeTrigger);
         void workspaceStore.forkThread(thread.id);
         return;
       }
       if (cmd.name === "clear") {
-        const current = readDraft();
-        for (const a of current.attachments) releaseDraftBlobUrl(draftKey, a.previewUrl);
-        saveDraft(emptyDraft);
-        setTrigger(null);
+        clearTriggerToken(activeTrigger);
+        armFreshSession(thread.id);
+        workspaceStore.pushToast("Fresh session armed for your next message", "info");
         requestAnimationFrame(() => {
           const el = textareaRef.current;
           if (!el) return;
           el.focus();
-          el.setSelectionRange(0, 0);
           workspaceStore.setVimMode("INSERT");
         });
         return;
       }
+    }
+    if (cmd.source === "provider" && cmd.name === "usage-limits" && !hasNonPromptContent) {
+      clearTriggerToken(activeTrigger);
+      workspaceStore.setActiveModal("usage");
+      return;
     }
     replaceTriggerToken(activeTrigger, `${cmd.insertText} `);
   }
@@ -2341,23 +2456,152 @@ const ThreadComposer = React.memo(function ThreadComposer({
     }
   };
   const handleSend = async (steer = defaultSteer) => {
-    if (flow) return respond();
-    if (!canSend || readDraft().sending) return;
+    const rawDraftAtSend = readDraft().draft;
+    const sideChatCommand = parseSideChatCommand(rawDraftAtSend);
+    if (flow && !sideChatCommand) return respond();
+    if ((!canSend && !sideChatCommand) || readDraft().sending) return;
     const input = textareaRef.current;
     if (recordingNote && !(await toggleVoiceDictation())) return;
     const pendingComments = getReviewComments(thread.id);
     const context = pendingComments.length > 0 ? buildReviewCommentContext(pendingComments) : undefined;
-    const pending = { ...readDraft(), sending: true };
+    const currentSnapshot = readDraft();
+    const trimmedPrompt = currentSnapshot.draft.trim();
+    const holdsOnlyText = currentSnapshot.attachments.length === 0 && pendingComments.length === 0;
+
+    const clearComposerAfterLocalCommand = (keepFocus = false) => {
+      if (readDraft() !== currentSnapshot) return;
+      saveDraft(emptyDraft);
+      setTrigger(null);
+      if (!keepFocus && input?.isConnected && input === textareaRef.current && document.activeElement === input) {
+        input.blur();
+        workspaceStore.setVimMode("NORMAL");
+      }
+    };
+
+    // 1. `/btw [prompt]` or `/side [prompt]` — always forks a side chat and never steers/queues the main thread.
+    if (sideChatCommand) {
+      if (!sideChatAvailable) {
+        workspaceStore.pushToast("Send a message in this thread before starting a side chat", "warning");
+        return;
+      }
+      const pending = { ...currentSnapshot, sending: true };
+      saveDraft(pending);
+      try {
+        const hasSideContent = Boolean(
+          sideChatCommand.prompt ||
+            pending.attachments.length > 0 ||
+            (context?.records?.length ?? 0) > 0,
+        );
+        const forkedId = await workspaceStore.startSideChat(
+          thread.id,
+          hasSideContent
+            ? {
+                text: sideChatCommand.prompt,
+                attachments: pending.attachments,
+                ...(context !== undefined ? { context } : {}),
+              }
+            : undefined,
+        );
+        if (!forkedId) return;
+        if (pendingComments.length > 0) {
+          if (getReviewComments(thread.id) === pendingComments) {
+            clearReviewComments(thread.id);
+          } else {
+            for (const comment of pendingComments) removeReviewComment(thread.id, comment.id);
+          }
+        }
+        if (readDraft() !== pending) return;
+        for (const a of pending.attachments) releaseDraftBlobUrl(draftKey, a.previewUrl);
+        saveDraft(emptyDraft);
+        setTrigger(null);
+      } finally {
+        const current = readDraft();
+        if (current.sending) saveDraft({ ...current, sending: false });
+      }
+      return;
+    }
+
+    // 2. Local text-only slash commands matching upstream T3 Code main.
+    if (holdsOnlyText && !flow) {
+      if (isModelComposerCommand(trimmedPrompt)) {
+        clearComposerAfterLocalCommand();
+        workspaceStore.setActiveModal("models");
+        return;
+      }
+      if (isSecretComposerCommand(trimmedPrompt)) {
+        if (!secretAvailable) {
+          workspaceStore.pushToast("Server does not support storing pasted secrets", "warning");
+          return;
+        }
+        clearComposerAfterLocalCommand(true);
+        openSecretComposer(0);
+        return;
+      }
+      if (isUsageLimitsCommand(trimmedPrompt)) {
+        clearComposerAfterLocalCommand();
+        workspaceStore.setActiveModal("usage");
+        return;
+      }
+      if (isForkComposerCommand(trimmedPrompt)) {
+        if (!forkAvailable) {
+          workspaceStore.pushToast("Cannot fork from the last response.", "info");
+          return;
+        }
+        clearComposerAfterLocalCommand();
+        void workspaceStore.forkThread(thread.id);
+        return;
+      }
+      if (isClearComposerCommand(trimmedPrompt)) {
+        if (!freshSessionAvailable) {
+          workspaceStore.pushToast("Fresh sessions are not available on this thread.", "info");
+          return;
+        }
+        armFreshSession(thread.id);
+        clearComposerAfterLocalCommand(true);
+        workspaceStore.pushToast("Fresh session armed for your next message", "info");
+        requestAnimationFrame(() => textareaRef.current?.focus());
+        return;
+      }
+      const feedbackCmd = parseCodexFeedbackCommand(trimmedPrompt);
+      if (feedbackCmd && backend?.uploadFeedback && (provider?.driverKind === "codex" || backend.mode === "demo")) {
+        const pending = { ...currentSnapshot, sending: true };
+        saveDraft(pending);
+        try {
+          const res = await backend.uploadFeedback(thread.id, feedbackCmd.reason);
+          workspaceStore.pushToast(`Feedback sent (ID: ${res.feedbackId})`, "success");
+          if (readDraft() === pending) {
+            saveDraft(emptyDraft);
+            setTrigger(null);
+          }
+        } catch (err) {
+          workspaceStore.pushToast(
+            `Could not send feedback: ${err instanceof Error ? err.message : String(err)}`,
+            "error",
+          );
+        } finally {
+          const current = readDraft();
+          if (current.sending) saveDraft({ ...current, sending: false });
+        }
+        return;
+      }
+    }
+
+    const useFreshContext = freshSessionAvailable && isFreshSessionArmed(thread.id);
+    const effectiveSteer =
+      useFreshContext || (holdsOnlyText && isCompactComposerCommand(trimmedPrompt)) ? false : steer;
+    const pending = { ...currentSnapshot, sending: true };
     saveDraft(pending);
     // Arm bottom-following immediately so incoming user messages and composer shrinkage never disarm it.
     if (scrollContainerRef.current) jumpToLatest();
     try {
       const ok = await workspaceStore.sendMessage(thread.id, pending.draft, {
-        steer,
+        steer: effectiveSteer,
         attachments: pending.attachments,
         ...(context !== undefined ? { context } : {}),
+        ...(useFreshContext ? { freshContext: true } : {}),
       });
       if (ok !== true) return;
+      if (useFreshContext) disarmFreshSession(thread.id);
       if (pendingComments.length > 0) {
         if (getReviewComments(thread.id) === pendingComments) {
           clearReviewComments(thread.id);
@@ -2499,6 +2743,85 @@ const ThreadComposer = React.memo(function ThreadComposer({
                 : "border-[var(--border)]/85"
           }`}
         >
+          {freshSessionArmed && freshSessionAvailable && !flow && (
+            <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--accent-soft)]/50 px-3.5 py-1.5 text-xs text-[var(--accent)]">
+              <span className="truncate">
+                Fresh session armed — your next message starts without earlier context.
+              </span>
+              <button
+                type="button"
+                onClick={() => disarmFreshSession(thread.id)}
+                className="shrink-0 rounded px-1.5 py-0.5 font-mono text-[11px] hover:bg-[var(--bg-hover)] cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          )}
+          {secretPrompt && (
+            <div
+              role="dialog"
+              aria-label="Store secret out of chat"
+              onPointerDown={(e) => e.stopPropagation()}
+              className="border-b border-[var(--border)] bg-[var(--bg-elevated)]/95 px-3.5 py-2.5 space-y-2 text-xs"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
+                  <KeyRound size={13} className="text-[var(--accent)]" />
+                  Add secret (stored in a local file, kept out of chat)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSecretPrompt(null);
+                    textareaRef.current?.focus();
+                  }}
+                  className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={secretName}
+                  onChange={(e) => setSecretName(e.target.value)}
+                  onFocus={() => workspaceStore.setVimMode("INSERT")}
+                  placeholder="Name (e.g. API_KEY)"
+                  className="w-36 rounded-lg border border-[var(--border)] bg-[var(--bg-panel)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                />
+                <input
+                  type="password"
+                  autoFocus
+                  value={secretValue}
+                  onChange={(e) => setSecretValue(e.target.value)}
+                  onFocus={() => workspaceStore.setVimMode("INSERT")}
+                  onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setSecretPrompt(null);
+                      textareaRef.current?.focus();
+                    } else if (e.key === "Enter") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      void submitSecretComposer();
+                    }
+                  }}
+                  placeholder="Paste secret value…"
+                  className="min-w-[180px] flex-1 rounded-lg border border-[var(--border)] bg-[var(--bg-panel)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={!secretValue.trim() || savingSecret}
+                  onClick={() => void submitSecretComposer()}
+                  className="rounded-lg bg-[var(--accent)] px-3 py-1.5 font-mono text-xs font-semibold text-[var(--bg-status)] disabled:opacity-40 cursor-pointer"
+                >
+                  {savingSecret ? "Saving…" : "Save"}
+                </button>
+              </div>
+            </div>
+          )}
           {flow && prompt && (
             <QuestionPanel
               key={JSON.stringify([flow.id, flow.question.id])}
@@ -3125,7 +3448,7 @@ const ThreadComposer = React.memo(function ThreadComposer({
               {flow && flow.index > 0 && (
                 <button type="button" className="vi-tool" disabled={questionDisabled} onClick={() => moveQuestion(-1)}>Back</button>
               )}
-              {running && !flow && (
+              {running && !flow && !sideChatDraft && (
                 <button
                   type="button"
                   className="vi-tool disabled:opacity-50"
@@ -3204,7 +3527,19 @@ const ThreadComposer = React.memo(function ThreadComposer({
                   <Mic className="w-3.5 h-3.5" />
                 )}
               </button>
-              {!sending && !flow && !running ? (
+              {sideChatDraft && !flow && !sending ? (
+                <button
+                  type="button"
+                  className="inline-flex items-center gap-1 px-2.5 h-8 rounded-lg bg-[var(--accent)] text-[var(--bg-status)] font-semibold text-xs hover:opacity-90 disabled:opacity-40 cursor-pointer"
+                  title="Send in a new side chat (Enter)"
+                  disabled={!sideChatAvailable}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => void handleSend(false)}
+                >
+                  <GitFork size={13} />
+                  <span>Side chat</span>
+                </button>
+              ) : !sending && !flow && !running ? (
                 <button
                   type="button"
                   title="Send message (Enter)"

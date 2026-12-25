@@ -2253,10 +2253,11 @@ export class WorkspaceStore {
       readonly attachments?: ReadonlyArray<ChatAttachmentInput>;
       readonly sourcePlanRef?: { readonly threadId: string; readonly planId: string };
       readonly context?: ReviewCommentContextPayload;
+      readonly freshContext?: boolean;
     },
   ): Promise<boolean> {
     const backend = this.backend;
-    if (!backend || (!text.trim() && !(options?.attachments?.length))) return false;
+    if (!backend || (!text.trim() && !(options?.attachments?.length) && !(options?.context?.records?.length))) return false;
     const thread = this.getThreadById(threadId);
     const projection = this.state.projections[threadId] ?? null;
     const execution = deriveThreadExecution(thread, projection);
@@ -2264,10 +2265,11 @@ export class WorkspaceStore {
       const sendOptions = {
         modelSelection: (projection?.thread ?? thread)?.modelSelection,
         activeRunId: execution.activeRun?.id ?? null,
-        steer: options?.steer,
+        steer: options?.freshContext ? false : options?.steer,
         attachments: options?.attachments,
         sourcePlanRef: options?.sourcePlanRef,
         ...(options?.context !== undefined ? { context: options.context } : {}),
+        ...(options?.freshContext ? { freshContext: true } : {}),
       };
       await backend.sendMessage(threadId, text.trim(), sendOptions);
       if (this.backend !== backend) return false;
@@ -2734,20 +2736,71 @@ export class WorkspaceStore {
   async forkThread(
     threadId: string,
     options?: { readonly sideChat?: boolean; readonly openInSplit?: boolean },
-  ): Promise<void> {
+  ): Promise<string | null> {
     const backend = this.backend;
-    if (!backend) return;
+    if (!backend) return null;
     try {
-      const forkedId = await backend.forkThread(threadId, undefined, { sideChat: options?.sideChat });
-      if (this.backend !== backend) return;
+      const forkedId = await backend.forkThread(
+        threadId,
+        options?.sideChat ? "Side chat" : undefined,
+        { sideChat: options?.sideChat },
+      );
+      if (this.backend !== backend) return null;
       if (forkedId) {
         this.openThread(forkedId, { split: options?.openInSplit ?? Boolean(options?.sideChat), focus: true });
         void this.loadThreadFamily(threadId);
         this.pushToast(options?.sideChat ? "Started side chat" : "Forked thread", "success");
+        return forkedId;
       }
+      return null;
     } catch (err) {
-      if (this.backend !== backend) return;
+      if (this.backend !== backend) return null;
       this.pushToast(`Fork failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+      return null;
+    }
+  }
+
+  async startSideChat(
+    sourceThreadId: string,
+    message?: {
+      readonly text: string;
+      readonly attachments?: ReadonlyArray<ChatAttachmentInput>;
+      readonly context?: ReviewCommentContextPayload;
+    },
+  ): Promise<string | null> {
+    const backend = this.backend;
+    if (!backend) return null;
+    const sourceThread = this.getThreadById(sourceThreadId);
+    const sourceProjection = this.state.projections[sourceThreadId] ?? null;
+    const modelSelection = (sourceProjection?.thread ?? sourceThread)?.modelSelection;
+    try {
+      const forkedId = await backend.forkThread(sourceThreadId, "Side chat", { sideChat: true });
+      if (this.backend !== backend || !forkedId) return null;
+      this.openThread(forkedId, { split: true, focus: true });
+      void this.loadThreadFamily(sourceThreadId);
+      const hasMessage = Boolean(
+        message &&
+          (message.text.trim() ||
+            (message.attachments?.length ?? 0) > 0 ||
+            (message.context?.records?.length ?? 0) > 0),
+      );
+      if (hasMessage && message) {
+        await backend.sendMessage(forkedId, message.text.trim(), {
+          ...(modelSelection ? { modelSelection } : {}),
+          ...(message.attachments?.length ? { attachments: message.attachments } : {}),
+          ...(message.context?.records?.length ? { context: message.context } : {}),
+        });
+        if (this.backend !== backend) return null;
+        this.pushToast("Sent to side chat", "success");
+      } else {
+        this.setState({ focusComposerRequest: { threadId: forkedId, nonce: ++this.injectionNonce } });
+        this.pushToast("Started side chat", "success");
+      }
+      return forkedId;
+    } catch (err) {
+      if (this.backend !== backend) return null;
+      this.pushToast(`Side chat failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+      return null;
     }
   }
 

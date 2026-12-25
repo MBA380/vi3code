@@ -35,13 +35,52 @@ export interface SlashCommandItem {
   readonly hint?: string;
 }
 
+export interface SlashMenuAvailability {
+  readonly secretAvailable?: boolean;
+  readonly sideChatAvailable?: boolean;
+  readonly sideChatDisabledReason?: string | null;
+  readonly forkAvailable?: boolean;
+  readonly freshSessionAvailable?: boolean;
+  readonly usageLimitsAvailable?: boolean;
+  readonly compactAvailable?: boolean;
+}
+
+export const USAGE_LIMITS_COMMAND: ProviderSlashCommandEntry = {
+  name: "usage-limits",
+  description: "Show this provider's usage limits",
+};
+
 export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandItem[] = [
   {
     id: "builtin:model",
     name: "model",
     insertText: "/model",
     label: "/model",
-    description: "Switch model",
+    description: "Switch response model for this thread",
+    source: "builtin",
+  },
+  {
+    id: "builtin:secret",
+    name: "secret",
+    insertText: "/secret",
+    label: "/secret",
+    description: "Add a key or password, kept out of chat",
+    source: "builtin",
+  },
+  {
+    id: "builtin:side",
+    name: "side",
+    insertText: "/side",
+    label: "/side",
+    description: "Ask a side question in a new side chat",
+    source: "builtin",
+  },
+  {
+    id: "builtin:btw",
+    name: "btw",
+    insertText: "/btw",
+    label: "/btw",
+    description: "Same as /side",
     source: "builtin",
   },
   {
@@ -49,7 +88,7 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandItem[] = [
     name: "fork",
     insertText: "/fork",
     label: "/fork",
-    description: "Fork current thread",
+    description: "Fork from the last response",
     source: "builtin",
   },
   {
@@ -57,7 +96,7 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandItem[] = [
     name: "clear",
     insertText: "/clear",
     label: "/clear",
-    description: "Start a fresh session / clear context",
+    description: "Start a fresh session; earlier messages stay visible",
     source: "builtin",
   },
 ];
@@ -67,6 +106,90 @@ const CURRENCY_AMOUNT_PATTERN = /^\d[\d,_]*(?:\.\d+)?(?:[kKmMbBtT])?(?:\/[a-zA-Z
 
 // Matches trailing line reference like `file.ts:12` or `file.ts:12-20` or `file.ts:12:4`.
 const LINE_REFERENCE_PATTERN = /:\d+(?:[:-]\d+)?$/;
+
+/** `/clear` as the whole message arms a fresh session instead of sending. */
+export function isClearComposerCommand(text: string): boolean {
+  return /^\/clear\s*$/i.test(text.trim());
+}
+
+/** `/fork` as the whole message forks from the latest response. */
+export function isForkComposerCommand(text: string): boolean {
+  return text.trim().toLowerCase() === "/fork";
+}
+
+/** `/model` as the whole message opens the model picker. */
+export function isModelComposerCommand(text: string): boolean {
+  return /^\/model\s*$/i.test(text.trim());
+}
+
+/** `/secret` as the whole message opens the secret entry flow. */
+export function isSecretComposerCommand(text: string): boolean {
+  return /^\/secret\s*$/i.test(text.trim());
+}
+
+/** `/usage-limits` as the whole message opens the provider usage limits panel. */
+export function isUsageLimitsCommand(text: string): boolean {
+  return text.trim().toLowerCase() === "/usage-limits";
+}
+
+/** Explicit `/compact` command (never steers a running turn). */
+export function isCompactComposerCommand(text: string): boolean {
+  return /^\/compact(?:\s|$)/i.test(text.trim());
+}
+
+/**
+ * `/side [prompt]`, or its alias `/btw [prompt]`, as the whole message.
+ * Repeated `/btw` on the same line counts once so providers like Claude Code never reject a
+ * prompt that begins with `/btw`; after `/side`, `/btw` stays literal.
+ */
+export function parseSideChatCommand(text: string): { readonly prompt: string } | null {
+  const match = /^\/(?:side|btw(?:[^\S\n]+\/btw)*)(?=\s|$)[^\S\n]*([\s\S]*)$/i.exec(text.trim());
+  return match ? { prompt: (match[1] ?? "").trim() } : null;
+}
+
+/** `/feedback [reason]` uploads thread feedback for Codex providers. */
+export function parseCodexFeedbackCommand(text: string): { readonly reason?: string } | null {
+  const match = /^\/feedback(?:\s+([\s\S]*))?$/iu.exec(text.trim());
+  if (!match) return null;
+  const reason = match[1]?.trim();
+  return reason ? { reason } : {};
+}
+
+/** Upstream reference text inserted in place of a stored secret file. */
+export function pastedSecretReference(name: string, file: string): string {
+  const cleanName = name.trim().replace(/[^A-Za-z0-9_]/g, "_") || "SECRET";
+  const safeName = /^[A-Za-z_]/.test(cleanName) ? cleanName.slice(0, 64) : `_${cleanName}`.slice(0, 64);
+  return `${safeName} (saved in \`${file}\`; read it inside commands and never print it)`;
+}
+
+const armedFreshSessions = new Set<string>();
+const freshSessionListeners = new Set<() => void>();
+
+function emitFreshSession(): void {
+  for (const listener of freshSessionListeners) listener();
+}
+
+export function subscribeFreshSession(listener: () => void): () => void {
+  freshSessionListeners.add(listener);
+  return () => {
+    freshSessionListeners.delete(listener);
+  };
+}
+
+export function isFreshSessionArmed(threadId: string): boolean {
+  return armedFreshSessions.has(threadId);
+}
+
+export function armFreshSession(threadId: string): void {
+  if (!threadId || armedFreshSessions.has(threadId)) return;
+  armedFreshSessions.add(threadId);
+  emitFreshSession();
+}
+
+export function disarmFreshSession(threadId: string): void {
+  if (!armedFreshSessions.delete(threadId)) return;
+  emitFreshSession();
+}
 
 /** Returns true for currency literals like `$5`, `$10k`, `$20/month`. */
 export function isCurrencyAmountQuery(query: string): boolean {
@@ -179,28 +302,60 @@ export function searchProviderSkills(
 }
 
 /**
- * Merges built-ins (`/model`, `/fork`, `/clear`), provider commands, and `/skill:<name>` items.
- * At prompt start shows all categories (deduping `/fork` and `/clear` built-ins).
- * Mid-prompt restricts to `/model` and `/skill:<name>`.
+ * Merges built-ins (`/model`, `/secret`, `/side`, `/btw`, `/fork`, `/clear`),
+ * provider commands (including `/usage-limits`), and `/skill:<name>` items.
+ * At prompt start shows all available categories (deduping provider commands that shadow built-ins).
+ * Mid-prompt restricts built-ins to `/model` and `/secret` alongside `/skill:<name>`.
  */
 export function searchSlashCommandItems(
   providerCommands: readonly ProviderSlashCommandEntry[],
   skills: readonly ProviderSkillEntry[],
   query: string,
   atPromptStart: boolean,
+  availability: SlashMenuAvailability = {},
 ): SlashCommandItem[] {
   const items: SlashCommandItem[] = [];
   const seenNames = new Set<string>();
+  const {
+    secretAvailable = true,
+    sideChatAvailable = true,
+    sideChatDisabledReason = null,
+    forkAvailable = true,
+    freshSessionAvailable = true,
+    usageLimitsAvailable = false,
+    compactAvailable = true,
+  } = availability;
+
+  const isBuiltinVisible = (name: string): boolean => {
+    if (name === "model") return true;
+    if (name === "secret") return secretAvailable;
+    if (!atPromptStart) return false;
+    if (name === "side" || name === "btw") return sideChatAvailable;
+    if (name === "fork") return forkAvailable;
+    if (name === "clear") return freshSessionAvailable;
+    return true;
+  };
+
+  for (const builtin of BUILTIN_SLASH_COMMANDS) {
+    seenNames.add(builtin.name.toLowerCase());
+    if (!isBuiltinVisible(builtin.name)) continue;
+    const description =
+      (builtin.name === "side" || builtin.name === "btw") && sideChatDisabledReason
+        ? sideChatDisabledReason
+        : builtin.description;
+    items.push(description === builtin.description ? builtin : { ...builtin, description });
+  }
 
   if (atPromptStart) {
-    for (const builtin of BUILTIN_SLASH_COMMANDS) {
-      items.push(builtin);
-      seenNames.add(builtin.name.toLowerCase());
+    const mergedProviderCommands: ProviderSlashCommandEntry[] = [...providerCommands];
+    if (usageLimitsAvailable) {
+      mergedProviderCommands.push(USAGE_LIMITS_COMMAND);
     }
-    for (const cmd of providerCommands) {
+    for (const cmd of mergedProviderCommands) {
       const cleanName = cmd.name.replace(/^\/+/, "").trim();
       const key = cleanName.toLowerCase();
       if (!cleanName || seenNames.has(key)) continue;
+      if (key === "compact" && !compactAvailable) continue;
       seenNames.add(key);
       items.push({
         id: `provider:${cleanName}`,
@@ -212,9 +367,6 @@ export function searchSlashCommandItems(
         ...(cmd.input?.hint ? { hint: cmd.input.hint } : {}),
       });
     }
-  } else {
-    const modelBuiltin = BUILTIN_SLASH_COMMANDS.find((c) => c.name === "model");
-    if (modelBuiltin) items.push(modelBuiltin);
   }
 
   const eligibleSkills = searchProviderSkills(skills, "");
