@@ -646,6 +646,9 @@ export class WorkspaceStore {
   private unsubServerConfig: (() => void) | null = null;
   private unsubTerminalMetadata: (() => void) | null = null;
   private terminalSummaries = new Map<string, TerminalSummaryInfo>();
+  private workspaceSnapshotInFlight = new Set<string>();
+  private workspaceSnapshotMeta = new Map<string, { lastRequestedAt: number; failedAttempts: number; retryNotBefore: number }>();
+  private workspaceSnapshotTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private pendingTextDeltas = new Map<string, Array<Extract<ThreadStreamEvent, { kind: "text-delta" }>>>();
   private deltaFlushHandle: { kind: "raf" | "timeout"; id: number | ReturnType<typeof setTimeout> } | null = null;
   private jumpList: JumpListState = INITIAL_JUMP_LIST;
@@ -1005,6 +1008,10 @@ export class WorkspaceStore {
     this.pendingRouteSecondaryId = null;
     this.inFlightFamilies.clear();
     this.pendingRollbacks.clear();
+    this.workspaceSnapshotInFlight.clear();
+    this.workspaceSnapshotMeta.clear();
+    for (const timer of this.workspaceSnapshotTimers.values()) clearTimeout(timer);
+    this.workspaceSnapshotTimers.clear();
     this.cancelTextDeltaFlush();
     this.pendingTextDeltas.clear();
     this.unsubShell?.();
@@ -1876,6 +1883,110 @@ export class WorkspaceStore {
       this.serverConfigRev += 1;
       this.setState({ serverConfig });
     }
+  }
+
+  ensureProviderWorkspaceSnapshot(
+    instanceId: string,
+    cwd: string,
+    options?: { readonly force?: boolean },
+  ): void {
+    const backend = this.backend;
+    if (!backend?.refreshProviderWorkspace || !instanceId || !cwd) return;
+    const normalizedCwd = cwd.replace(/\\/g, "/").replace(/\/+$/, "");
+    const key = `${instanceId}\0${normalizedCwd}`;
+    if (this.workspaceSnapshotInFlight.has(key)) return;
+
+    const now = Date.now();
+    const force = options?.force === true;
+    const provider = this.state.serverConfig?.providers.find((p) => p.instanceId === instanceId);
+    const existing = provider?.workspaceSnapshots?.find((snap) => {
+      const sc = snap.cwd.replace(/\\/g, "/").replace(/\/+$/, "");
+      return sc === normalizedCwd;
+    });
+    const TTL_MS = 5 * 60_000;
+    const checkedMs = existing?.checkedAt ? Date.parse(existing.checkedAt) : Number.NaN;
+    const isComplete = Boolean(existing && !existing.slashCommandsPending);
+    const isCurrent = isComplete && Number.isFinite(checkedMs) && now - checkedMs < TTL_MS;
+    if (!force && isCurrent) return;
+
+    const meta = this.workspaceSnapshotMeta.get(key) ?? {
+      lastRequestedAt: 0,
+      failedAttempts: 0,
+      retryNotBefore: 0,
+    };
+    if (!force) {
+      if (meta.failedAttempts >= 3 && now - meta.lastRequestedAt < TTL_MS) return;
+      if (now < meta.retryNotBefore) return;
+    }
+
+    const pendingTimer = this.workspaceSnapshotTimers.get(key);
+    if (pendingTimer !== undefined) {
+      clearTimeout(pendingTimer);
+      this.workspaceSnapshotTimers.delete(key);
+    }
+
+    const gen = this.connectionGen;
+    this.workspaceSnapshotInFlight.add(key);
+    this.workspaceSnapshotMeta.set(key, {
+      ...meta,
+      lastRequestedAt: now,
+      ...(force ? { failedAttempts: 0, retryNotBefore: 0 } : {}),
+    });
+
+    void backend
+      .refreshProviderWorkspace(instanceId, cwd, { fresh: force })
+      .then((providers) => {
+        if (gen !== this.connectionGen || this.backend !== backend) return;
+        if (!providers) {
+          this.workspaceSnapshotMeta.set(key, {
+            lastRequestedAt: now,
+            failedAttempts: meta.failedAttempts + 1,
+            retryNotBefore: Date.now() + 10_000,
+          });
+          return;
+        }
+        const currentConfig = this.state.serverConfig;
+        if (currentConfig) {
+          this.serverConfigRev += 1;
+          this.setState({ serverConfig: { ...currentConfig, providers } });
+        }
+        const updatedProvider = providers.find((p) => p.instanceId === instanceId);
+        const updatedSnap = updatedProvider?.workspaceSnapshots?.find((snap) => {
+          const sc = snap.cwd.replace(/\\/g, "/").replace(/\/+$/, "");
+          return sc === normalizedCwd;
+        });
+        if (updatedSnap?.slashCommandsPending) {
+          const timer = setTimeout(() => {
+            this.workspaceSnapshotTimers.delete(key);
+            if (gen === this.connectionGen) {
+              this.ensureProviderWorkspaceSnapshot(instanceId, cwd);
+            }
+          }, 1_500);
+          this.workspaceSnapshotTimers.set(key, timer);
+          this.workspaceSnapshotMeta.set(key, {
+            lastRequestedAt: now,
+            failedAttempts: 0,
+            retryNotBefore: Date.now() + 1_000,
+          });
+        } else {
+          this.workspaceSnapshotMeta.set(key, {
+            lastRequestedAt: now,
+            failedAttempts: 0,
+            retryNotBefore: 0,
+          });
+        }
+      })
+      .catch(() => {
+        if (gen !== this.connectionGen) return;
+        this.workspaceSnapshotMeta.set(key, {
+          lastRequestedAt: now,
+          failedAttempts: meta.failedAttempts + 1,
+          retryNotBefore: Date.now() + 10_000,
+        });
+      })
+      .finally(() => {
+        this.workspaceSnapshotInFlight.delete(key);
+      });
   }
 
   async setThreadGroupsEnabled(enabled: boolean): Promise<void> {

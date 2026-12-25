@@ -137,6 +137,11 @@ export function isCompactComposerCommand(text: string): boolean {
   return /^\/compact(?:\s|$)/i.test(text.trim());
 }
 
+/** `/reload-skills` and `/reload-plugins` rescan provider workspace skills/commands. */
+export function isSkillReloadCommand(text: string): boolean {
+  return /^\/reload-(?:skills|plugins)\s*$/i.test(text.trim());
+}
+
 /**
  * `/side [prompt]`, or its alias `/btw [prompt]`, as the whole message.
  * Repeated `/btw` on the same line counts once so providers like Claude Code never reject a
@@ -346,6 +351,7 @@ export function searchSlashCommandItems(
     items.push(description === builtin.description ? builtin : { ...builtin, description });
   }
 
+  const providerCommandNames = new Set<string>();
   if (atPromptStart) {
     const mergedProviderCommands: ProviderSlashCommandEntry[] = [...providerCommands];
     if (usageLimitsAvailable) {
@@ -357,6 +363,7 @@ export function searchSlashCommandItems(
       if (!cleanName || seenNames.has(key)) continue;
       if (key === "compact" && !compactAvailable) continue;
       seenNames.add(key);
+      providerCommandNames.add(key);
       items.push({
         id: `provider:${cleanName}`,
         name: cleanName,
@@ -372,6 +379,10 @@ export function searchSlashCommandItems(
   const eligibleSkills = searchProviderSkills(skills, "");
   for (const skill of eligibleSkills) {
     const cleanName = skill.name.trim();
+    const skillKey = cleanName.toLowerCase();
+    // Upstream `dedupeSlashMenuItems`: when a provider exposes a skill natively as `/<name>`
+    // in `slashCommands`, keep `/<name>` and drop the duplicate `/skill:<name>` entry.
+    if (atPromptStart && providerCommandNames.has(skillKey)) continue;
     const skillCmdName = `skill:${cleanName}`;
     const desc = skill.shortDescription ?? skill.description;
     items.push({

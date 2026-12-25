@@ -234,6 +234,7 @@ export interface ServerProviderWorkspaceSnapshot {
   readonly fallbackCwd?: string;
   readonly checkedAt?: string;
   readonly slashCommands?: ReadonlyArray<ServerProviderSlashCommand>;
+  readonly slashCommandsPending?: boolean;
   readonly skills?: ReadonlyArray<ServerProviderSkill>;
 }
 
@@ -253,6 +254,7 @@ export interface ServerProviderInfo {
   readonly skills?: ReadonlyArray<ServerProviderSkill>;
   readonly slashCommands?: ReadonlyArray<ServerProviderSlashCommand>;
   readonly workspaceSnapshots?: ReadonlyArray<ServerProviderWorkspaceSnapshot>;
+  readonly workspaceRescannedAt?: string;
 }
 
 export interface FavoriteModelRef {
@@ -1236,6 +1238,11 @@ export interface BackendAdapter extends DetailsBackend {
   getUsageSummary?(days: number): Promise<UsageSummary>;
   refreshUsage?(fresh: boolean): Promise<void>;
   getServerConfig(refresh?: boolean): Promise<ServerConfigSnapshot>;
+  refreshProviderWorkspace?(
+    instanceId: string,
+    cwd: string,
+    options?: { readonly fresh?: boolean },
+  ): Promise<ReadonlyArray<ServerProviderInfo> | null>;
   updateServerSettings?(patch: Record<string, unknown>): Promise<void>;
   subscribeShell(onEvent: (event: ShellEvent) => void): () => void;
   subscribeThread(threadId: string, onEvent: (event: ThreadStreamEvent) => void): () => void;

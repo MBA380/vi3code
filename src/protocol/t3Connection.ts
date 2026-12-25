@@ -594,6 +594,7 @@ function parseWorkspaceSnapshots(raw: unknown): ServerProviderWorkspaceSnapshot[
       ...(typeof rec.fallbackCwd === "string" ? { fallbackCwd: rec.fallbackCwd } : {}),
       ...(typeof rec.checkedAt === "string" ? { checkedAt: rec.checkedAt } : {}),
       ...(slashCommands ? { slashCommands } : {}),
+      ...(rec.slashCommandsPending === true ? { slashCommandsPending: true } : {}),
       ...(skills ? { skills } : {}),
     });
   }
@@ -657,15 +658,10 @@ function normalizeThreadTurnDiff(
   };
 }
 
-function parseServerConfig(raw: unknown): ServerConfigSnapshot {
-  const data = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
-  const env = (data.environment && typeof data.environment === "object"
-    ? data.environment
-    : {}) as Record<string, unknown>;
-  const capabilities = (env.capabilities && typeof env.capabilities === "object"
-    ? env.capabilities
-    : {}) as Record<string, unknown>;
-  const rawProviders = data.providers;
+function parseProviderList(
+  rawProviders: unknown,
+  modelCapabilityProfiles?: Record<string, unknown>,
+): ServerProviderInfo[] {
   const providers: ServerProviderInfo[] = [];
 
   const pushProvider = (rec: Record<string, unknown>, fallbackKey: string) => {
@@ -694,10 +690,13 @@ function parseServerConfig(raw: unknown): ServerConfigSnapshot {
       enabled: rec.enabled !== false,
       status: typeof rec.status === "string" ? rec.status : undefined,
       ...(runtimeModes ? { supportedRuntimeModes: runtimeModes } : {}),
-      models: parseProviderModels(rec.models, data.modelCapabilityProfiles as Record<string, unknown> | undefined),
+      models: parseProviderModels(rec.models, modelCapabilityProfiles),
       ...(skills ? { skills } : {}),
       ...(slashCommands ? { slashCommands } : {}),
       ...(workspaceSnapshots ? { workspaceSnapshots } : {}),
+      ...(typeof rec.workspaceRescannedAt === "string"
+        ? { workspaceRescannedAt: rec.workspaceRescannedAt }
+        : {}),
     });
   };
 
@@ -710,6 +709,57 @@ function parseServerConfig(raw: unknown): ServerConfigSnapshot {
       if (value && typeof value === "object") pushProvider(value as Record<string, unknown>, key);
     }
   }
+
+  return providers;
+}
+
+function mergeWorkspaceSnapshotArrays(
+  previous: ReadonlyArray<ServerProviderWorkspaceSnapshot> | undefined,
+  incoming: ReadonlyArray<ServerProviderWorkspaceSnapshot> | undefined,
+): ReadonlyArray<ServerProviderWorkspaceSnapshot> | undefined {
+  if (!incoming?.length) return previous;
+  if (!previous?.length) return incoming;
+  const byCwd = new Map<string, ServerProviderWorkspaceSnapshot>();
+  for (const snap of previous) byCwd.set(snap.cwd, snap);
+  for (const snap of incoming) byCwd.set(snap.cwd, snap);
+  return Array.from(byCwd.values());
+}
+
+function mergeProviderSnapshots(
+  previous: ReadonlyArray<ServerProviderInfo> | undefined,
+  incoming: ReadonlyArray<ServerProviderInfo>,
+): ServerProviderInfo[] {
+  if (!previous?.length) return [...incoming];
+  const prevById = new Map(previous.map((p) => [p.instanceId, p]));
+  return incoming.map((next) => {
+    const prev = prevById.get(next.instanceId);
+    if (!prev) return next;
+    // If the server rescanned the workspace, drop cached on-demand snapshots so callers refetch fresh data.
+    const rescanned =
+      Boolean(next.workspaceRescannedAt) && next.workspaceRescannedAt !== prev.workspaceRescannedAt;
+    const workspaceSnapshots = rescanned
+      ? next.workspaceSnapshots
+      : mergeWorkspaceSnapshotArrays(prev.workspaceSnapshots, next.workspaceSnapshots);
+    return {
+      ...next,
+      ...(workspaceSnapshots ? { workspaceSnapshots } : {}),
+    };
+  });
+}
+
+function parseServerConfig(raw: unknown): ServerConfigSnapshot {
+  const data = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const env = (data.environment && typeof data.environment === "object"
+    ? data.environment
+    : {}) as Record<string, unknown>;
+  const capabilities = (env.capabilities && typeof env.capabilities === "object"
+    ? env.capabilities
+    : {}) as Record<string, unknown>;
+  const rawProviders = data.providers;
+  const providers = parseProviderList(
+    rawProviders,
+    data.modelCapabilityProfiles as Record<string, unknown> | undefined,
+  );
 
   const settings = (data.settings && typeof data.settings === "object"
     ? data.settings
@@ -804,6 +854,7 @@ export class T3LiveBackend implements BackendAdapter {
   readonly httpBaseUrl: string;
   private socket: EffectRpcSocket | null = null;
   private cachedConfig: ServerConfigSnapshot | null = null;
+  private cachedModelCapabilityProfiles?: Record<string, unknown>;
   private bearerToken: string | undefined;
   private connectGeneration = 0;
 
@@ -891,11 +942,46 @@ export class T3LiveBackend implements BackendAdapter {
     return this.socket;
   }
 
-  async getServerConfig(refresh=false): Promise<ServerConfigSnapshot> {
+  private applyRawServerConfig(raw: unknown): ServerConfigSnapshot {
+    if (raw && typeof raw === "object" && "modelCapabilityProfiles" in raw) {
+      const profiles = (raw as Record<string, unknown>).modelCapabilityProfiles;
+      if (profiles && typeof profiles === "object") {
+        this.cachedModelCapabilityProfiles = profiles as Record<string, unknown>;
+      }
+    }
+    const parsed = parseServerConfig(raw);
+    const mergedProviders = mergeProviderSnapshots(this.cachedConfig?.providers, parsed.providers);
+    this.cachedConfig = { ...parsed, providers: mergedProviders };
+    return this.cachedConfig;
+  }
+
+  async getServerConfig(refresh = false): Promise<ServerConfigSnapshot> {
     if (!refresh && this.cachedConfig) return this.cachedConfig;
     const raw = await this.requireSocket().call("server.getConfig", {});
-    this.cachedConfig = parseServerConfig(raw);
-    return this.cachedConfig;
+    return this.applyRawServerConfig(raw);
+  }
+
+  async refreshProviderWorkspace(
+    instanceId: string,
+    cwd: string,
+    options?: { readonly fresh?: boolean },
+  ): Promise<ReadonlyArray<ServerProviderInfo> | null> {
+    const raw = (await this.requireSocket().call("server.refreshProviders", {
+      instanceId,
+      cwd,
+      ...(options?.fresh ? { fresh: true } : {}),
+    })) as { providers?: unknown } | null;
+    if (!raw || !Array.isArray(raw.providers)) return null;
+    const parsed = parseProviderList(raw.providers, this.cachedModelCapabilityProfiles);
+    const merged = mergeProviderSnapshots(this.cachedConfig?.providers, parsed);
+    if (this.cachedConfig) {
+      this.cachedConfig = {
+        ...this.cachedConfig,
+        providers: merged,
+        usageProviders: parseUsageProviders(raw.providers),
+      };
+    }
+    return merged;
   }
 
   async updateServerSettings(patch: Record<string, unknown>): Promise<void> {
@@ -906,8 +992,19 @@ export class T3LiveBackend implements BackendAdapter {
   subscribeServerConfig(onUpdate: (config: ServerConfigSnapshot) => void): () => void {
     return this.subscribeWithRetry("subscribeServerConfig", { workspaceSnapshotsOnDemand: true }, (event) => {
       if (event.type === "snapshot" && event.config && typeof event.config === "object") {
-        this.cachedConfig = parseServerConfig(event.config);
-        onUpdate(this.cachedConfig);
+        onUpdate(this.applyRawServerConfig(event.config));
+      } else if (event.type === "providerStatuses") {
+        const payload = event.payload as { providers?: unknown } | undefined;
+        if (payload && Array.isArray(payload.providers) && this.cachedConfig) {
+          const parsed = parseProviderList(payload.providers, this.cachedModelCapabilityProfiles);
+          const merged = mergeProviderSnapshots(this.cachedConfig.providers, parsed);
+          this.cachedConfig = {
+            ...this.cachedConfig,
+            providers: merged,
+            usageProviders: parseUsageProviders(payload.providers),
+          };
+          onUpdate(this.cachedConfig);
+        }
       } else if (event.type === "settingsUpdated") {
         void this.getServerConfig(true)
           .then((cfg) => onUpdate(cfg))

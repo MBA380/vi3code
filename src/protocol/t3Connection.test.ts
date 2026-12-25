@@ -2096,6 +2096,72 @@ describe("T3LiveBackend", () => {
     complete(ws, fbReq.id, { feedbackId: "fb-42" });
     await expect(fbPromise).resolves.toEqual({ feedbackId: "fb-42" });
 
+    // refreshProviderWorkspace fetches on-demand workspaceSnapshots and merges providerStatuses updates
+    const updates: unknown[] = [];
+    const unsubCfg = backend.subscribeServerConfig((c) => updates.push(c));
+    const subReq = requestsFor(ws, "subscribeServerConfig")[0]!;
+    ws.receive({
+      _tag: "Chunk",
+      requestId: subReq.id,
+      values: [
+        {
+          type: "snapshot",
+          config: {
+            providers: [{ instanceId: "antigravity", driver: "antigravity", models: [], slashCommands: [], skills: [] }],
+          },
+        },
+      ],
+    });
+
+    const refreshPromise = backend.refreshProviderWorkspace("antigravity", "/repo");
+    const refreshReq = requestsFor(ws, "server.refreshProviders")[0]!;
+    expect(refreshReq.payload).toEqual({ instanceId: "antigravity", cwd: "/repo" });
+    complete(ws, refreshReq.id, {
+      providers: [
+        {
+          instanceId: "antigravity",
+          driver: "antigravity",
+          models: [],
+          workspaceSnapshots: [
+            {
+              cwd: "/repo",
+              checkedAt: "2026-12-25T19:00:00.000Z",
+              slashCommands: [{ name: "goal", description: "Run until done" }, { name: "swarm", description: "Swarm" }],
+              skills: [{ name: "orca-cli", description: "Orca CLI" }],
+            },
+          ],
+        },
+      ],
+    });
+    const refreshed = await refreshPromise;
+    expect(refreshed?.[0]?.workspaceSnapshots?.[0]?.slashCommands?.map((c) => c.name)).toEqual(["goal", "swarm"]);
+    expect(refreshed?.[0]?.workspaceSnapshots?.[0]?.skills?.map((s) => s.name)).toEqual(["orca-cli"]);
+
+    // Subsequent providerStatuses push without workspaceSnapshots must preserve the fetched snapshot
+    ws.receive({
+      _tag: "Chunk",
+      requestId: subReq.id,
+      values: [
+        {
+          type: "providerStatuses",
+          payload: {
+            providers: [
+              {
+                instanceId: "antigravity",
+                driver: "antigravity",
+                models: [],
+                slashCommands: [{ name: "compact", description: "Compact" }],
+              },
+            ],
+          },
+        },
+      ],
+    });
+    const latestCfg = updates.at(-1) as { providers: Array<{ slashCommands?: Array<{ name: string }>; workspaceSnapshots?: Array<{ cwd: string }> }> };
+    expect(latestCfg.providers[0]?.slashCommands?.map((c) => c.name)).toEqual(["compact"]);
+    expect(latestCfg.providers[0]?.workspaceSnapshots?.[0]?.cwd).toBe("/repo");
+
+    unsubCfg();
     backend.disconnect();
   });
 });

@@ -149,6 +149,17 @@ describe("composerTriggers", () => {
 
     const btwQueried = searchSlashCommandItems(providerCommands, skills, "btw", true);
     expect(btwQueried.map((i) => i.insertText)).toEqual(["/btw"]);
+
+    // Provider slash command matching a skill name shadows `/skill:<name>` at prompt start
+    const shadowed = searchSlashCommandItems(
+      [{ name: "orca-cli", description: "Native orca command" }],
+      [{ name: "orca-cli", description: "Skill duplicate" }, { name: "extra", description: "Other skill" }],
+      "",
+      true,
+    );
+    expect(shadowed.map((i) => i.insertText)).toContain("/orca-cli");
+    expect(shadowed.map((i) => i.insertText)).not.toContain("/skill:orca-cli");
+    expect(shadowed.map((i) => i.insertText)).toContain("/skill:extra");
   });
 
   it("parses /btw, /side, /clear, /fork, /model, /secret, /usage-limits, /compact, and /feedback", () => {

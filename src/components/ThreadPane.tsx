@@ -19,6 +19,7 @@ import {
   isFreshSessionArmed,
   isModelComposerCommand,
   isSecretComposerCommand,
+  isSkillReloadCommand,
   isUsageLimitsCommand,
   parseCodexFeedbackCommand,
   parseSideChatCommand,
@@ -1719,7 +1720,13 @@ const ThreadComposer = React.memo(function ThreadComposer({
   const available = supported ? modes.filter((mode) => supported.includes(mode)) : modes;
   const currentMode = available.length === 1 ? available[0] : thread.runtimeMode;
 
-  const normalizedCwd = cwd.replace(/\\/g, "/").replace(/\/+$/, "");
+  const effectiveCwd = cwd || serverConfig?.cwd || "";
+  const normalizedCwd = effectiveCwd.replace(/\\/g, "/").replace(/\/+$/, "");
+  useEffect(() => {
+    if (!provider?.instanceId || !effectiveCwd) return;
+    workspaceStore.ensureProviderWorkspaceSnapshot(provider.instanceId, effectiveCwd);
+  }, [provider?.instanceId, effectiveCwd, provider?.workspaceRescannedAt]);
+
   const matchingSnapshots = useMemo(() => {
     const snaps = provider?.workspaceSnapshots;
     if (!snaps?.length || !normalizedCwd) return [];
@@ -1840,7 +1847,6 @@ const ThreadComposer = React.memo(function ThreadComposer({
     }
     if (trigger.kind === "skill") {
       return searchProviderSkills(providerSkills, trigger.query)
-        .slice(0, 12)
         .map((skill) => ({ kind: "skill", id: `skill:${skill.name}`, skill }));
     }
     return searchSlashCommandItems(
@@ -1857,7 +1863,6 @@ const ThreadComposer = React.memo(function ThreadComposer({
         compactAvailable,
       },
     )
-      .slice(0, 12)
       .map((command) => ({ kind: "slash", id: command.id, command }));
   }, [
     trigger,
@@ -2601,6 +2606,9 @@ const ThreadComposer = React.memo(function ThreadComposer({
         ...(useFreshContext ? { freshContext: true } : {}),
       });
       if (ok !== true) return;
+      if (holdsOnlyText && isSkillReloadCommand(trimmedPrompt) && provider?.instanceId && effectiveCwd) {
+        workspaceStore.ensureProviderWorkspaceSnapshot(provider.instanceId, effectiveCwd, { force: true });
+      }
       if (useFreshContext) disarmFreshSession(thread.id);
       if (pendingComments.length > 0) {
         if (getReviewComments(thread.id) === pendingComments) {
