@@ -1,6 +1,15 @@
 import { clearThreadDraftState } from "./composerDrafts";
 import { updatePreferences } from "./preferences";
 import { clearDismissedSuggestions, compareRuns } from "./promptSuggestion";
+import type { ReviewCommentContextPayload } from "./reviewComments";
+import {
+  INITIAL_JUMP_LIST,
+  pruneMissingThreads,
+  pushJump,
+  stepJump,
+  type JumpEntry,
+  type JumpListState,
+} from "../vim/jumpList";
 import { useSyncExternalStore } from "react";
 import { collectFoldableIds } from "../components/transcriptRows";
 import { orderKeysBetween } from "../protocol/orderKeys";
@@ -639,6 +648,7 @@ export class WorkspaceStore {
   private terminalSummaries = new Map<string, TerminalSummaryInfo>();
   private pendingTextDeltas = new Map<string, Array<Extract<ThreadStreamEvent, { kind: "text-delta" }>>>();
   private deltaFlushHandle: { kind: "raf" | "timeout"; id: number | ReturnType<typeof setTimeout> } | null = null;
+  private jumpList: JumpListState = INITIAL_JUMP_LIST;
 
   constructor() {
     const theme = loadSavedTheme();
@@ -2209,6 +2219,32 @@ export class WorkspaceStore {
     return full;
   }
 
+  getJumpList(): JumpListState {
+    return this.jumpList;
+  }
+
+  recordJump(entry: JumpEntry): void {
+    this.jumpList = pushJump(this.jumpList, entry);
+  }
+
+  jumpBack(): JumpEntry | null {
+    return this.stepJumpList(-1);
+  }
+
+  jumpForward(): JumpEntry | null {
+    return this.stepJumpList(1);
+  }
+
+  private stepJumpList(direction: -1 | 1): JumpEntry | null {
+    const validIds = new Set<string>();
+    for (const thread of this.state.threads) validIds.add(thread.id);
+    for (const thread of this.state.archivedThreads) validIds.add(thread.id);
+    this.jumpList = pruneMissingThreads(this.jumpList, validIds);
+    const { state: nextList, entry } = stepJump(this.jumpList, direction);
+    this.jumpList = nextList;
+    return entry;
+  }
+
   async sendMessage(
     threadId: string,
     text: string,
@@ -2216,6 +2252,7 @@ export class WorkspaceStore {
       readonly steer?: boolean;
       readonly attachments?: ReadonlyArray<ChatAttachmentInput>;
       readonly sourcePlanRef?: { readonly threadId: string; readonly planId: string };
+      readonly context?: ReviewCommentContextPayload;
     },
   ): Promise<boolean> {
     const backend = this.backend;
@@ -2224,13 +2261,15 @@ export class WorkspaceStore {
     const projection = this.state.projections[threadId] ?? null;
     const execution = deriveThreadExecution(thread, projection);
     try {
-      await backend.sendMessage(threadId, text.trim(), {
+      const sendOptions = {
         modelSelection: (projection?.thread ?? thread)?.modelSelection,
         activeRunId: execution.activeRun?.id ?? null,
         steer: options?.steer,
         attachments: options?.attachments,
         sourcePlanRef: options?.sourcePlanRef,
-      });
+        ...(options?.context !== undefined ? { context: options.context } : {}),
+      };
+      await backend.sendMessage(threadId, text.trim(), sendOptions);
       if (this.backend !== backend) return false;
       return true;
     } catch (err) {

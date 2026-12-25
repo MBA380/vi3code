@@ -44,6 +44,10 @@ describe("normal mode", () => {
     ArrowUp: { type: "cursor.move", delta: -1 },
     "Ctrl+d": { type: "cursor.halfPage", direction: 1 },
     "Ctrl+u": { type: "cursor.halfPage", direction: -1 },
+    "Ctrl+o": { type: "history.jump", direction: -1 },
+    "Ctrl+i": { type: "history.jump", direction: 1 },
+    "Ctrl+Shift+T": { type: "view.reopenClosed" },
+    "Space S": { type: "thread.settleAndAdvance" },
     "g g": { type: "cursor.top" },
     G: { type: "cursor.bottom" },
     "g b": { type: "inspector.toggle", tab: "browser" },
@@ -322,5 +326,21 @@ describe("Ex commands", () => {
     expect(parseExCommand(":move-project")).toEqual({ kind: "thread", action: "move-workspace" });
     expect(parseExCommand(":move")).toEqual({ kind: "thread", action: "move-workspace" });
     expect(parseExCommand(":force-stop")).toEqual({ kind: "thread", action: "force-stop" });
+  });
+  it("parses :mute, :stash, :pop, and :reopen commands", () => {
+    expect(parseExCommand(":mute")).toEqual({ kind: "mute" });
+    expect(parseExCommand(":stash")).toEqual({ kind: "stash" });
+    expect(parseExCommand(":pop")).toEqual({ kind: "pop" });
+    expect(parseExCommand(":reopen")).toEqual({ kind: "reopen" });
+  });
+  it("handles Ctrl+Shift+t (both cases) and leaves Ctrl+Shift+i unbound", () => {
+    expect(processNormalKey(INITIAL_KEY_ENGINE_STATE, {
+      key: "t", ctrlKey: true, shiftKey: true, altKey: false, metaKey: false,
+    }, "primary")).toStrictEqual({
+      action: { type: "view.reopenClosed" }, consumed: true, state: INITIAL_KEY_ENGINE_STATE,
+    });
+    expect(processNormalKey(INITIAL_KEY_ENGINE_STATE, {
+      key: "I", ctrlKey: true, shiftKey: true, altKey: false, metaKey: false,
+    }, "primary")).toStrictEqual({ action: null, consumed: false, state: INITIAL_KEY_ENGINE_STATE });
   });
 });

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft, ArrowRight, Camera, CodeXml, ExternalLink, Globe, LoaderCircle,
   Minus, MousePointer2, Plus, RefreshCw, RotateCw, Square, X,
@@ -6,6 +6,7 @@ import {
 import type {
   DesktopPreviewBridge, DesktopPreviewForwardedShortcut, DesktopPreviewWebviewConfig, PreviewSessionInfo, PreviewStreamEvent, ChatAttachmentInput,
 } from "../protocol/types";
+import type { ThreadServer } from "../protocol/threadDetails";
 import { getCachedPreviewConfig, prewarmPreviewConfig } from "../protocol/previewConfig";
 export { prewarmPreviewConfig };
 import { useWorkspaceSelector, workspaceStore } from "../state/store";
@@ -109,11 +110,64 @@ function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T
   });
 }
 
-const ports = [3000, 5173, 8080, 4173];
-const quickLinks = [
+const FALLBACK_PORTS = [3000, 5173, 8080, 4173];
+const FALLBACK_QUICK_LINKS = [
   "http://127.0.0.1:5173", "http://localhost:3000",
   "http://localhost:8080", "https://github.com/pingdotgg/t3code",
 ];
+
+export interface BrowserQuickLinkItem {
+  readonly url: string;
+  readonly label: string;
+  readonly port?: number;
+  readonly pid?: number;
+  readonly processName?: string;
+  readonly currentThread?: boolean;
+  readonly live: boolean;
+}
+
+export function mergeBrowserQuickLinks(
+  servers: ReadonlyArray<ThreadServer>,
+  threadId?: string | null,
+  fallbackUrls: ReadonlyArray<string> = FALLBACK_QUICK_LINKS,
+): BrowserQuickLinkItem[] {
+  const seen = new Set<string>();
+  const currentThreadItems: BrowserQuickLinkItem[] = [];
+  const otherLiveItems: BrowserQuickLinkItem[] = [];
+
+  for (const s of servers) {
+    if (!s?.url) continue;
+    const norm = s.url.replace(/\/+$/, "").toLowerCase();
+    const portKey = s.port ? `port:${s.port}` : norm;
+    if (seen.has(norm) || seen.has(portKey)) continue;
+    seen.add(norm);
+    if (s.port) seen.add(portKey);
+    const isCurrent = Boolean(threadId && (s.agent?.threadId === threadId || s.terminal?.threadId === threadId));
+    const item: BrowserQuickLinkItem = {
+      url: s.url,
+      label: s.processName ? `${s.processName} :${s.port}` : s.url,
+      port: s.port,
+      pid: s.pid ?? undefined,
+      processName: s.processName ?? undefined,
+      currentThread: isCurrent,
+      live: true,
+    };
+    if (isCurrent) currentThreadItems.push(item);
+    else otherLiveItems.push(item);
+  }
+
+  const liveItems = [...currentThreadItems, ...otherLiveItems];
+  if (liveItems.length > 0) return liveItems;
+
+  return fallbackUrls.map((url) => {
+    let port: number | undefined;
+    try {
+      const p = Number(new URL(url).port);
+      if (p > 0) port = p;
+    } catch {}
+    return { url, label: url, port, live: false };
+  });
+}
 
 function report(error: unknown) {
   workspaceStore.pushToast(error instanceof Error ? error.message : String(error), "error");
@@ -450,7 +504,27 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
   const [urlFocused, setUrlFocused] = useState(false);
   const [landingIdx, setLandingIdx] = useState(0);
   const [guestFocusNonce, setGuestFocusNonce] = useState(0);
+  const [discoveredServers, setDiscoveredServers] = useState<readonly ThreadServer[]>([]);
   const viewport = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const backend = workspaceStore.getBackend();
+    setDiscoveredServers([]);
+    return backend?.subscribeServers?.((all) => {
+      setDiscoveredServers(Array.isArray(all) ? all : []);
+    });
+  }, [threadId, envKey]);
+
+  const quickLinkItems = useMemo(
+    () => mergeBrowserQuickLinks(discoveredServers, threadId),
+    [discoveredServers, threadId],
+  );
+  const quickLinksRef = useRef(quickLinkItems);
+  quickLinksRef.current = quickLinkItems;
+
+  useEffect(() => {
+    setLandingIdx((i) => Math.max(0, Math.min(i, Math.max(0, quickLinkItems.length - 1))));
+  }, [quickLinkItems.length]);
   const region = useWorkspaceSelector(state => state.activeRegion);
   const focusRequest = useWorkspaceSelector(state => state.focusRequest);
   const tabsRef = useRef(tabs);
@@ -861,8 +935,9 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
         case "Enter":
           consume();
           if (isLanding) {
-            const url = quickLinks[Math.min(landingIdx, quickLinks.length - 1)];
-            if (url) navigate(url);
+            const links = quickLinksRef.current;
+            const item = links[Math.min(landingIdx, Math.max(0, links.length - 1))];
+            if (item?.url) navigate(item.url);
           } else if (desktopPreview) {
             setGuestFocusNonce((n) => n + 1);
           }
@@ -871,7 +946,7 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
         case "ArrowDown":
           if (isLanding) {
             consume();
-            setLandingIdx((i) => Math.min(quickLinks.length - 1, i + 1));
+            setLandingIdx((i) => Math.min(Math.max(0, quickLinksRef.current.length - 1), i + 1));
           }
           return;
         case "k":
@@ -885,7 +960,7 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
         case "End":
           if (isLanding) {
             consume();
-            setLandingIdx(quickLinks.length - 1);
+            setLandingIdx(Math.max(0, quickLinksRef.current.length - 1));
           }
           return;
         case "Home":
@@ -935,11 +1010,11 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
           return;
         default:
           if (isLanding && /^[1-9]$/.test(event.key)) {
-            const targetUrl = quickLinks[Number(event.key) - 1];
-            if (targetUrl) {
+            const targetItem = quickLinksRef.current[Number(event.key) - 1];
+            if (targetItem?.url) {
               consume();
               setLandingIdx(Number(event.key) - 1);
-              navigate(targetUrl);
+              navigate(targetItem.url);
             }
           }
       }
@@ -1074,8 +1149,45 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
       {control("Open external", <ExternalLink size={15}/>, tab.url ? external : undefined)}
     </form>
     <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-[var(--border)] px-2 pb-1.5">
-      {ports.map(port => <button key={port} className="rounded-full bg-[var(--bg-elevated)] px-2 py-0.5 hover:text-[var(--accent)]"
-        onClick={() => navigate("localhost:" + port)}>:{port}</button>)}
+      {quickLinkItems.some((item) => item.live)
+        ? quickLinkItems.filter((item) => item.live).slice(0, 6).map((item) => (
+          <span key={item.url} className="inline-flex items-center rounded-full bg-[var(--bg-elevated)] border border-[var(--border)]/70">
+            <button
+              type="button"
+              title={`${item.processName || "Local server"} · ${item.url}`}
+              className="inline-flex items-center gap-1 px-2 py-0.5 hover:text-[var(--accent)] cursor-pointer"
+              onClick={() => navigate(item.url)}
+            >
+              <span className={`w-1.5 h-1.5 rounded-full ${item.currentThread ? "bg-[var(--green)]" : "bg-[var(--accent)]"}`} />
+              <span>{item.processName ? `${item.processName}` : ""}:{item.port ?? ""}</span>
+            </button>
+            {item.pid != null && item.pid > 0 && workspaceStore.getBackend()?.stopServer && (
+              <button
+                type="button"
+                aria-label={`Stop server on port ${item.port}`}
+                title={`Stop server on port ${item.port}`}
+                onClick={() => {
+                  if (confirm(`Stop ${item.processName || "server"} on port ${item.port}?`)) {
+                    void workspaceStore.getBackend()?.stopServer?.(item.pid!, item.port ?? 0).catch(report);
+                  }
+                }}
+                className="pr-1.5 pl-0.5 py-0.5 text-[var(--text-muted)] hover:text-[var(--red)] cursor-pointer"
+              >
+                <Square size={9} />
+              </button>
+            )}
+          </span>
+        ))
+        : FALLBACK_PORTS.map(port => (
+          <button
+            key={port}
+            type="button"
+            className="rounded-full bg-[var(--bg-elevated)] px-2 py-0.5 hover:text-[var(--accent)] cursor-pointer"
+            onClick={() => navigate("localhost:" + port)}
+          >
+            :{port}
+          </button>
+        ))}
       {desktop && tab.url && <>
         {control("Hard reload", <RefreshCw size={14}/>, desktop.hardReload && (() => desktop.hardReload?.(id)))}
         {control("Zoom out", <Minus size={14}/>, desktop.zoomOut && (() => desktop.zoomOut?.(id)))}
@@ -1190,31 +1302,58 @@ function ThreadBrowser({ threadId, environmentId, pendingUrl, onConsumePendingUr
         <h3 className="mb-1.5 text-base font-semibold text-[var(--text-primary)]">Browser preview</h3>
         <p className="mb-4 leading-5">Enter an address above or choose a quick link with <kbd className="rounded border border-[var(--border)] bg-[var(--bg-elevated)] px-1 font-mono text-[10px]">j</kbd>/<kbd className="rounded border border-[var(--border)] bg-[var(--bg-elevated)] px-1 font-mono text-[10px]">k</kbd> + <kbd className="rounded border border-[var(--border)] bg-[var(--bg-elevated)] px-1 font-mono text-[10px]">Enter</kbd> or <kbd className="rounded border border-[var(--border)] bg-[var(--bg-elevated)] px-1 font-mono text-[10px]">1</kbd>-<kbd className="rounded border border-[var(--border)] bg-[var(--bg-elevated)] px-1 font-mono text-[10px]">4</kbd>.
           {!desktop && " If a site blocks embedded previews, open it in a new tab."}</p>
-        {quickLinks.map((url, idx) => {
+        {quickLinkItems.map((item, idx) => {
           const isSelected = active && !urlFocused && idx === landingIdx;
           return (
-            <button
-              key={url}
-              type="button"
-              data-quick-link-idx={idx}
-              aria-current={isSelected ? "true" : undefined}
-              onMouseEnter={() => setLandingIdx(idx)}
-              onClick={() => navigate(url)}
-              className={`mb-2 flex w-full items-center gap-2.5 rounded border p-2.5 text-left transition-colors cursor-pointer ${
-                isSelected
-                  ? "border-[var(--accent)] bg-[var(--accent-soft)]/50 text-[var(--text-primary)] ring-1 ring-[var(--accent)]/60"
-                  : "border-[var(--border)] bg-[var(--bg-elevated)] hover:text-[var(--accent)] hover:border-[var(--accent)]/40"
-              }`}
-            >
-              <kbd className={`shrink-0 rounded border px-1.5 py-0.5 font-mono text-[10px] ${
-                isSelected
-                  ? "border-[var(--accent)]/70 bg-[var(--accent)]/20 text-[var(--accent)] font-semibold"
-                  : "border-[var(--border)] bg-[var(--bg-app)] text-[var(--text-muted)]"
-              }`}>
-                {idx + 1}
-              </kbd>
-              <span className="min-w-0 flex-1 truncate">{url}</span>
-            </button>
+            <div key={item.url} className="mb-2 flex items-center gap-1.5">
+              <button
+                type="button"
+                data-quick-link-idx={idx}
+                aria-current={isSelected ? "true" : undefined}
+                onMouseEnter={() => setLandingIdx(idx)}
+                onClick={() => navigate(item.url)}
+                className={`flex min-w-0 flex-1 items-center gap-2.5 rounded border p-2.5 text-left transition-colors cursor-pointer ${
+                  isSelected
+                    ? "border-[var(--accent)] bg-[var(--accent-soft)]/50 text-[var(--text-primary)] ring-1 ring-[var(--accent)]/60"
+                    : "border-[var(--border)] bg-[var(--bg-elevated)] hover:text-[var(--accent)] hover:border-[var(--accent)]/40"
+                }`}
+              >
+                <kbd className={`shrink-0 rounded border px-1.5 py-0.5 font-mono text-[10px] ${
+                  isSelected
+                    ? "border-[var(--accent)]/70 bg-[var(--accent)]/20 text-[var(--accent)] font-semibold"
+                    : "border-[var(--border)] bg-[var(--bg-app)] text-[var(--text-muted)]"
+                }`}>
+                  {idx + 1}
+                </kbd>
+                {item.live && (
+                  <span
+                    className={`w-2 h-2 rounded-full shrink-0 ${item.currentThread ? "bg-[var(--green)]" : "bg-[var(--accent)]"}`}
+                    title={item.currentThread ? "Started by this thread" : "Running local server"}
+                  />
+                )}
+                <span className="min-w-0 flex-1 truncate">
+                  {item.label}
+                  {item.live && item.label !== item.url && (
+                    <span className="ml-2 text-[10.5px] text-[var(--text-muted)]">{item.url}</span>
+                  )}
+                </span>
+              </button>
+              {item.live && item.pid != null && item.pid > 0 && workspaceStore.getBackend()?.stopServer && (
+                <button
+                  type="button"
+                  title={`Stop server on port ${item.port}`}
+                  aria-label={`Stop server on port ${item.port}`}
+                  onClick={() => {
+                    if (confirm(`Stop ${item.processName || "server"} on port ${item.port}?`)) {
+                      void workspaceStore.getBackend()?.stopServer?.(item.pid!, item.port ?? 0).catch(report);
+                    }
+                  }}
+                  className="shrink-0 rounded border border-[var(--border)] bg-[var(--bg-elevated)] p-2.5 text-[var(--text-muted)] hover:border-[var(--red)]/60 hover:text-[var(--red)] cursor-pointer"
+                >
+                  <Square size={12} />
+                </button>
+              )}
+            </div>
           );
         })}
         <div className="mt-4 flex flex-wrap gap-x-3 gap-y-1 font-mono text-[10px] text-[var(--text-muted)]">

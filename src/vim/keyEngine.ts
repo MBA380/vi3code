@@ -32,6 +32,7 @@ const leader: Binding[] = [
   ["p", "Toggle Plan Mode", { type: "thread.toggleInteractionMode" }],
   ["a", "Next Attention", { type: "workspace.nextAttention", direction: 1 }],
   ["s", "Settle Thread", { type: "thread.settleToggle" }],
+  ["S", "Settle & Advance", { type: "thread.settleAndAdvance" }],
   ["T", "Thread Group", { type: "thread.group" }],
   ["V", "Voice input", { type: "thread.voiceToggle" }],
   [",", "Settings", { type: "modal.open", modal: "settings" }],
@@ -105,6 +106,9 @@ const common: Binding[] = [
   ["G", "Bottom", { type: "cursor.bottom" }],
   ["Ctrl+d", "Half page down", { type: "cursor.halfPage", direction: 1 }],
   ["Ctrl+u", "Half page up", { type: "cursor.halfPage", direction: -1 }],
+  ["Ctrl+o", "Jump back", { type: "history.jump", direction: -1 }],
+  ["Ctrl+i", "Jump forward", { type: "history.jump", direction: 1 }],
+  ["Ctrl+Shift+T", "Reopen closed view", { type: "view.reopenClosed" }],
   [":", "Command", { type: "mode.command" }],
   ["/", "Search", { type: "mode.search" }],
   ["N", "Previous match", { type: "search.next", direction: -1 }],
@@ -255,9 +259,13 @@ export function processNormalKey(
     return finish(index && !pendingKeys && !countBuffer
       ? { type: "workspace.selectThreadIndex", index: Number(key) } : lookup(altFocus, altKey));
   }
-  const stroke = event.ctrlKey ? "Ctrl+" + key
-    : event.metaKey ? "Meta+" + key
-    : event.shiftKey && key === "Tab" ? "Shift+Tab" : key;
+  const stroke = event.ctrlKey && event.shiftKey && key.toLowerCase() === "t"
+    ? "Ctrl+Shift+T"
+    : event.ctrlKey && event.shiftKey && key.toLowerCase() === "i"
+      ? "Ctrl+Shift+I"
+      : event.ctrlKey ? "Ctrl+" + key
+        : event.metaKey ? "Meta+" + key
+          : event.shiftKey && key === "Tab" ? "Shift+Tab" : key;
   if (event.ctrlKey) {
     const navigation = lookup(focus, key);
     if (navigation) return finish(navigation);

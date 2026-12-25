@@ -211,6 +211,37 @@ export interface ProviderModelInfo {
   readonly options?: ReadonlyArray<ProviderModelOption>;
 }
 
+export interface ServerProviderSkill {
+  readonly name: string;
+  readonly description?: string;
+  readonly path?: string;
+  readonly scope?: string;
+  readonly enabled?: boolean;
+  readonly displayName?: string;
+  readonly shortDescription?: string;
+  readonly userInvocationOnly?: boolean;
+  readonly userInvocable?: boolean;
+}
+
+export interface ServerProviderSlashCommand {
+  readonly name: string;
+  readonly description?: string;
+  readonly input?: { readonly hint: string };
+}
+
+export interface ServerProviderWorkspaceSnapshot {
+  readonly cwd: string;
+  readonly fallbackCwd?: string;
+  readonly checkedAt?: string;
+  readonly slashCommands?: ReadonlyArray<ServerProviderSlashCommand>;
+  readonly skills?: ReadonlyArray<ServerProviderSkill>;
+}
+
+export interface ServerInstallationInfo {
+  readonly kind: string;
+  readonly command?: string;
+}
+
 export interface ServerProviderInfo {
   readonly instanceId: string;
   readonly driverKind?: string;
@@ -219,6 +250,9 @@ export interface ServerProviderInfo {
   readonly status?: string;
   readonly supportedRuntimeModes?: ReadonlyArray<RuntimeMode>;
   readonly models: ReadonlyArray<ProviderModelInfo>;
+  readonly skills?: ReadonlyArray<ServerProviderSkill>;
+  readonly slashCommands?: ReadonlyArray<ServerProviderSlashCommand>;
+  readonly workspaceSnapshots?: ReadonlyArray<ServerProviderWorkspaceSnapshot>;
 }
 
 export interface FavoriteModelRef {
@@ -239,6 +273,10 @@ export interface ServerConfigSnapshot {
   readonly label?: string;
   readonly cwd?: string;
   readonly hostname?: string;
+  readonly serverVersion?: string;
+  readonly orchestrationProtocolVersion?: number;
+  readonly serverInstallation?: ServerInstallationInfo;
+  readonly serverSelfUpdate?: boolean;
   readonly availableEditors?: ReadonlyArray<string>;
   readonly usageProviders?: readonly UsageProvider[];
   readonly favoriteModels?: ReadonlyArray<FavoriteModelRef>;
@@ -934,6 +972,27 @@ export interface CommandOutputFrame {
   readonly running: boolean;
 }
 
+export interface ReviewCommentContextRecord {
+  readonly version: 1;
+  readonly contextId: string;
+  readonly kind: "review-comment";
+  readonly label: string;
+  readonly sectionId: string;
+  readonly sectionTitle: string;
+  readonly filePath: string;
+  readonly startIndex: number;
+  readonly endIndex: number;
+  readonly rangeLabel: string;
+  readonly text: string;
+  readonly diff: string;
+  readonly fenceLanguage?: string;
+}
+
+export interface ComposerContextPayload {
+  readonly version: 1;
+  readonly records: ReadonlyArray<ReviewCommentContextRecord>;
+}
+
 export interface DiffFileStat {
   readonly path: string;
   readonly previousPath?: string | null;
@@ -949,6 +1008,69 @@ export interface DiffPreviewData {
   readonly diff: string;
   readonly files: ReadonlyArray<DiffFileStat>;
   readonly truncated?: boolean;
+}
+
+export interface ThreadTurnDiffRepository {
+  readonly name: string;
+  readonly repositoryPath: string;
+  readonly relativePath: string;
+  readonly diff: string;
+}
+
+export interface ThreadTurnDiff {
+  readonly threadId: string;
+  readonly fromTurnCount: number;
+  readonly toTurnCount: number;
+  readonly diff: string;
+  readonly truncated?: boolean;
+  readonly repositories?: ReadonlyArray<ThreadTurnDiffRepository>;
+}
+
+export interface DiffFileContentsInput {
+  readonly cwd: string;
+  readonly sourceKind: "working-tree" | "branch-range" | "commit";
+  readonly changeType: "change" | "rename-pure" | "rename-changed" | "new" | "deleted";
+  readonly baseRef?: string | null;
+  readonly headRef?: string | null;
+  readonly oldPath?: string | null;
+  readonly newPath?: string | null;
+}
+
+export interface DiffFileContentsResult {
+  readonly oldContents: string | null;
+  readonly newContents: string | null;
+}
+
+export type GitStackedAction =
+  | "commit"
+  | "push"
+  | "create_pr"
+  | "commit_push"
+  | "commit_push_pr";
+
+export interface GitStackedActionOptions {
+  readonly expectedBranch?: string;
+  readonly featureBranch?: boolean;
+  readonly filePaths?: ReadonlyArray<string>;
+}
+
+export interface GitStackedActionResult {
+  readonly summary: string;
+  readonly prUrl?: string;
+  readonly commitSha?: string;
+}
+
+export interface OpenInEditorOptions {
+  readonly reveal?: boolean;
+  readonly line?: number;
+  readonly column?: number;
+}
+
+export interface AttachTerminalOptions {
+  readonly afterSequence?: number;
+  readonly sessionGeneration?: number;
+  readonly maxHistoryBytes?: number;
+  readonly resume?: boolean;
 }
 
 export interface BranchCommitInfo {
@@ -1058,6 +1180,8 @@ export interface TerminalEvent {
   readonly data?: string;
   readonly exitCode?: number;
   readonly message?: string;
+  readonly sequence?: number;
+  readonly sessionGeneration?: number;
 }
 
 export interface LaunchThreadOptions {
@@ -1129,6 +1253,7 @@ export interface BackendAdapter extends DetailsBackend {
       readonly steer?: boolean;
       readonly attachments?: ReadonlyArray<ChatAttachmentInput>;
       readonly sourcePlanRef?: { readonly threadId: string; readonly planId: string };
+      readonly context?: ComposerContextPayload;
     },
   ): Promise<void>;
   stopThread(threadId: string, activeRunId?: string | null): Promise<void>;
@@ -1226,6 +1351,18 @@ export interface BackendAdapter extends DetailsBackend {
     cwd: string,
     options?: { readonly sourceKind?: "working-tree" | "branch-range"; readonly commitSha?: string; readonly threadId?: string },
   ): Promise<DiffPreviewData>;
+  getTurnDiff?(
+    threadId: string,
+    fromTurnCount: number,
+    toTurnCount: number,
+    ignoreWhitespace?: boolean,
+  ): Promise<ThreadTurnDiff>;
+  getFullThreadDiff?(
+    threadId: string,
+    toTurnCount: number,
+    ignoreWhitespace?: boolean,
+  ): Promise<ThreadTurnDiff>;
+  getDiffFileContents?(input: DiffFileContentsInput): Promise<DiffFileContentsResult>;
   getBranchCommits(cwd: string): Promise<ReadonlyArray<BranchCommitInfo>>;
   getVcsStatus(cwd: string): Promise<VcsStatusInfo>;
   listBranches(cwd: string, query?: string): Promise<ReadonlyArray<BranchRefInfo>>;
@@ -1234,15 +1371,23 @@ export interface BackendAdapter extends DetailsBackend {
   gitPull(cwd: string): Promise<void>;
   gitRunAction(
     cwd: string,
-    action: "commit" | "commit_push" | "commit_push_pr",
+    action: GitStackedAction,
     commitMessage?: string,
     threadId?: string,
+    options?: GitStackedActionOptions,
   ): Promise<string | void>;
+  gitRunStackedAction?(
+    cwd: string,
+    action: GitStackedAction,
+    commitMessage?: string,
+    threadId?: string,
+    options?: GitStackedActionOptions,
+  ): Promise<GitStackedActionResult | void>;
   listFiles(cwd: string, query?: string): Promise<ReadonlyArray<ProjectFileEntry>>;
   browseFilesystem?(partialPath: string, cwd?: string): Promise<FilesystemBrowseResult>;
   searchContents(cwd: string, query: string): Promise<ReadonlyArray<ContentSearchMatch>>;
   readFile(cwd: string, relativePath: string): Promise<string>;
-  openInEditor(targetPath: string, editor?: string): Promise<void>;
+  openInEditor(targetPath: string, editor?: string, options?: OpenInEditorOptions): Promise<void>;
   listPreviewSessions(threadId: string): Promise<ReadonlyArray<PreviewSessionInfo>>;
   openPreviewSession(threadId: string, url?: string): Promise<PreviewSessionInfo | null>;
   closePreviewSession(threadId: string, tabId: string): Promise<void>;
@@ -1262,6 +1407,7 @@ export interface BackendAdapter extends DetailsBackend {
     rows: number,
     onEvent: (event: TerminalEvent) => void,
     terminalId?: string,
+    options?: AttachTerminalOptions,
   ): () => void;
   writeTerminal(threadId: string, data: string, terminalId?: string): Promise<void>;
   resizeTerminal(threadId: string, cols: number, rows: number, terminalId?: string): Promise<void>;

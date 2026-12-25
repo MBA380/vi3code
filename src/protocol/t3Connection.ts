@@ -9,6 +9,7 @@ import { DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS, decodeDataUrlBytes, encodeSpeechP
 import {
   ORCHESTRATION_PROTOCOL_VERSION,
   type ApprovalDecision,
+  type AttachTerminalOptions,
   type ThreadMessageRecord,
   type ThreadPlanRecord,
   type ThreadRunRecord,
@@ -20,21 +21,29 @@ import {
   type BranchRefInfo,
   type ChatAttachmentInput,
   type CommandOutputFrame,
+  type ComposerContextPayload,
   type ContentSearchMatch,
   type DesktopEnvironmentBootstrap,
+  type DiffFileContentsInput,
+  type DiffFileContentsResult,
   type DiffFileStat,
   type DiffPreviewData,
   type FilesystemBrowseEntry,
   type FilesystemBrowseResult,
   type ForceStopThreadResult,
+  type GitStackedAction,
+  type GitStackedActionOptions,
+  type GitStackedActionResult,
   type LaunchThreadOptions,
   type ModelSelection,
   type OlderSettledCount,
   type OlderSettledThreadsInfo,
+  type OpenInEditorOptions,
   type PreviewSessionInfo,
   type DesktopPreviewNavStatus,
   type PreviewStreamEvent,
   type PromptSuggestion,
+  type ReviewCommentContextRecord,
   type TerminalMetadataEvent,
   type ProjectFileEntry,
   type ProjectScript,
@@ -43,18 +52,26 @@ import {
   type ProviderModelOption,
   type RuntimeMode,
   type ServerConfigSnapshot,
+  type ServerInstallationInfo,
   type ServerProviderInfo,
+  type ServerProviderSkill,
+  type ServerProviderSlashCommand,
+  type ServerProviderWorkspaceSnapshot,
   type ShellEvent,
   type TerminalEvent,
   type ThreadGroup,
   type ThreadSearchHit,
   type ThreadShell,
   type ThreadStreamEvent,
+  type ThreadTurnDiff,
+  type ThreadTurnDiffRepository,
   type ThreadWorkspaceDestination,
   type TurnItem,
   type TurnItemAttachment,
   type VcsStatusInfo,
 } from "./types";
+
+const CHECKPOINT_DIFF_TRUNCATED_MARKER = "\n\n[truncated]";
 
 const OAUTH_TOKEN_EXCHANGE_GRANT = "urn:ietf:params:oauth:grant-type:token-exchange";
 const OAUTH_BOOTSTRAP_TOKEN_TYPE = "urn:t3:params:oauth:token-type:environment-bootstrap";
@@ -522,6 +539,124 @@ function threadDefaults(value:unknown) {
   return {defaultRuntimeMode,defaultModelSelection,defaultThreadEnvMode};
 }
 
+function parseProviderSkills(raw: unknown): ServerProviderSkill[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const skills: ServerProviderSkill[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.name !== "string" || !rec.name) continue;
+    skills.push({
+      name: rec.name,
+      ...(typeof rec.description === "string" ? { description: rec.description } : {}),
+      ...(typeof rec.path === "string" ? { path: rec.path } : {}),
+      ...(typeof rec.scope === "string" ? { scope: rec.scope } : {}),
+      ...(typeof rec.enabled === "boolean" ? { enabled: rec.enabled } : {}),
+      ...(typeof rec.displayName === "string" ? { displayName: rec.displayName } : {}),
+      ...(typeof rec.shortDescription === "string" ? { shortDescription: rec.shortDescription } : {}),
+      ...(typeof rec.userInvocationOnly === "boolean" ? { userInvocationOnly: rec.userInvocationOnly } : {}),
+      ...(typeof rec.userInvocable === "boolean" ? { userInvocable: rec.userInvocable } : {}),
+    });
+  }
+  return skills;
+}
+
+function parseProviderSlashCommands(raw: unknown): ServerProviderSlashCommand[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const commands: ServerProviderSlashCommand[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.name !== "string" || !rec.name) continue;
+    const rawInput = rec.input && typeof rec.input === "object"
+      ? (rec.input as Record<string, unknown>)
+      : undefined;
+    commands.push({
+      name: rec.name,
+      ...(typeof rec.description === "string" ? { description: rec.description } : {}),
+      ...(rawInput && typeof rawInput.hint === "string" ? { input: { hint: rawInput.hint } } : {}),
+    });
+  }
+  return commands;
+}
+
+function parseWorkspaceSnapshots(raw: unknown): ServerProviderWorkspaceSnapshot[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const snapshots: ServerProviderWorkspaceSnapshot[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.cwd !== "string" || !rec.cwd) continue;
+    const slashCommands = parseProviderSlashCommands(rec.slashCommands);
+    const skills = parseProviderSkills(rec.skills);
+    snapshots.push({
+      cwd: rec.cwd,
+      ...(typeof rec.fallbackCwd === "string" ? { fallbackCwd: rec.fallbackCwd } : {}),
+      ...(typeof rec.checkedAt === "string" ? { checkedAt: rec.checkedAt } : {}),
+      ...(slashCommands ? { slashCommands } : {}),
+      ...(skills ? { skills } : {}),
+    });
+  }
+  return snapshots;
+}
+
+function parseServerInstallation(raw: unknown): ServerInstallationInfo | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const rec = raw as Record<string, unknown>;
+  if (typeof rec.kind !== "string" || !rec.kind) return undefined;
+  return {
+    kind: rec.kind,
+    ...(typeof rec.command === "string" ? { command: rec.command } : {}),
+  };
+}
+
+function sanitizeComposerContext(context: ComposerContextPayload): ComposerContextPayload {
+  const records: ReviewCommentContextRecord[] = context.records.map((rec) => ({
+    version: 1,
+    contextId: rec.contextId,
+    kind: "review-comment",
+    label: rec.label,
+    sectionId: rec.sectionId,
+    sectionTitle: rec.sectionTitle,
+    filePath: rec.filePath,
+    startIndex: rec.startIndex,
+    endIndex: rec.endIndex,
+    rangeLabel: rec.rangeLabel,
+    text: rec.text,
+    diff: rec.diff,
+    ...(rec.fenceLanguage !== undefined ? { fenceLanguage: rec.fenceLanguage } : {}),
+  }));
+  return { version: 1, records };
+}
+
+function normalizeThreadTurnDiff(
+  raw: unknown,
+  fallback: { threadId: string; fromTurnCount: number; toTurnCount: number },
+): ThreadTurnDiff {
+  const rec = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const diff = typeof rec.diff === "string" ? rec.diff : "";
+  const rawRepos = Array.isArray(rec.repositories) ? rec.repositories : undefined;
+  const repositories: ThreadTurnDiffRepository[] | undefined = rawRepos
+    ? rawRepos
+        .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === "object"))
+        .map((entry) => ({
+          name: typeof entry.name === "string" ? entry.name : "",
+          repositoryPath: typeof entry.repositoryPath === "string" ? entry.repositoryPath : "",
+          relativePath: typeof entry.relativePath === "string" ? entry.relativePath : "",
+          diff: typeof entry.diff === "string" ? entry.diff : "",
+        }))
+    : undefined;
+  const truncated = rec.truncated === true || diff.includes(CHECKPOINT_DIFF_TRUNCATED_MARKER);
+  return {
+    threadId: typeof rec.threadId === "string" ? rec.threadId : fallback.threadId,
+    fromTurnCount: typeof rec.fromTurnCount === "number" ? rec.fromTurnCount : fallback.fromTurnCount,
+    toTurnCount: typeof rec.toTurnCount === "number" ? rec.toTurnCount : fallback.toTurnCount,
+    diff,
+    ...(truncated ? { truncated: true } : {}),
+    ...(repositories ? { repositories } : {}),
+  };
+}
+
 function parseServerConfig(raw: unknown): ServerConfigSnapshot {
   const data = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   const env = (data.environment && typeof data.environment === "object"
@@ -537,6 +672,9 @@ function parseServerConfig(raw: unknown): ServerConfigSnapshot {
     const runtimeModes = Array.isArray(rec.supportedRuntimeModes)
       ? (rec.supportedRuntimeModes.filter((m): m is RuntimeMode => typeof m === "string"))
       : undefined;
+    const skills = parseProviderSkills(rec.skills);
+    const slashCommands = parseProviderSlashCommands(rec.slashCommands);
+    const workspaceSnapshots = parseWorkspaceSnapshots(rec.workspaceSnapshots);
     providers.push({
       instanceId: String(rec.instanceId ?? rec.id ?? rec.provider ?? fallbackKey),
       driverKind:
@@ -557,6 +695,9 @@ function parseServerConfig(raw: unknown): ServerConfigSnapshot {
       status: typeof rec.status === "string" ? rec.status : undefined,
       ...(runtimeModes ? { supportedRuntimeModes: runtimeModes } : {}),
       models: parseProviderModels(rec.models, data.modelCapabilityProfiles as Record<string, unknown> | undefined),
+      ...(skills ? { skills } : {}),
+      ...(slashCommands ? { slashCommands } : {}),
+      ...(workspaceSnapshots ? { workspaceSnapshots } : {}),
     });
   };
 
@@ -582,11 +723,34 @@ function parseServerConfig(raw: unknown): ServerConfigSnapshot {
     }))
     .filter((f) => f.provider && f.model);
 
+  const serverVersion =
+    typeof env.serverVersion === "string"
+      ? env.serverVersion
+      : typeof data.serverVersion === "string"
+        ? data.serverVersion
+        : undefined;
+  const rawProtocolVersion =
+    env.orchestrationProtocolVersion ?? data.orchestrationProtocolVersion;
+  const orchestrationProtocolVersion =
+    typeof rawProtocolVersion === "number" && Number.isFinite(rawProtocolVersion)
+      ? rawProtocolVersion
+      : undefined;
+  const serverInstallation = parseServerInstallation(
+    capabilities.serverInstallation ?? env.serverInstallation ?? data.serverInstallation,
+  );
+  const rawSelfUpdate =
+    capabilities.serverSelfUpdate ?? env.serverSelfUpdate ?? data.serverSelfUpdate;
+  const serverSelfUpdate = typeof rawSelfUpdate === "boolean" ? rawSelfUpdate : undefined;
+
   return {
     environmentId: typeof env.environmentId === "string" ? env.environmentId : undefined,
     label: typeof env.label === "string" ? env.label : undefined,
     cwd: typeof data.cwd === "string" ? data.cwd : undefined,
     hostname: typeof data.hostname === "string" ? data.hostname : undefined,
+    ...(serverVersion !== undefined ? { serverVersion } : {}),
+    ...(orchestrationProtocolVersion !== undefined ? { orchestrationProtocolVersion } : {}),
+    ...(serverInstallation ? { serverInstallation } : {}),
+    ...(serverSelfUpdate !== undefined ? { serverSelfUpdate } : {}),
     availableEditors: Array.isArray(data.availableEditors)
       ? data.availableEditors.filter((e): e is string => typeof e === "string")
       : undefined,
@@ -1249,6 +1413,7 @@ export class T3LiveBackend implements BackendAdapter {
       readonly steer?: boolean;
       readonly attachments?: ReadonlyArray<ChatAttachmentInput>;
       readonly sourcePlanRef?: { readonly threadId: string; readonly planId: string };
+      readonly context?: ComposerContextPayload;
     },
   ): Promise<void> {
     const messageId = randomId("msg");
@@ -1264,6 +1429,9 @@ export class T3LiveBackend implements BackendAdapter {
       ? await this.prepareOutgoingAttachments(threadId, messageId, options.attachments)
       : [];
     const titleSeed = deriveTitleSeed(text, options?.attachments);
+    const context = options?.context?.records?.length
+      ? sanitizeComposerContext(options.context)
+      : undefined;
     await socket.call("orchestration.dispatchCommand", {
       type: "message.dispatch",
       createdBy: "user",
@@ -1273,6 +1441,7 @@ export class T3LiveBackend implements BackendAdapter {
       messageId,
       text,
       attachments,
+      ...(context ? { context } : {}),
       ...(titleSeed ? { titleSeed } : {}),
       ...(options?.modelSelection ? { modelSelection: encodeModelSelection(options.modelSelection) } : {}),
       ...(options?.sourcePlanRef ? { sourcePlanRef: options.sourcePlanRef } : {}),
@@ -1951,6 +2120,50 @@ export class T3LiveBackend implements BackendAdapter {
     };
   }
 
+  async getTurnDiff(
+    threadId: string,
+    fromTurnCount: number,
+    toTurnCount: number,
+    ignoreWhitespace?: boolean,
+  ): Promise<ThreadTurnDiff> {
+    const res = await this.requireSocket().call("orchestration.getTurnDiff", {
+      threadId,
+      fromTurnCount,
+      toTurnCount,
+      ...(ignoreWhitespace !== undefined ? { ignoreWhitespace } : {}),
+    });
+    return normalizeThreadTurnDiff(res, { threadId, fromTurnCount, toTurnCount });
+  }
+
+  async getFullThreadDiff(
+    threadId: string,
+    toTurnCount: number,
+    ignoreWhitespace?: boolean,
+  ): Promise<ThreadTurnDiff> {
+    const res = await this.requireSocket().call("orchestration.getFullThreadDiff", {
+      threadId,
+      toTurnCount,
+      ...(ignoreWhitespace !== undefined ? { ignoreWhitespace } : {}),
+    });
+    return normalizeThreadTurnDiff(res, { threadId, fromTurnCount: 0, toTurnCount });
+  }
+
+  async getDiffFileContents(input: DiffFileContentsInput): Promise<DiffFileContentsResult> {
+    const res = (await this.requireSocket().call("review.getDiffFileContents", {
+      cwd: input.cwd,
+      sourceKind: input.sourceKind,
+      changeType: input.changeType,
+      baseRef: input.baseRef ?? null,
+      headRef: input.headRef ?? null,
+      oldPath: input.oldPath ?? null,
+      newPath: input.newPath ?? null,
+    })) as { oldContents?: unknown; newContents?: unknown } | null;
+    return {
+      oldContents: typeof res?.oldContents === "string" ? res.oldContents : null,
+      newContents: typeof res?.newContents === "string" ? res.newContents : null,
+    };
+  }
+
   async getBranchCommits(cwd: string): Promise<ReadonlyArray<BranchCommitInfo>> {
     try {
       const res = (await this.requireSocket().call("review.getBranchCommits", { cwd })) as {
@@ -2072,12 +2285,13 @@ export class T3LiveBackend implements BackendAdapter {
     await this.requireSocket().call("vcs.pull", { cwd });
   }
 
-  async gitRunAction(
+  async gitRunStackedAction(
     cwd: string,
-    action: "commit" | "commit_push" | "commit_push_pr",
+    action: GitStackedAction,
     commitMessage?: string,
     threadId?: string,
-  ): Promise<string | void> {
+    options?: GitStackedActionOptions,
+  ): Promise<GitStackedActionResult | void> {
     const socket = this.requireSocket();
     const payload = {
       actionId: randomId("git"),
@@ -2085,9 +2299,12 @@ export class T3LiveBackend implements BackendAdapter {
       action,
       ...(commitMessage?.trim() ? { commitMessage: commitMessage.trim() } : {}),
       ...(threadId ? { threadId } : {}),
+      ...(options?.expectedBranch?.trim() ? { expectedBranch: options.expectedBranch.trim() } : {}),
+      ...(options?.featureBranch !== undefined ? { featureBranch: options.featureBranch } : {}),
+      ...(options?.filePaths?.length ? { filePaths: [...options.filePaths] } : {}),
     };
     let unsubscribe: (() => void) | undefined;
-    return new Promise<string | void>((resolve, reject) => {
+    return new Promise<GitStackedActionResult | void>((resolve, reject) => {
       unsubscribe = socket.subscribe<Record<string, unknown>>(
         "git.runStackedAction",
         payload,
@@ -2097,16 +2314,35 @@ export class T3LiveBackend implements BackendAdapter {
             const result = event.result as {
               toast?: { title?: string };
               pr?: { url?: string };
-              commit?: { subject?: string };
+              commit?: { subject?: string; sha?: string };
             } | undefined;
-            resolve(result?.toast?.title || result?.pr?.url || result?.commit?.subject || action);
+            const prUrl = typeof result?.pr?.url === "string" && result.pr.url ? result.pr.url : undefined;
+            const commitSha =
+              typeof result?.commit?.sha === "string" && result.commit.sha ? result.commit.sha : undefined;
+            const summary = result?.toast?.title || prUrl || result?.commit?.subject || action;
+            resolve({
+              summary,
+              ...(prUrl ? { prUrl } : {}),
+              ...(commitSha ? { commitSha } : {}),
+            });
           } else if (event.kind === "action_failed") {
             reject(new Error(String(event.message || "Git action failed")));
           }
         },
-        (error) => error ? reject(error) : resolve(),
+        (error) => (error ? reject(error) : resolve()),
       );
     }).finally(() => unsubscribe?.());
+  }
+
+  async gitRunAction(
+    cwd: string,
+    action: GitStackedAction,
+    commitMessage?: string,
+    threadId?: string,
+    options?: GitStackedActionOptions,
+  ): Promise<string | void> {
+    const result = await this.gitRunStackedAction(cwd, action, commitMessage, threadId, options);
+    return result?.summary;
   }
 
   async listFiles(cwd: string, query?: string): Promise<ReadonlyArray<ProjectFileEntry>> {
@@ -2186,12 +2422,19 @@ export class T3LiveBackend implements BackendAdapter {
     return res.contents ?? res.content ?? res.text ?? "";
   }
 
-  async openInEditor(targetPath: string, editor?: string): Promise<void> {
+  async openInEditor(
+    targetPath: string,
+    editor?: string,
+    options?: OpenInEditorOptions,
+  ): Promise<void> {
     const config = await this.getServerConfig().catch(() => null);
     const chosen = editor ?? config?.availableEditors?.[0] ?? "vscode";
     await this.requireSocket().call("shell.openInEditor", {
       cwd: targetPath,
       editor: chosen,
+      ...(options?.reveal !== undefined ? { reveal: options.reveal } : {}),
+      ...(typeof options?.line === "number" ? { line: options.line } : {}),
+      ...(typeof options?.column === "number" ? { column: options.column } : {}),
     });
   }
 
@@ -2259,6 +2502,7 @@ export class T3LiveBackend implements BackendAdapter {
     rows: number,
     onEvent: (event: TerminalEvent) => void,
     terminalId = "term-1",
+    options?: AttachTerminalOptions,
   ): () => void {
     return this.requireSocket().subscribe<Record<string, unknown>>(
       "terminal.attach",
@@ -2269,14 +2513,40 @@ export class T3LiveBackend implements BackendAdapter {
         cols,
         rows,
         restartIfNotRunning: true,
+        ...(typeof options?.afterSequence === "number" ? { afterSequence: options.afterSequence } : {}),
+        ...(typeof options?.sessionGeneration === "number"
+          ? { sessionGeneration: options.sessionGeneration }
+          : {}),
+        ...(typeof options?.maxHistoryBytes === "number"
+          ? { maxHistoryBytes: options.maxHistoryBytes }
+          : {}),
+        ...(typeof options?.resume === "boolean" ? { resume: options.resume } : {}),
       },
       (frame) => {
         if (!frame || typeof frame !== "object") return;
         const type = frame.type;
         if (type === "snapshot" || type === "restarted") {
-          const nested = (frame.snapshot as Record<string, unknown> | undefined)?.history;
+          const nestedSnapshot = frame.snapshot as Record<string, unknown> | undefined;
+          const nested = nestedSnapshot?.history;
           const data = [nested, frame.history, frame.data].find((value) => typeof value === "string");
-          onEvent({ type, data: data ?? "" });
+          const sequence =
+            typeof nestedSnapshot?.sequence === "number"
+              ? nestedSnapshot.sequence
+              : typeof frame.sequence === "number"
+                ? frame.sequence
+                : undefined;
+          const sessionGeneration =
+            typeof nestedSnapshot?.sessionGeneration === "number"
+              ? nestedSnapshot.sessionGeneration
+              : typeof frame.sessionGeneration === "number"
+                ? frame.sessionGeneration
+                : undefined;
+          onEvent({
+            type,
+            data: data ?? "",
+            ...(sequence !== undefined ? { sequence } : {}),
+            ...(sessionGeneration !== undefined ? { sessionGeneration } : {}),
+          });
         } else if (type === "closed") {
           onEvent({ type });
         } else if (type === "output" && typeof frame.data === "string") {

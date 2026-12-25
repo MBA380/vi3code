@@ -1,42 +1,52 @@
 import { deriveTitleSeed } from "./t3Connection";
 import { periodKeys, usageRange, type UsageSummary } from "./usage";
-import type {
-  AssetResourceRequest,
-  ApprovalDecision,
-  BackendAdapter,
-  BranchCommitInfo,
-  BranchRefInfo,
-  ChatAttachmentInput,
-  CommandOutputFrame,
-  ContentSearchMatch,
-  DiffPreviewData,
-  ForceStopThreadResult,
-  LaunchThreadOptions,
-  ModelSelection,
-  OlderSettledCount,
-  PreviewSessionInfo,
-  DesktopPreviewNavStatus,
-  FilesystemBrowseResult,
-  PreviewStreamEvent,
-  PromptSuggestion,
-  TerminalMetadataEvent,
-  TerminalSummaryInfo,
-  ProjectFileEntry,
-  ProjectScript,
-  ProjectShell,
-  RuntimeMode,
-  ServerConfigSnapshot,
-  ShellEvent,
-  TerminalEvent,
-  ThreadGroup,
-  ThreadMessageRecord,
-  ThreadRunRecord,
-  ThreadSearchHit,
-  ThreadShell,
-  ThreadStreamEvent,
-  ThreadWorkspaceDestination,
-  TurnItem,
-  VcsStatusInfo,
+import {
+  ORCHESTRATION_PROTOCOL_VERSION,
+  type AssetResourceRequest,
+  type ApprovalDecision,
+  type AttachTerminalOptions,
+  type BackendAdapter,
+  type BranchCommitInfo,
+  type BranchRefInfo,
+  type ChatAttachmentInput,
+  type CommandOutputFrame,
+  type ComposerContextPayload,
+  type ContentSearchMatch,
+  type DiffFileContentsInput,
+  type DiffFileContentsResult,
+  type DiffPreviewData,
+  type ForceStopThreadResult,
+  type GitStackedAction,
+  type GitStackedActionOptions,
+  type GitStackedActionResult,
+  type LaunchThreadOptions,
+  type ModelSelection,
+  type OlderSettledCount,
+  type OpenInEditorOptions,
+  type PreviewSessionInfo,
+  type DesktopPreviewNavStatus,
+  type FilesystemBrowseResult,
+  type PreviewStreamEvent,
+  type PromptSuggestion,
+  type TerminalMetadataEvent,
+  type TerminalSummaryInfo,
+  type ProjectFileEntry,
+  type ProjectScript,
+  type ProjectShell,
+  type RuntimeMode,
+  type ServerConfigSnapshot,
+  type ShellEvent,
+  type TerminalEvent,
+  type ThreadGroup,
+  type ThreadMessageRecord,
+  type ThreadRunRecord,
+  type ThreadSearchHit,
+  type ThreadShell,
+  type ThreadStreamEvent,
+  type ThreadTurnDiff,
+  type ThreadWorkspaceDestination,
+  type TurnItem,
+  type VcsStatusInfo,
 } from "./types";
 
 const NOW = Date.now();
@@ -933,6 +943,9 @@ export class DemoBackend implements BackendAdapter {
       label: "Interactive Sandbox",
       cwd: "/home/dev/projects/vi3code",
       hostname: "vi3code-demo",
+      serverVersion: "0.2.1-demo",
+      orchestrationProtocolVersion: ORCHESTRATION_PROTOCOL_VERSION,
+      serverSelfUpdate: false,
       availableEditors: ["zed", "vscode", "cursor"],
       favoriteModels: [
         { provider: "codex", model: "gpt-6.3-astra" },
@@ -947,6 +960,30 @@ export class DemoBackend implements BackendAdapter {
           displayName: "Antigravity",
           enabled: true,
           supportedRuntimeModes: ["full-access", "auto", "auto-accept-edits", "approval-required"],
+          skills: [
+            {
+              name: "review-diff",
+              displayName: "Review Diff",
+              shortDescription: "Audit uncommitted changes for bugs and regressions",
+              path: ".agents/skills/review-diff/SKILL.md",
+              scope: "project",
+              enabled: true,
+              userInvocable: true,
+            },
+            {
+              name: "write-tests",
+              displayName: "Write Tests",
+              shortDescription: "Add focused Vitest specs for modified modules",
+              path: ".agents/skills/write-tests/SKILL.md",
+              scope: "project",
+              enabled: true,
+              userInvocable: true,
+            },
+          ],
+          slashCommands: [
+            { name: "review", description: "Review the active branch diff" },
+            { name: "plan", description: "Switch to plan mode before editing", input: { hint: "goal" } },
+          ],
           models: [
             {
               id: "gemini-4-neon",
@@ -1076,10 +1113,16 @@ export class DemoBackend implements BackendAdapter {
       readonly activeRunId?: string | null;
       readonly steer?: boolean;
       readonly attachments?: ReadonlyArray<ChatAttachmentInput>;
+      readonly context?: ComposerContextPayload;
     },
   ): Promise<void> {
     const thread = this.findThread(threadId);
     if (!thread) return;
+    const contextCount = options?.context?.records?.length ?? 0;
+    const effectiveText =
+      contextCount > 0 && !text.trim()
+        ? `(${contextCount} review comment${contextCount === 1 ? "" : "s"} attached)`
+        : text;
     if (options?.activeRunId && !options.steer) {
       const runs = this.runsByThread.get(threadId) ?? [];
       const msgs = this.messagesByThread.get(threadId) ?? [];
@@ -1187,7 +1230,7 @@ export class DemoBackend implements BackendAdapter {
     list.push(assistantItem);
     this.emitThread(threadId, { kind: "item.upserted", item: assistantItem });
 
-    const reply = `Got it — processing **"${text.slice(0, 72)}"** inside \`${thread.branch ?? "main"}\`.\n\n- Connect your running T3 Code Desktop or local server via **\`:connect\`** (or \`Space c\`) to execute real agent turns, worktrees, charts, embedded browser tabs, and PTY terminals.`;
+    const reply = `Got it — processing **"${effectiveText.slice(0, 72)}"**${contextCount > 0 ? ` (with ${contextCount} inline review comment${contextCount === 1 ? "" : "s"})` : ""} inside \`${thread.branch ?? "main"}\`.\n\n- Connect your running T3 Code Desktop or local server via **\`:connect\`** (or \`Space c\`) to execute real agent turns, worktrees, charts, embedded browser tabs, and PTY terminals.`;
     const words = reply.split(" ");
     let idx = 0;
 
@@ -1832,6 +1875,46 @@ export class DemoBackend implements BackendAdapter {
     return DEMO_DIFFS[cwd] ?? DEMO_DIFFS["/home/dev/.t3/worktrees/vi3code-vim-engine"]!;
   }
 
+  async getTurnDiff(
+    threadId: string,
+    fromTurnCount: number,
+    toTurnCount: number,
+  ): Promise<ThreadTurnDiff> {
+    const preview = DEMO_DIFFS["/home/dev/.t3/worktrees/vi3code-vim-engine"]!;
+    return {
+      threadId,
+      fromTurnCount,
+      toTurnCount,
+      diff: preview.diff,
+      truncated: false,
+      repositories: [
+        {
+          name: "vi3code",
+          repositoryPath: "/home/dev/projects/vi3code",
+          relativePath: ".",
+          diff: preview.diff,
+        },
+      ],
+    };
+  }
+
+  async getFullThreadDiff(threadId: string, toTurnCount: number): Promise<ThreadTurnDiff> {
+    return this.getTurnDiff(threadId, 0, toTurnCount);
+  }
+
+  async getDiffFileContents(input: DiffFileContentsInput): Promise<DiffFileContentsResult> {
+    const targetPath = input.newPath ?? input.oldPath ?? "README.md";
+    const newContents =
+      input.changeType === "deleted"
+        ? null
+        : (DEMO_FILES[targetPath] ?? `// ${targetPath}\n// Demo updated file contents\n`);
+    const oldContents =
+      input.changeType === "new" || input.changeType === "rename-pure"
+        ? null
+        : (DEMO_FILES[input.oldPath ?? targetPath] ?? `// ${input.oldPath ?? targetPath}\n// Demo previous file contents\n`);
+    return { oldContents, newContents };
+  }
+
   async getBranchCommits(): Promise<ReadonlyArray<BranchCommitInfo>> {
     return [
       { sha: "b8fcff6", subject: "fix: preserve threads on enrichment snapshots & niri responsiveness", committedAt: minsAgo(15) },
@@ -1879,7 +1962,33 @@ export class DemoBackend implements BackendAdapter {
   }
 
   async gitPull(): Promise<void> {}
-  async gitRunAction(): Promise<void> {}
+  async gitRunStackedAction(
+    _cwd: string,
+    action: GitStackedAction,
+    commitMessage?: string,
+  ): Promise<GitStackedActionResult> {
+    const summary = commitMessage?.trim()
+      ? `${action}: ${commitMessage.trim()}`
+      : `Demo completed ${action.replaceAll("_", " + ")}`;
+    return {
+      summary,
+      ...(action === "create_pr" || action === "commit_push_pr"
+        ? { prUrl: "https://github.com/MBA380/vi3code/pull/42" }
+        : {}),
+      ...(action === "commit" || action === "commit_push" || action === "commit_push_pr"
+        ? { commitSha: "b8fcff6" }
+        : {}),
+    };
+  }
+  async gitRunAction(
+    cwd: string,
+    action: GitStackedAction,
+    commitMessage?: string,
+    _threadId?: string,
+    _options?: GitStackedActionOptions,
+  ): Promise<string | void> {
+    return (await this.gitRunStackedAction(cwd, action, commitMessage)).summary;
+  }
 
   async listFiles(_cwd: string, query?: string): Promise<ReadonlyArray<ProjectFileEntry>> {
     const all: ProjectFileEntry[] = Object.keys(DEMO_FILES).map((path) => ({
@@ -1957,7 +2066,7 @@ export class DemoBackend implements BackendAdapter {
     return DEMO_FILES[relativePath] ?? `// ${relativePath}\n// Demo file contents\n`;
   }
 
-  async openInEditor(): Promise<void> {}
+  async openInEditor(_targetPath: string, _editor?: string, _options?: OpenInEditorOptions): Promise<void> {}
 
   async listPreviewSessions(threadId: string): Promise<ReadonlyArray<PreviewSessionInfo>> {
     return this.previewSessions.get(threadId) ?? [];
@@ -2017,6 +2126,7 @@ export class DemoBackend implements BackendAdapter {
     _rows: number,
     onEvent: (event: TerminalEvent) => void,
     terminalId = "term-1",
+    _options?: AttachTerminalOptions,
   ): () => void {
     const key = `${threadId}:${terminalId}`;
     let set = this.terminalListeners.get(key);

@@ -18,6 +18,10 @@ export type ParsedCommand =
   | { kind: "usage" }
   | { kind: "usage-report" }
   | { kind: "voice" }
+  | { kind: "mute" }
+  | { kind: "stash" }
+  | { kind: "pop" }
+  | { kind: "reopen" }
   | { kind: "connect"; url?: string }
   | { kind: "demo" }
   | { kind: "update" }
@@ -75,6 +79,10 @@ const definitions: [string, string, string][] = [
   ["usage", "", "Configure the usage indicator"],
   ["usage-report", "", "View cost, tokens and limits"],
   ["voice", "", "Toggle voice input"],
+  ["mute", "", "Toggle notification mute"],
+  ["stash", "", "Stash current composer draft"],
+  ["pop", "", "Restore stashed composer draft"],
+  ["reopen", "", "Reopen last closed view or split"],
   ["connect", "[url]", "Connect to a server"],
   ["demo", "", "Enter demo mode"],
   ["update check-update", "", "Check for vi3code updates"],
@@ -190,6 +198,10 @@ export function parseExCommand(raw: string): ParsedCommand {
     case "usage":
     case "usage-report":
     case "voice":
+    case "mute":
+    case "stash":
+    case "pop":
+    case "reopen":
     case "update":
     case "help":
       return { kind: command };

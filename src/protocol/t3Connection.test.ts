@@ -1710,4 +1710,344 @@ describe("T3LiveBackend", () => {
     unsub();
     backend.disconnect();
   });
+
+  it("PAR-26: calls getTurnDiff, getFullThreadDiff, and getDiffFileContents with exact contracts", async () => {
+    const { backend, ws } = await connect();
+
+    const turnDiffPromise = backend.getTurnDiff("thr-1", 1, 3, true);
+    const turnReq = requestsFor(ws, "orchestration.getTurnDiff")[0]!;
+    expect(turnReq.payload).toEqual({
+      threadId: "thr-1",
+      fromTurnCount: 1,
+      toTurnCount: 3,
+      ignoreWhitespace: true,
+    });
+    complete(ws, turnReq.id, {
+      threadId: "thr-1",
+      fromTurnCount: 1,
+      toTurnCount: 3,
+      diff: "diff --git a/a.ts b/a.ts\n\n[truncated]",
+      repositories: [
+        { name: "app", repositoryPath: "/repo", relativePath: ".", diff: "diff --git a/a.ts b/a.ts" },
+      ],
+    });
+    await expect(turnDiffPromise).resolves.toEqual({
+      threadId: "thr-1",
+      fromTurnCount: 1,
+      toTurnCount: 3,
+      diff: "diff --git a/a.ts b/a.ts\n\n[truncated]",
+      truncated: true,
+      repositories: [
+        { name: "app", repositoryPath: "/repo", relativePath: ".", diff: "diff --git a/a.ts b/a.ts" },
+      ],
+    });
+
+    const fullDiffPromise = backend.getFullThreadDiff("thr-1", 5, false);
+    const fullReq = requestsFor(ws, "orchestration.getFullThreadDiff")[0]!;
+    expect(fullReq.payload).toEqual({
+      threadId: "thr-1",
+      toTurnCount: 5,
+      ignoreWhitespace: false,
+    });
+    complete(ws, fullReq.id, {
+      threadId: "thr-1",
+      fromTurnCount: 0,
+      toTurnCount: 5,
+      diff: "diff --git a/b.ts b/b.ts",
+    });
+    await expect(fullDiffPromise).resolves.toEqual({
+      threadId: "thr-1",
+      fromTurnCount: 0,
+      toTurnCount: 5,
+      diff: "diff --git a/b.ts b/b.ts",
+    });
+
+    const contentsPromise = backend.getDiffFileContents({
+      cwd: "/repo",
+      sourceKind: "branch-range",
+      changeType: "rename-changed",
+      baseRef: "main",
+      headRef: "feat/x",
+      oldPath: "old.ts",
+      newPath: "new.ts",
+    });
+    const contentsReq = requestsFor(ws, "review.getDiffFileContents")[0]!;
+    expect(contentsReq.payload).toEqual({
+      cwd: "/repo",
+      sourceKind: "branch-range",
+      changeType: "rename-changed",
+      baseRef: "main",
+      headRef: "feat/x",
+      oldPath: "old.ts",
+      newPath: "new.ts",
+    });
+    complete(ws, contentsReq.id, { oldContents: "before", newContents: "after" });
+    await expect(contentsPromise).resolves.toEqual({ oldContents: "before", newContents: "after" });
+
+    backend.disconnect();
+  });
+
+  it("PAR-10: forwards context.records on message.dispatch without explicit undefined optional keys", async () => {
+    const { backend, ws } = await connect();
+    const sending = backend.sendMessage("thr-1", "Please address these", {
+      context: {
+        version: 1,
+        records: [
+          {
+            version: 1,
+            contextId: "ctx-1",
+            kind: "review-comment",
+            label: "a.ts:10-12",
+            sectionId: "sec-1",
+            sectionTitle: "Diff",
+            filePath: "src/a.ts",
+            startIndex: 10,
+            endIndex: 12,
+            rangeLabel: "L10-L12",
+            text: "Use early return here",
+            diff: "@@ -10,3 +10,3 @@\n-old\n+new",
+            fenceLanguage: undefined,
+          },
+          {
+            version: 1,
+            contextId: "ctx-2",
+            kind: "review-comment",
+            label: "b.ts:4",
+            sectionId: "sec-2",
+            sectionTitle: "File",
+            filePath: "src/b.ts",
+            startIndex: 4,
+            endIndex: 4,
+            rangeLabel: "L4",
+            text: "Add type guard",
+            diff: "const x = value;",
+            fenceLanguage: "ts",
+          },
+        ],
+      },
+    });
+    const [dispatch] = requestsFor(ws, "orchestration.dispatchCommand");
+    expect(dispatch.payload.context).toEqual({
+      version: 1,
+      records: [
+        {
+          version: 1,
+          contextId: "ctx-1",
+          kind: "review-comment",
+          label: "a.ts:10-12",
+          sectionId: "sec-1",
+          sectionTitle: "Diff",
+          filePath: "src/a.ts",
+          startIndex: 10,
+          endIndex: 12,
+          rangeLabel: "L10-L12",
+          text: "Use early return here",
+          diff: "@@ -10,3 +10,3 @@\n-old\n+new",
+        },
+        {
+          version: 1,
+          contextId: "ctx-2",
+          kind: "review-comment",
+          label: "b.ts:4",
+          sectionId: "sec-2",
+          sectionTitle: "File",
+          filePath: "src/b.ts",
+          startIndex: 4,
+          endIndex: 4,
+          rangeLabel: "L4",
+          text: "Add type guard",
+          diff: "const x = value;",
+          fenceLanguage: "ts",
+        },
+      ],
+    });
+    expect("fenceLanguage" in dispatch.payload.context.records[0]).toBe(false);
+    expect(Object.values(dispatch.payload.context.records[0])).not.toContain(undefined);
+    complete(ws, dispatch.id);
+    await sending;
+    backend.disconnect();
+  });
+
+  it("PAR-02, PAR-03 & PAR-39: preserves skills, slashCommands, workspaceSnapshots, and version-skew metadata in parseServerConfig", async () => {
+    const { backend, ws } = await connect();
+    const reading = backend.getServerConfig(true);
+    const req = requestsFor(ws, "server.getConfig")[0]!;
+    complete(ws, req.id, {
+      environment: {
+        environmentId: "env-1",
+        label: "Local",
+        serverVersion: "0.9.4",
+        orchestrationProtocolVersion: 3,
+        capabilities: {
+          threadGroups: true,
+          serverSelfUpdate: true,
+          serverInstallation: { kind: "npm-global", command: "npm i -g t3code@latest" },
+        },
+      },
+      cwd: "/repo",
+      hostname: "devbox",
+      availableEditors: ["zed", "vscode"],
+      providers: [
+        {
+          instanceId: "codex",
+          driver: "codex",
+          displayName: "Codex",
+          models: [{ id: "gpt-6" }],
+          skills: [
+            {
+              name: "review",
+              displayName: "Review",
+              shortDescription: "Review diff",
+              path: ".agents/skills/review/SKILL.md",
+              scope: "project",
+              enabled: true,
+              userInvocable: true,
+            },
+          ],
+          slashCommands: [
+            { name: "plan", description: "Plan mode", input: { hint: "goal" } },
+          ],
+          workspaceSnapshots: [
+            {
+              cwd: "/repo",
+              checkedAt: "2026-12-24T00:00:00Z",
+              skills: [{ name: "ws-skill", enabled: true }],
+              slashCommands: [{ name: "ws-cmd", description: "Workspace cmd" }],
+            },
+          ],
+        },
+      ],
+    });
+    const cfg = await reading;
+    expect(cfg.environmentId).toBe("env-1");
+    expect(cfg.serverVersion).toBe("0.9.4");
+    expect(cfg.orchestrationProtocolVersion).toBe(3);
+    expect(cfg.serverSelfUpdate).toBe(true);
+    expect(cfg.serverInstallation).toEqual({ kind: "npm-global", command: "npm i -g t3code@latest" });
+    expect(cfg.threadGroupsSupported).toBe(true);
+    expect(cfg.availableEditors).toEqual(["zed", "vscode"]);
+    expect(cfg.providers[0]?.skills).toEqual([
+      {
+        name: "review",
+        displayName: "Review",
+        shortDescription: "Review diff",
+        path: ".agents/skills/review/SKILL.md",
+        scope: "project",
+        enabled: true,
+        userInvocable: true,
+      },
+    ]);
+    expect(cfg.providers[0]?.slashCommands).toEqual([
+      { name: "plan", description: "Plan mode", input: { hint: "goal" } },
+    ]);
+    expect(cfg.providers[0]?.workspaceSnapshots).toEqual([
+      {
+        cwd: "/repo",
+        checkedAt: "2026-12-24T00:00:00Z",
+        skills: [{ name: "ws-skill", enabled: true }],
+        slashCommands: [{ name: "ws-cmd", description: "Workspace cmd" }],
+      },
+    ]);
+    backend.disconnect();
+  });
+
+  it("PAR-30, PAR-27 & PAR-31: supports widened gitRunStackedAction, openInEditor options, and attachTerminal resume", async () => {
+    const { backend, ws } = await connect();
+
+    const pushPromise = backend.gitRunStackedAction("/repo", "create_pr", "feat: pr", "thr-1", {
+      expectedBranch: "feat/x",
+      featureBranch: true,
+      filePaths: ["src/a.ts"],
+    });
+    const gitReq = requestsFor(ws, "git.runStackedAction")[0]!;
+    expect(gitReq.payload).toMatchObject({
+      cwd: "/repo",
+      action: "create_pr",
+      commitMessage: "feat: pr",
+      threadId: "thr-1",
+      expectedBranch: "feat/x",
+      featureBranch: true,
+      filePaths: ["src/a.ts"],
+    });
+    ws.receive({
+      _tag: "Chunk",
+      requestId: gitReq.id,
+      values: [
+        {
+          kind: "action_finished",
+          result: {
+            toast: { title: "Opened PR #42" },
+            pr: { url: "https://github.com/org/repo/pull/42" },
+            commit: { sha: "abc1234", subject: "feat: pr" },
+          },
+        },
+      ],
+    });
+    await expect(pushPromise).resolves.toEqual({
+      summary: "Opened PR #42",
+      prUrl: "https://github.com/org/repo/pull/42",
+      commitSha: "abc1234",
+    });
+
+    const compatPromise = backend.gitRunAction("/repo", "push", undefined, undefined, {
+      expectedBranch: "main",
+    });
+    const pushReq = requestsFor(ws, "git.runStackedAction")[1]!;
+    expect(pushReq.payload).toMatchObject({ action: "push", expectedBranch: "main" });
+    ws.receive({
+      _tag: "Chunk",
+      requestId: pushReq.id,
+      values: [{ kind: "action_finished", result: { toast: { title: "Pushed main" } } }],
+    });
+    await expect(compatPromise).resolves.toBe("Pushed main");
+
+    const openPromise = backend.openInEditor("/repo/src/a.ts", "vscode", {
+      reveal: true,
+      line: 42,
+      column: 7,
+    });
+    const cfgReq = requestsFor(ws, "server.getConfig")[0]!;
+    complete(ws, cfgReq.id, { providers: [], availableEditors: ["vscode"] });
+    await vi.waitFor(() => expect(requestsFor(ws, "shell.openInEditor")).toHaveLength(1));
+    const openReq = requestsFor(ws, "shell.openInEditor")[0]!;
+    expect(openReq.payload).toEqual({
+      cwd: "/repo/src/a.ts",
+      editor: "vscode",
+      reveal: true,
+      line: 42,
+      column: 7,
+    });
+    complete(ws, openReq.id);
+    await openPromise;
+
+    const onTerm = vi.fn();
+    backend.attachTerminal("thr-1", "/repo", 120, 40, onTerm, "term-2", {
+      afterSequence: 15,
+      sessionGeneration: 3,
+      maxHistoryBytes: 65536,
+      resume: true,
+    });
+    const termReq = requestsFor(ws, "terminal.attach")[0]!;
+    expect(termReq.payload).toMatchObject({
+      threadId: "thr-1",
+      terminalId: "term-2",
+      afterSequence: 15,
+      sessionGeneration: 3,
+      maxHistoryBytes: 65536,
+      resume: true,
+    });
+    ws.receive({
+      _tag: "Chunk",
+      requestId: termReq.id,
+      values: [{ type: "snapshot", snapshot: { history: "ok", sequence: 16, sessionGeneration: 3 } }],
+    });
+    expect(onTerm).toHaveBeenCalledWith({
+      type: "snapshot",
+      data: "ok",
+      sequence: 16,
+      sessionGeneration: 3,
+    });
+
+    backend.disconnect();
+  });
 });

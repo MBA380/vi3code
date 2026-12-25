@@ -1,12 +1,14 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   ArrowLeft,
   ArrowUpCircle,
+  Bell,
   ChevronRight,
   Gauge,
   Keyboard,
   Network,
   Settings2,
+  Volume2,
   X,
 } from "lucide-react";
 import {
@@ -14,6 +16,13 @@ import {
   isUpdateCheckEnabled,
   setUpdateCheckEnabled,
 } from "../protocol/updateChecker";
+import {
+  getNotificationSettings,
+  playNotificationChime,
+  subscribeNotificationSettings,
+  updateNotificationSettings,
+  type NotificationMode,
+} from "../state/notifications";
 import { workspaceStore, type WorkspaceState } from "../state/store";
 import {
   loadPreferences,
@@ -37,6 +46,13 @@ export function Settings({ state, onCheckForUpdate }: { state: WorkspaceState; o
   const mountedRef = useRef(true);
   const [autoUpdateCheck, setAutoUpdateCheck] = useState(isUpdateCheckEnabled);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const notifSettings = useSyncExternalStore(
+    subscribeNotificationSettings,
+    getNotificationSettings,
+  );
+  const [notifPermission, setNotifPermission] = useState<NotificationPermission | "unsupported">(() =>
+    typeof Notification === "undefined" ? "unsupported" : Notification.permission,
+  );
   const startSaving = (key: string) =>
     setSavingKeys((prev) => {
       const next = new Set(prev);
@@ -292,6 +308,98 @@ export function Settings({ state, onCheckForUpdate }: { state: WorkspaceState; o
               }}
             />
           </label>
+          <h3>Notifications</h3>
+          <label>
+            <span>
+              Mode
+              <small>
+                Alert when a background thread finishes or needs input.
+              </small>
+            </span>
+            <select
+              value={notifSettings.mode}
+              onChange={(e) =>
+                updateNotificationSettings({ mode: e.target.value as NotificationMode })
+              }
+            >
+              <option value="off">Off</option>
+              <option value="notifications">Desktop notifications</option>
+              <option value="sound">Sound only</option>
+              <option value="notifications-and-sound">Notifications &amp; sound</option>
+            </select>
+          </label>
+          <label>
+            <span>
+              Only when input or approval is needed
+              <small>
+                Suppress completion alerts unless a thread fails or waits for you.
+              </small>
+            </span>
+            <input
+              type="checkbox"
+              checked={notifSettings.onlyWhenNeeded}
+              onChange={(e) =>
+                updateNotificationSettings({ onlyWhenNeeded: e.target.checked })
+              }
+            />
+          </label>
+          <label>
+            <span>
+              Mute notifications
+              <small>
+                Temporarily silence all alerts. Toggle anytime with :mute.
+              </small>
+            </span>
+            <input
+              type="checkbox"
+              checked={notifSettings.muted}
+              onChange={(e) =>
+                updateNotificationSettings({ muted: e.target.checked })
+              }
+            />
+          </label>
+          <div className="flex flex-wrap items-center gap-2 py-2 px-1.5 border-b border-[var(--border)]">
+            {notifPermission === "default" && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (typeof Notification === "undefined") return;
+                  void Notification.requestPermission()
+                    .then((perm) => {
+                      if (mountedRef.current) setNotifPermission(perm);
+                      workspaceStore.pushToast(
+                        perm === "granted"
+                          ? "Browser notifications enabled"
+                          : "Browser notifications not enabled",
+                        perm === "granted" ? "success" : "warning",
+                      );
+                    })
+                    .catch(() => {
+                      workspaceStore.pushToast("Could not request notification permission", "warning");
+                    });
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--accent-soft)] border border-[var(--accent)]/40 text-[12.5px] font-medium text-[var(--accent)] hover:bg-[var(--accent)]/20 cursor-pointer transition-colors"
+              >
+                <Bell size={14} />
+                Enable browser notifications
+              </button>
+            )}
+            {notifPermission === "denied" && (
+              <span className="text-xs text-[var(--text-muted)]">
+                Browser notifications are blocked in site settings.
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                playNotificationChime("completion");
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border)] text-[12.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] hover:border-[var(--border-focus)] cursor-pointer transition-colors"
+            >
+              <Volume2 size={14} />
+              Test chime
+            </button>
+          </div>
           <button className="vi-settings-link" onClick={()=>workspaceStore.setActiveModal("details")}><Settings2 size={16}/>Thread details<kbd>Space i</kbd></button>
           <h3>Tools</h3>
           {desktop && (

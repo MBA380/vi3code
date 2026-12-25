@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   Columns2,
   Ellipsis,
+  FastForward,
   FileDiff,
   Folder,
   FolderInput,
@@ -20,6 +21,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import type { ProjectShell, ThreadShell } from "../protocol/types";
+import { getSettleAndAdvanceHandler } from "../state/settleAndAdvance";
 import { workspaceStore } from "../state/store";
 import { getProjectMonogram, isScratchProject } from "../utils/display";
 import type { InspectorTab } from "../vim/types";
@@ -188,6 +190,20 @@ export function ThreadToolbar({
       icon: CheckCircle2,
       run: () => void workspaceStore.updateThread(thread.id, { type: "settle", settled: !thread.settledAt }),
     },
+    ...(!thread.settledAt
+      ? [
+          {
+            label: "Settle & advance",
+            shortcut: "Space S",
+            icon: FastForward,
+            run: () => {
+              const handler = getSettleAndAdvanceHandler();
+              if (handler) void handler(thread.id);
+              else void workspaceStore.updateThread(thread.id, { type: "settle", settled: true });
+            },
+          } satisfies Action,
+        ]
+      : []),
     { label: "Fork thread", icon: GitFork, run: () => void workspaceStore.forkThread(thread.id) },
     { label: "Move to project…", icon: FolderInput, run: moveWorkspace },
   ];

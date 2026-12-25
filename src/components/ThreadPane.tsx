@@ -1,14 +1,42 @@
 import { suggestionRunId, usePromptSuggestion } from "../state/promptSuggestion";
 import { QuestionPanel } from "./QuestionPanel";
 import { emptyDraft, readThreadDraft, saveThreadDraft, useComposerDraft } from "../state/composerDrafts";
+import {
+  buildReviewCommentContext,
+  clearComments as clearReviewComments,
+  getComments as getReviewComments,
+  removeComment as removeReviewComment,
+  subscribe as subscribeReviewComments,
+  type DraftReviewComment,
+} from "../state/reviewComments";
+import {
+  detectComposerTrigger,
+  searchProviderSkills,
+  searchSlashCommandItems,
+  type ComposerTrigger,
+  type ProviderSkillEntry,
+  type ProviderSlashCommandEntry,
+  type SlashCommandItem,
+} from "../state/composerTriggers";
+import {
+  getStashEntries,
+  mergePromptWithStash,
+  popStashEntry,
+  removeStashEntry,
+  stashEntry,
+  subscribePromptStash,
+  type PromptStashAttachment,
+} from "../state/promptStash";
 import type { PendingUserInputView } from "../state/store";
 import { AudioNote, Wave } from "./AudioNote";
 import { rawAudioChoice, devicePreferences, useDevicePreferences } from "../state/preferences";
 import { PermissionMenu } from "./PermissionMenu";
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   ArrowDown,
   ArrowUp,
+  Bookmark,
+  BookmarkPlus,
   Brain,
   Check,
   CircleDashed,
@@ -19,6 +47,7 @@ import {
   GitBranch,
   GitFork,
   Laptop,
+  MessageSquareCode,
   SquarePen,
   Search,
   Pencil,
@@ -29,11 +58,13 @@ import {
   Paperclip,
   Pin,
   Play,
+  RotateCcw,
   Send,
   Sparkles,
   Square,
   SquareDashed,
   Terminal,
+  Trash2,
   X,
 } from "lucide-react";
 import type {
@@ -114,6 +145,54 @@ function formatFileBytes(bytes?: number): string | null {
   if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
 }
+
+function reviewCommentBasename(filePath: string): string {
+  const normalized = filePath.replace(/\\/g, "/");
+  const idx = normalized.lastIndexOf("/");
+  return idx >= 0 ? normalized.slice(idx + 1) : normalized;
+}
+
+function formatReviewCommentRange(comment: DraftReviewComment): string {
+  const start = Math.min(comment.startLine, comment.endLine);
+  const end = Math.max(comment.startLine, comment.endLine);
+  const base = start === end ? `${start}` : `${start}-${end}`;
+  return comment.side === "old" ? `${base} (old)` : base;
+}
+
+function formatStashTime(iso: string): string {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return "";
+  const diffSec = Math.max(0, Math.round((Date.now() - ms) / 1000));
+  if (diffSec < 60) return "just now";
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
+  return new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+function toStashAttachments(items: readonly ChatAttachmentInput[]): PromptStashAttachment[] {
+  return items.map((a) => ({
+    ...(a.id ? { id: a.id } : {}),
+    name: a.name,
+    mimeType: a.mimeType,
+    ...(typeof a.sizeBytes === "number" ? { sizeBytes: a.sizeBytes } : {}),
+    ...(a.dataUrl ? { dataUrl: a.dataUrl } : {}),
+  }));
+}
+
+function fromStashAttachments(items: readonly PromptStashAttachment[]): ChatAttachmentInput[] {
+  return items.map((a) => ({
+    id: a.id ?? (crypto.randomUUID?.() ?? String(++attachmentSequence)),
+    name: a.name,
+    mimeType: a.mimeType,
+    ...(typeof a.sizeBytes === "number" ? { sizeBytes: a.sizeBytes } : {}),
+    ...(a.dataUrl ? { dataUrl: a.dataUrl } : {}),
+  }));
+}
+
+type TriggerMenuItem =
+  | { readonly kind: "skill"; readonly id: string; readonly skill: ProviderSkillEntry }
+  | { readonly kind: "file"; readonly id: string; readonly path: string }
+  | { readonly kind: "slash"; readonly id: string; readonly command: SlashCommandItem };
 
 function isSupportedPersistedImage(file: File): boolean {
   return PERSISTED_IMAGE_MIME_RE.test(file.type) && file.size <= MAX_PERSISTED_IMAGE_BYTES;
@@ -1581,36 +1660,124 @@ const ThreadComposer = React.memo(function ThreadComposer({
     };
   }, []);
 
+  const providers = useSyncExternalStore(
+    workspaceStore.subscribe,
+    () => workspaceStore.getState().serverConfig?.providers,
+  );
+  const reviewComments = useSyncExternalStore(
+    subscribeReviewComments,
+    () => getReviewComments(thread.id),
+  );
+  const stashedEntries = useSyncExternalStore(
+    subscribePromptStash,
+    getStashEntries,
+  );
+
+  const modelDisplay = useMemo(
+    () => resolveModelDisplay(thread.modelSelection, providers),
+    [thread.modelSelection, providers],
+  );
+  const providerId =
+    thread.modelSelection?.instanceId ?? thread.providerInstanceId ?? thread.modelSelection?.provider;
+  const provider =
+    providers?.find((p) => p.instanceId === providerId) ??
+    providers?.find((p) => providerId && p.driverKind === providerId);
+  const model = provider?.models?.find((m) => m.id === thread.modelSelection?.model);
+  const rawEnabled = model?.supportsAudioInput === true && rawAudioChoice() !== false;
+  const supported = provider?.supportedRuntimeModes;
+  const available = supported ? modes.filter((mode) => supported.includes(mode)) : modes;
+  const currentMode = available.length === 1 ? available[0] : thread.runtimeMode;
+
+  const normalizedCwd = cwd.replace(/\\/g, "/").replace(/\/+$/, "");
+  const matchingSnapshots = useMemo(() => {
+    const snaps = provider?.workspaceSnapshots;
+    if (!snaps?.length || !normalizedCwd) return [];
+    return snaps.filter((s) => {
+      const sc = s.cwd?.replace(/\\/g, "/").replace(/\/+$/, "");
+      const fc = s.fallbackCwd?.replace(/\\/g, "/").replace(/\/+$/, "");
+      return sc === normalizedCwd || (Boolean(fc) && fc === normalizedCwd);
+    });
+  }, [provider?.workspaceSnapshots, normalizedCwd]);
+
+  const providerSkills = useMemo<ProviderSkillEntry[]>(() => {
+    const list: ProviderSkillEntry[] = [];
+    for (const snap of matchingSnapshots) {
+      if (snap.skills?.length) list.push(...snap.skills);
+    }
+    if (provider?.skills?.length) list.push(...provider.skills);
+    return list;
+  }, [matchingSnapshots, provider?.skills]);
+
+  const providerSlashCommands = useMemo<ProviderSlashCommandEntry[]>(() => {
+    const list: ProviderSlashCommandEntry[] = [];
+    for (const snap of matchingSnapshots) {
+      if (snap.slashCommands?.length) list.push(...snap.slashCommands);
+    }
+    if (provider?.slashCommands?.length) list.push(...provider.slashCommands);
+    return list;
+  }, [matchingSnapshots, provider?.slashCommands]);
+
   const [draftLightboxIdx, setDraftLightboxIdx] = useState<number | null>(null);
   const picker = useRef<HTMLInputElement>(null);
-  const [mention, setMention] = useState<{ query: string; end: number } | null>(null);
+  const triggerMenuId = useId();
+  const [trigger, setTrigger] = useState<ComposerTrigger | null>(null);
   const [paths, setPaths] = useState<string[]>([]);
   const [index, setIndex] = useState(0);
+  const [stashOpen, setStashOpen] = useState(false);
+  const stashPopoverRef = useRef<HTMLDivElement>(null);
+
   useEffect(() => {
-    setMention(null);
+    setTrigger(null);
     setDraftLightboxIdx(null);
+    setStashOpen(false);
   }, [flow?.id, flow?.question.id]);
-  const query = mention?.query;
+
   useEffect(() => {
-    if (query === undefined || !cwd) {
+    if (stashedEntries.length === 0) setStashOpen(false);
+  }, [stashedEntries.length]);
+
+  useEffect(() => {
+    if (!stashOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (!stashPopoverRef.current?.contains(e.target as Node)) {
+        setStashOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setStashOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [stashOpen]);
+
+  const mentionQuery = trigger?.kind === "mention" ? trigger.query : undefined;
+  useEffect(() => {
+    if (mentionQuery === undefined || !cwd) {
       setPaths([]);
-      setIndex(0);
       return;
     }
-    setIndex(0);
     let liveSub = true;
     const timer = setTimeout(() => {
       void workspaceStore
         .getBackend()
-        ?.listFiles(cwd, query)
+        ?.listFiles(cwd, mentionQuery)
         .then((files) => {
-          if (liveSub)
+          if (liveSub) {
             setPaths(
               files
                 .filter((f) => f.kind === "file")
                 .slice(0, 8)
                 .map((f) => f.path),
             );
+          }
         })
         .catch(() => {
           if (liveSub) setPaths([]);
@@ -1620,24 +1787,213 @@ const ThreadComposer = React.memo(function ThreadComposer({
       liveSub = false;
       clearTimeout(timer);
     };
-  }, [cwd, query]);
+  }, [cwd, mentionQuery]);
 
-  function trackMention(el: HTMLTextAreaElement) {
+  const triggerItems = useMemo<TriggerMenuItem[]>(() => {
+    if (!trigger) return [];
+    if (trigger.kind === "mention") {
+      const skillItems: TriggerMenuItem[] = searchProviderSkills(providerSkills, trigger.query)
+        .slice(0, 6)
+        .map((skill) => ({ kind: "skill", id: `skill:${skill.name}`, skill }));
+      const fileItems: TriggerMenuItem[] = paths.map((path) => ({
+        kind: "file",
+        id: `file:${path}`,
+        path,
+      }));
+      return [...skillItems, ...fileItems];
+    }
+    if (trigger.kind === "skill") {
+      return searchProviderSkills(providerSkills, trigger.query)
+        .slice(0, 12)
+        .map((skill) => ({ kind: "skill", id: `skill:${skill.name}`, skill }));
+    }
+    return searchSlashCommandItems(
+      providerSlashCommands,
+      providerSkills,
+      trigger.query,
+      trigger.atPromptStart,
+    )
+      .slice(0, 12)
+      .map((command) => ({ kind: "slash", id: command.id, command }));
+  }, [trigger, providerSkills, providerSlashCommands, paths]);
+
+  useEffect(() => {
+    setIndex(0);
+  }, [trigger?.kind, trigger?.start, trigger?.query]);
+
+  const activeIndex = triggerItems.length > 0 ? Math.min(index, triggerItems.length - 1) : 0;
+  const triggerMenuOpen = Boolean(trigger && triggerItems.length > 0);
+
+  function trackTrigger(el: HTMLTextAreaElement) {
     const end = el.selectionStart;
-    const match = el.value.slice(0, end).match(/(?:^|\s)@([^\s@]*)$/);
-    setMention(match && end === el.selectionEnd ? { query: match[1], end } : null);
+    if (end !== el.selectionEnd) {
+      setTrigger(null);
+      return;
+    }
+    const detected = detectComposerTrigger(el.value, end);
+    if (flow && detected?.kind === "slash") {
+      setTrigger(null);
+      return;
+    }
+    setTrigger(detected);
   }
-  function insert(path: string | undefined) {
-    if (!mention || !path) return;
+
+  function replaceTriggerToken(activeTrigger: ComposerTrigger, replacement: string) {
     const currentDraft = readDraft().draft;
-    const before = currentDraft.slice(0, mention.end - mention.query.length) + path + " ";
-    setDraft(before + currentDraft.slice(mention.end));
-    setMention(null);
+    const before = currentDraft.slice(0, activeTrigger.start) + replacement;
+    const after = currentDraft.slice(activeTrigger.end);
+    setDraft(before + after);
+    setTrigger(null);
     requestAnimationFrame(() => {
-      textareaRef.current?.focus();
-      textareaRef.current?.setSelectionRange(before.length, before.length);
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(before.length, before.length);
+      workspaceStore.setVimMode("INSERT");
     });
   }
+
+  function clearTriggerToken(activeTrigger: ComposerTrigger) {
+    const currentDraft = readDraft().draft;
+    setDraft(currentDraft.slice(0, activeTrigger.start) + currentDraft.slice(activeTrigger.end));
+    setTrigger(null);
+  }
+
+  function acceptTriggerItem(item: TriggerMenuItem | undefined) {
+    if (!trigger || !item) return;
+    const activeTrigger = trigger;
+    if (item.kind === "file") {
+      replaceTriggerToken(activeTrigger, `@${item.path} `);
+      return;
+    }
+    if (item.kind === "skill") {
+      replaceTriggerToken(activeTrigger, `$${item.skill.name} `);
+      return;
+    }
+    const cmd = item.command;
+    if (cmd.source === "builtin") {
+      if (cmd.name === "model") {
+        clearTriggerToken(activeTrigger);
+        workspaceStore.setActiveModal("models");
+        return;
+      }
+      if (cmd.name === "fork") {
+        clearTriggerToken(activeTrigger);
+        void workspaceStore.forkThread(thread.id);
+        return;
+      }
+      if (cmd.name === "clear") {
+        const current = readDraft();
+        for (const a of current.attachments) releaseDraftBlobUrl(draftKey, a.previewUrl);
+        saveDraft(emptyDraft);
+        setTrigger(null);
+        requestAnimationFrame(() => {
+          const el = textareaRef.current;
+          if (!el) return;
+          el.focus();
+          el.setSelectionRange(0, 0);
+          workspaceStore.setVimMode("INSERT");
+        });
+        return;
+      }
+    }
+    replaceTriggerToken(activeTrigger, `${cmd.insertText} `);
+  }
+
+  const handleStashPrompt = useCallback(() => {
+    if (flow) return;
+    const current = readDraft();
+    if (!current.draft.trim() && current.attachments.length === 0) {
+      workspaceStore.pushToast("Nothing to stash", "info");
+      return;
+    }
+    const res = stashEntry({
+      prompt: current.draft,
+      attachments: toStashAttachments(current.attachments),
+    });
+    if (!res.ok) {
+      workspaceStore.pushToast(res.error ?? "Failed to stash prompt", "error");
+      return;
+    }
+    for (const a of current.attachments) releaseDraftBlobUrl(draftKey, a.previewUrl);
+    saveDraft(emptyDraft);
+    setTrigger(null);
+    if (res.entry?.droppedImageNames.length) {
+      workspaceStore.pushToast(
+        `Prompt stashed (${res.entry.droppedImageNames.length} oversized image(s) skipped)`,
+        "warning",
+      );
+    } else {
+      workspaceStore.pushToast("Prompt stashed", "success");
+    }
+  }, [flow, readDraft, draftKey, saveDraft]);
+
+  const handlePopStash = useCallback(
+    (entryId?: string) => {
+      if (flow) return;
+      const entry = popStashEntry(entryId);
+      if (!entry) {
+        workspaceStore.pushToast("Prompt stash is empty", "info");
+        return;
+      }
+      const current = readDraft();
+      const mergedDraft = mergePromptWithStash(current.draft, entry.prompt);
+      const restoredAttachments = fromStashAttachments(entry.attachments);
+      saveDraft({
+        ...current,
+        draft: mergedDraft,
+        attachments: [...current.attachments, ...restoredAttachments],
+      });
+      setStashOpen(false);
+      setTrigger(null);
+      if (entry.droppedImageNames.length > 0) {
+        workspaceStore.pushToast(
+          `Restored prompt (${entry.droppedImageNames.length} oversized image(s) had been skipped)`,
+          "warning",
+        );
+      } else {
+        workspaceStore.pushToast("Prompt restored", "success");
+      }
+      requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (!el) return;
+        el.focus();
+        el.setSelectionRange(mergedDraft.length, mergedDraft.length);
+        workspaceStore.setVimMode("INSERT");
+      });
+    },
+    [flow, readDraft, saveDraft, textareaRef],
+  );
+
+  useEffect(() => {
+    const onComposerStash = (event: Event) => {
+      if (!active) return;
+      const detail = (event as CustomEvent<{ action?: "stash" | "pop" | "toggle"; id?: string }>).detail;
+      if (detail?.action === "pop") {
+        handlePopStash(detail.id);
+        return;
+      }
+      if (detail?.action === "stash") {
+        handleStashPrompt();
+        return;
+      }
+      const current = readDraft();
+      if (current.draft.trim() || current.attachments.length > 0) {
+        handleStashPrompt();
+        return;
+      }
+      const entries = getStashEntries();
+      if (entries.length === 1) {
+        handlePopStash(entries[0]!.id);
+      } else if (entries.length > 1) {
+        setStashOpen((open) => !open);
+      } else {
+        workspaceStore.pushToast("Nothing to stash", "info");
+      }
+    };
+    window.addEventListener("vi3code:composer-stash", onComposerStash);
+    return () => window.removeEventListener("vi3code:composer-stash", onComposerStash);
+  }, [active, handlePopStash, handleStashPrompt, readDraft]);
   function attach(files: File[]) {
     if (!customAllowed || flow?.disabled) return;
     for (const file of files) {
@@ -1740,7 +2096,7 @@ const ThreadComposer = React.memo(function ThreadComposer({
     ? !questionDisabled && flow.canAdvance
     : (voiceState === "idle" || recordingNote) &&
       !sending &&
-      (recordingNote || !!draft.trim() || attachments.length > 0) &&
+      (recordingNote || !!draft.trim() || attachments.length > 0 || reviewComments.length > 0) &&
       attachments.every(isAttachmentReady);
 
   const injection = useSyncExternalStore(workspaceStore.subscribe, () =>
@@ -1752,17 +2108,13 @@ const ThreadComposer = React.memo(function ThreadComposer({
   const voiceToggleRequest = useSyncExternalStore(workspaceStore.subscribe, () =>
     workspaceStore.getState().voiceToggleRequest,
   );
-  const providers = useSyncExternalStore(
-    workspaceStore.subscribe,
-    () => workspaceStore.getState().serverConfig?.providers,
-  );
   const threadId = thread.id;
 
   const { suggestion, dismiss: dismissSuggestion, isCurrent } = usePromptSuggestion(
     backend, threadId, draftKey, suggestionRun,
   );
   const promptSuggestion =
-    !flow && !running && !sending && !mention && !injection && voiceState === "idle" &&
+    !flow && !running && !sending && !trigger && !injection && voiceState === "idle" &&
     !draft.length && !attachments.length && !firstQueuedRunId ? suggestion : null;
 
   const acceptPromptSuggestion = () => {
@@ -1854,21 +2206,6 @@ const ThreadComposer = React.memo(function ThreadComposer({
       workspaceStore.setVimMode("INSERT");
     });
   };
-
-  const modelDisplay = useMemo(
-    () => resolveModelDisplay(thread.modelSelection, providers),
-    [thread.modelSelection, providers],
-  );
-  const providerId =
-    thread.modelSelection?.instanceId ?? thread.providerInstanceId ?? thread.modelSelection?.provider;
-  const provider =
-    providers?.find((p) => p.instanceId === providerId) ??
-    providers?.find((p) => providerId && p.driverKind === providerId);
-  const model = provider?.models?.find((m) => m.id === thread.modelSelection?.model);
-  const rawEnabled = model?.supportsAudioInput === true && rawAudioChoice() !== false;
-  const supported = provider?.supportedRuntimeModes;
-  const available = supported ? modes.filter((mode) => supported.includes(mode)) : modes;
-  const currentMode = available.length === 1 ? available[0] : thread.runtimeMode;
 
   const toggleVoiceDictation = async () => {
     const phase = voicePhaseRef.current;
@@ -2008,6 +2345,8 @@ const ThreadComposer = React.memo(function ThreadComposer({
     if (!canSend || readDraft().sending) return;
     const input = textareaRef.current;
     if (recordingNote && !(await toggleVoiceDictation())) return;
+    const pendingComments = getReviewComments(thread.id);
+    const context = pendingComments.length > 0 ? buildReviewCommentContext(pendingComments) : undefined;
     const pending = { ...readDraft(), sending: true };
     saveDraft(pending);
     // Arm bottom-following immediately so incoming user messages and composer shrinkage never disarm it.
@@ -2016,8 +2355,16 @@ const ThreadComposer = React.memo(function ThreadComposer({
       const ok = await workspaceStore.sendMessage(thread.id, pending.draft, {
         steer,
         attachments: pending.attachments,
+        ...(context !== undefined ? { context } : {}),
       });
       if (ok !== true) return;
+      if (pendingComments.length > 0) {
+        if (getReviewComments(thread.id) === pendingComments) {
+          clearReviewComments(thread.id);
+        } else {
+          for (const comment of pendingComments) removeReviewComment(thread.id, comment.id);
+        }
+      }
       // Dispatch can resolve before the next run reaches the thread stream.
       dismissSuggestion();
       if (scrollContainerRef.current) jumpToLatest();
@@ -2030,7 +2377,7 @@ const ThreadComposer = React.memo(function ThreadComposer({
         if (el && isNearBottomRef.current) scrollToBottom(el);
       });
       if (!input?.isConnected || input !== textareaRef.current) return;
-      setMention(null);
+      setTrigger(null);
       if (document.activeElement === input) {
         input.blur();
         workspaceStore.setVimMode("NORMAL");
@@ -2058,7 +2405,7 @@ const ThreadComposer = React.memo(function ThreadComposer({
       attachments: [...current.attachments, ...(injection.attachments ?? [])],
     });
     workspaceStore.clearComposerInjection(threadId, injection.nonce);
-    setMention(null);
+    setTrigger(null);
     textareaRef.current?.focus();
     workspaceStore.setVimMode("INSERT");
   }, [active, injection, threadId, draftKey, textareaRef]);
@@ -2116,7 +2463,7 @@ const ThreadComposer = React.memo(function ThreadComposer({
       }
     >
       {voiceState === "recording" && <LiveWaveform subscribe={subscribeWaveform} />}
-      {!isHero && showLatest && !mention && voiceState !== "recording" && (
+      {!isHero && showLatest && !triggerMenuOpen && !stashOpen && voiceState !== "recording" && (
         <div className="flex justify-center mb-2.5">
           <button
             type="button"
@@ -2166,27 +2513,170 @@ const ThreadComposer = React.memo(function ThreadComposer({
               dismiss={() => void respond(true)}
             />
           )}
-          {mention && paths.length > 0 && (
-            <div className="absolute bottom-full mb-2 z-20 w-full rounded-lg border border-[var(--border)] shadow-xl bg-[var(--bg-panel)] p-1 max-h-56 overflow-y-auto">
-              {paths.map((path, i) => (
+          {triggerMenuOpen && trigger && (
+            <div
+              id={triggerMenuId}
+              role="listbox"
+              aria-label={
+                trigger.kind === "slash"
+                  ? "Slash commands"
+                  : trigger.kind === "skill"
+                    ? "Skills"
+                    : "Mentions and files"
+              }
+              className="absolute bottom-full mb-2 z-20 w-full rounded-xl border border-[var(--border)] shadow-xl bg-[var(--bg-panel)]/95 backdrop-blur-xl p-1 max-h-64 overflow-y-auto"
+            >
+              {triggerItems.map((item, i) => {
+                const selected = i === activeIndex;
+                return (
+                  <button
+                    type="button"
+                    key={item.id}
+                    id={`${triggerMenuId}-opt-${i}`}
+                    role="option"
+                    aria-selected={selected}
+                    ref={(el) => {
+                      if (selected) el?.scrollIntoView({ block: "nearest" });
+                    }}
+                    className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer ${
+                      selected
+                        ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                        : "text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    }`}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onMouseEnter={() => setIndex(i)}
+                    onClick={() => acceptTriggerItem(item)}
+                  >
+                    {item.kind === "skill" && (
+                      <>
+                        <Sparkles size={13} className="shrink-0 opacity-85" />
+                        <span className="font-mono font-medium shrink-0">${item.skill.name}</span>
+                        <span className="shrink-0 rounded border border-[var(--border)] bg-[var(--bg-elevated)] px-1 py-0.5 text-[10px] font-medium leading-none text-[var(--text-muted)]">
+                          Skill
+                        </span>
+                        {(item.skill.shortDescription ?? item.skill.description) && (
+                          <span className="min-w-0 flex-1 truncate text-[11px] text-[var(--text-muted)]">
+                            {item.skill.shortDescription ?? item.skill.description}
+                          </span>
+                        )}
+                      </>
+                    )}
+                    {item.kind === "file" && (
+                      <>
+                        <FileText size={13} className="shrink-0 opacity-75" />
+                        <span className="min-w-0 flex-1 truncate font-mono">{item.path}</span>
+                      </>
+                    )}
+                    {item.kind === "slash" && (
+                      <>
+                        {item.command.source === "skill" ? (
+                          <Sparkles size={13} className="shrink-0 opacity-85" />
+                        ) : (
+                          <Terminal size={13} className="shrink-0 opacity-80" />
+                        )}
+                        <span className="font-mono font-medium shrink-0">{item.command.label}</span>
+                        {item.command.hint && (
+                          <span className="font-mono text-[10.5px] text-[var(--text-muted)] shrink-0">
+                            {item.command.hint}
+                          </span>
+                        )}
+                        <span className="shrink-0 rounded border border-[var(--border)] bg-[var(--bg-elevated)] px-1 py-0.5 text-[10px] font-medium leading-none text-[var(--text-muted)]">
+                          {item.command.source === "builtin"
+                            ? "Built-in"
+                            : item.command.source === "skill"
+                              ? "Skill"
+                              : "Command"}
+                        </span>
+                        {item.command.description && (
+                          <span className="min-w-0 flex-1 truncate text-[11px] text-[var(--text-muted)]">
+                            {item.command.description}
+                          </span>
+                        )}
+                      </>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          {stashOpen && stashedEntries.length > 0 && !flow && (
+            <div
+              ref={stashPopoverRef}
+              role="dialog"
+              aria-label="Prompt stash"
+              className="absolute bottom-full right-0 mb-2 z-30 w-[min(420px,calc(100vw-2rem))] rounded-xl border border-[var(--border)] bg-[var(--bg-panel)]/95 backdrop-blur-xl shadow-2xl overflow-hidden"
+            >
+              <div className="flex items-center justify-between border-b border-[var(--border)] px-3 py-2">
+                <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-primary)]">
+                  <Bookmark size={13} className="text-[var(--accent)]" />
+                  <span>Prompt stash</span>
+                  <span className="rounded-full bg-[var(--bg-elevated)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+                    {stashedEntries.length}
+                  </span>
+                </div>
                 <button
                   type="button"
-                  key={path}
-                  ref={(el) => {
-                    if (i === index) el?.scrollIntoView({ block: "nearest" });
-                  }}
-                  className={
-                    "block w-full truncate text-left px-2 py-1 font-mono text-xs rounded hover:bg-[var(--bg-hover)] " +
-                    (index === i
-                      ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                      : "")
-                  }
+                  aria-label="Close prompt stash"
                   onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => insert(path)}
+                  onClick={() => setStashOpen(false)}
+                  className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
                 >
-                  {path}
+                  <X size={13} />
                 </button>
-              ))}
+              </div>
+              <div className="max-h-64 overflow-y-auto divide-y divide-[var(--border)]/60">
+                {stashedEntries.map((entry) => {
+                  const preview = entry.prompt.trim().replace(/\s+/g, " ") || "(attachments only)";
+                  const timeLabel = formatStashTime(entry.createdAt);
+                  return (
+                    <div
+                      key={entry.id}
+                      className="flex items-start gap-2 px-3 py-2 hover:bg-[var(--bg-hover)]/45 transition-colors"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-[12.5px] text-[var(--text-primary)]" title={entry.prompt}>
+                          {preview}
+                        </p>
+                        <div className="mt-0.5 flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
+                          {timeLabel && <span className="tabular-nums">{timeLabel}</span>}
+                          {entry.attachments.length > 0 && (
+                            <span>
+                              {entry.attachments.length}{" "}
+                              {entry.attachments.length === 1 ? "attachment" : "attachments"}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => handlePopStash(entry.id)}
+                          title="Restore prompt"
+                          className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--bg-elevated)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--accent)]/60 hover:text-[var(--accent)] cursor-pointer"
+                        >
+                          <RotateCcw size={11} />
+                          <span>Restore</span>
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Delete stashed prompt"
+                          title="Delete stashed prompt"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => {
+                            if (!removeStashEntry(entry.id)) {
+                              workspaceStore.pushToast("Failed to delete stashed prompt", "error");
+                            }
+                          }}
+                          className="rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--red-soft)] hover:text-[var(--red)] cursor-pointer"
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           )}
           {promptSuggestion && (
@@ -2293,8 +2783,64 @@ const ThreadComposer = React.memo(function ThreadComposer({
                 </>
               );
             })()}
+          {!flow && reviewComments.length > 0 && (
+            <div
+              data-review-comments-strip="true"
+              className="border-b border-[var(--border)]/70 px-3 pt-2.5 pb-2 space-y-1.5"
+            >
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-secondary)]">
+                  <MessageSquareCode size={12} className="text-[var(--accent)] shrink-0" />
+                  <span>Review comments · {reviewComments.length}</span>
+                </span>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => clearReviewComments(thread.id)}
+                  className="text-[11px] text-[var(--text-muted)] hover:text-[var(--red)] transition-colors cursor-pointer"
+                >
+                  Clear all
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {reviewComments.map((comment) => {
+                  const loc = `${reviewCommentBasename(comment.filePath)}:${formatReviewCommentRange(comment)}`;
+                  const preview = comment.body.trim().replace(/\s+/g, " ");
+                  return (
+                    <div
+                      key={comment.id}
+                      title={`${comment.filePath}:${formatReviewCommentRange(comment)}\n${comment.body}`}
+                      className="inline-flex max-w-[280px] items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] px-2 py-1 text-[11.5px] text-[var(--text-primary)]"
+                    >
+                      <span className="shrink-0 font-mono text-[11px] font-medium text-[var(--accent)]">
+                        {loc}
+                      </span>
+                      {preview && (
+                        <span className="min-w-0 flex-1 truncate text-[var(--text-secondary)]">
+                          {preview}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        aria-label={`Remove review comment on ${loc}`}
+                        title={`Remove comment on ${loc}`}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => removeReviewComment(thread.id, comment.id)}
+                        className="shrink-0 rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--red)] cursor-pointer"
+                      >
+                        <X size={11} />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
           <textarea
             readOnly={!!flow?.disabled || !customAllowed}
+            aria-expanded={triggerMenuOpen || undefined}
+            aria-controls={triggerMenuOpen ? triggerMenuId : undefined}
+            aria-activedescendant={triggerMenuOpen ? `${triggerMenuId}-opt-${activeIndex}` : undefined}
             onPaste={(e) => {
               const files = Array.from(e.clipboardData.files);
               if (files.length) {
@@ -2302,7 +2848,7 @@ const ThreadComposer = React.memo(function ThreadComposer({
                 attach(files);
               }
             }}
-            onSelect={(e) => trackMention(e.currentTarget)}
+            onSelect={(e) => trackTrigger(e.currentTarget)}
             ref={textareaRef}
             rows={isHero ? 3 : 2}
             value={draft}
@@ -2311,7 +2857,7 @@ const ThreadComposer = React.memo(function ThreadComposer({
               workspaceStore.setVimMode("INSERT");
             }}
             onBlur={(e) => {
-              setMention(null);
+              setTrigger(null);
               if (
                 workspaceStore.getState().vimMode === "INSERT" &&
                 !isTextEditableElement(e.relatedTarget)
@@ -2321,7 +2867,7 @@ const ThreadComposer = React.memo(function ThreadComposer({
             }}
             onChange={(e) => {
               setDraft(e.target.value);
-              trackMention(e.currentTarget);
+              trackTrigger(e.currentTarget);
             }}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing) return;
@@ -2342,23 +2888,52 @@ const ThreadComposer = React.memo(function ThreadComposer({
                 void workspaceStore.sendQueuedNow(thread.id, firstQueuedRunId);
                 return;
               }
-              if (
-                mention &&
-                paths.length &&
-                ["ArrowDown", "ArrowUp", "Tab", "Enter", "Escape"].includes(e.key) &&
-                !e.shiftKey &&
-                !e.ctrlKey &&
-                !e.metaKey
-              ) {
+              if (triggerMenuOpen) {
+                const key = e.key;
+                const lower = key.toLowerCase();
+                const isNavDown =
+                  (key === "ArrowDown" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) ||
+                  (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && lower === "n");
+                const isNavUp =
+                  (key === "ArrowUp" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) ||
+                  (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && lower === "p");
+                const isAccept =
+                  (key === "Tab" || key === "Enter") &&
+                  !e.shiftKey &&
+                  !e.ctrlKey &&
+                  !e.metaKey &&
+                  !e.altKey;
+                const isDismiss =
+                  key === "Escape" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey;
+                if (isNavDown) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setIndex((activeIndex + 1) % triggerItems.length);
+                  return;
+                }
+                if (isNavUp) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setIndex((activeIndex - 1 + triggerItems.length) % triggerItems.length);
+                  return;
+                }
+                if (isAccept) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  acceptTriggerItem(triggerItems[activeIndex]);
+                  return;
+                }
+                if (isDismiss) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setTrigger(null);
+                  return;
+                }
+              }
+              if (stashOpen && e.key === "Escape" && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
                 e.preventDefault();
                 e.stopPropagation();
-                if (e.key === "Escape") setMention(null);
-                else if (e.key === "ArrowDown" || e.key === "ArrowUp")
-                  setIndex(
-                    (index + (e.key === "ArrowDown" ? 1 : -1) + paths.length) %
-                      paths.length,
-                  );
-                else insert(paths[index]);
+                setStashOpen(false);
                 return;
               }
               if (
@@ -2419,7 +2994,7 @@ const ThreadComposer = React.memo(function ThreadComposer({
                     ? defaultSteer
                       ? "Steer the current run or press Ctrl+Enter to queue"
                       : "Queue a message or press Ctrl+Enter to steer"
-                    : "Ask anything, or type @ to add a file"
+                    : "Ask anything, or type @, $, or /"
                 : "Press i to compose…"
             }
             className={`block w-full ${
@@ -2489,6 +3064,63 @@ const ThreadComposer = React.memo(function ThreadComposer({
                 </button>
               </>
             )}
+            {!flow && (() => {
+              const hasDraftContent = Boolean(draft.trim()) || attachments.length > 0;
+              return (
+                <div className="inline-flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={!hasDraftContent && stashedEntries.length === 0}
+                    title={
+                      hasDraftContent
+                        ? "Stash prompt (:stash)"
+                        : stashedEntries.length === 1
+                          ? "Restore stashed prompt (:pop)"
+                          : stashedEntries.length > 1
+                            ? "View prompt stash (:pop)"
+                            : "Stash prompt (:stash)"
+                    }
+                    aria-label={
+                      hasDraftContent
+                        ? "Stash prompt"
+                        : stashedEntries.length === 1
+                          ? "Restore stashed prompt"
+                          : "Prompt stash"
+                    }
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      if (hasDraftContent) {
+                        handleStashPrompt();
+                      } else if (stashedEntries.length === 1) {
+                        handlePopStash(stashedEntries[0]!.id);
+                      } else if (stashedEntries.length > 1) {
+                        setStashOpen((open) => !open);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 px-2 h-8 rounded-lg border border-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                  >
+                    {hasDraftContent ? <BookmarkPlus size={14} /> : <Bookmark size={14} />}
+                  </button>
+                  {stashedEntries.length > 0 && (
+                    <button
+                      type="button"
+                      aria-expanded={stashOpen}
+                      aria-label={`Open prompt stash (${stashedEntries.length})`}
+                      title={`View prompt stash (${stashedEntries.length})`}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => setStashOpen((open) => !open)}
+                      className={`inline-flex items-center justify-center min-w-[22px] px-1.5 h-6 rounded-full border font-mono text-[10.5px] leading-none transition-colors cursor-pointer ${
+                        stashOpen
+                          ? "border-[var(--accent)]/70 bg-[var(--accent-soft)] text-[var(--accent)]"
+                          : "border-[var(--border)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                      }`}
+                    >
+                      {stashedEntries.length}
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
             <div className="ml-auto flex items-center gap-1.5">
               {flow && flow.index > 0 && (
                 <button type="button" className="vi-tool" disabled={questionDisabled} onClick={() => moveQuestion(-1)}>Back</button>

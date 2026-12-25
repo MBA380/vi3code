@@ -20,12 +20,15 @@
       "orchestration.getThreadFamily",
       "orchestration.getThreadProjection",
       "orchestration.getTurnItem",
+      "orchestration.getTurnDiff",
+      "orchestration.getFullThreadDiff",
       "orchestration.subscribeCommandOutput",
       "orchestration.dispatchCommand",
       "orchestration.launchThread",
       "orchestration.searchThreads",
       "secrets.answerRequest",
       "review.getDiffPreview",
+      "review.getDiffFileContents",
       "review.getBranchCommits",
       "vcs.refreshStatus",
       "vcs.listRefs",
@@ -88,11 +91,6 @@
         "orchestration.getThreadLinkMetadata",
         "orchestration.getWorktreeThreadIds",
         "orchestration.getNativeChildWork"
-      ],
-      "Per-Turn & Full Thread Diffs": [
-        "orchestration.getFullThreadDiff",
-        "orchestration.getTurnDiff",
-        "review.getDiffFileContents"
       ],
       "Projects View, Move Workspace & Clone": [
         "projects.listIgnoredFiles",

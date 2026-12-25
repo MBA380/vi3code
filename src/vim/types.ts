@@ -46,6 +46,7 @@ export type VimAction =
   | { type: "thread.new"; worktree?: boolean }
   | { type: "thread.pinToggle" }
   | { type: "thread.settleToggle" }
+  | { readonly type: "thread.settleAndAdvance" }
   | { type: "thread.snoozeToggle" }
   | { type: "thread.archive" }
   | { type: "thread.delete" }
@@ -91,6 +92,9 @@ export type VimAction =
         | "thread-tags"
         | "move-workspace";
     }
+  | { readonly type: "history.jump"; readonly direction: -1 | 1 }
+  | { readonly type: "view.reopenClosed" }
+  | { readonly type: "composer.stash" }
   | { type: "thread.toggleInteractionMode" };
 
 export interface WhichKeyHint {

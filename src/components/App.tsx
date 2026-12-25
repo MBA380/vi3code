@@ -1,10 +1,38 @@
-import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { ApprovalDecision } from "../protocol/types";
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { AlertTriangle, RefreshCw, X } from "lucide-react";
+import type { ApprovalDecision, ThreadShell } from "../protocol/types";
 import { createHoldScroll } from "../vim/holdScroll";
 import { parseExCommand } from "../vim/commands";
 import { INITIAL_KEY_ENGINE_STATE, processNormalKey } from "../vim/keyEngine";
 import type { KeyEngineState, PaneId, VimAction } from "../vim/types";
-import { LATEST_ROW, isThreadAttention, useWorkspaceState, workspaceStore } from "../state/store";
+import { LATEST_ROW, isThreadAttention, loadSavedRemoteConfig, useWorkspaceState, workspaceStore } from "../state/store";
+import {
+  getNotificationSettings,
+  nextNotificationTag,
+  playNotificationChime,
+  shouldNotifyTransition,
+  subscribeNotificationSettings,
+  toggleNotificationsMuted,
+  updateUnreadBadge,
+} from "../state/notifications";
+import {
+  planForwardNavigation,
+  registerSettleAndAdvanceHandler,
+  withSettlingGuard,
+} from "../state/settleAndAdvance";
+import {
+  deferClosedView,
+  planNextReopen,
+  rememberClosedView,
+  removeClosedView,
+  type ClosedView,
+} from "../state/closedViews";
+import {
+  dismissVersionSkew,
+  evaluateVersionSkew,
+  formatServerUpdateInstructions,
+  isVersionSkewDismissed,
+} from "../state/versionSkew";
 import { prewarmPreviewConfig } from "../protocol/previewConfig";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { Sidebar, buildSidebarRows, computeSnoozeUntil, isThreadSnoozed } from "./Sidebar";
@@ -188,6 +216,15 @@ export const App: React.FC = () => {
   const [snoozedShelfOpen, setSnoozedShelfOpen] = useState(false);
   const [availableUpdate, setAvailableUpdate] = useState<UpdateInfo | null>(null);
   const [updateBannerVisible, setUpdateBannerVisible] = useState(false);
+  const [dismissedSkewKey, setDismissedSkewKey] = useState<string>("");
+  const notifSettings = useSyncExternalStore(
+    subscribeNotificationSettings,
+    getNotificationSettings,
+  );
+  const prevThreadStatusRef = useRef<Map<string, { status: string; pendingRuntimeRequest: boolean }>>(new Map());
+  const prevConnKeyRef = useRef<string>("");
+  const replayingJumpRef = useRef(false);
+  const lastJumpKeyRef = useRef<string>("");
   const [inspectorEverOpened, setInspectorEverOpened] = useState(inspectorOpen);
   useEffect(() => {
     if (inspectorOpen) setInspectorEverOpened(true);
@@ -412,6 +449,219 @@ export const App: React.FC = () => {
   }, [state.primaryThreadId, state.threadFamilies, state.threads, state.archivedThreads]);
   const focusedThreadId = workspaceStore.getFocusedThreadId();
   const focusedThread = workspaceStore.getThreadById(focusedThreadId);
+
+  // PAR-11: Unread badge sync
+  useEffect(() => {
+    const count = state.threads.reduce((acc, t) => acc + (isThreadAttention(t) ? 1 : 0), 0);
+    updateUnreadBadge(count);
+  }, [state.threads]);
+
+  // PAR-11: Thread notification coordinator (never fires on initial snapshot sighting)
+  useEffect(() => {
+    const connKey = `${state.connection.status}:${
+      state.connection.status === "connected" ? state.connection.label : ""
+    }:${state.serverConfig?.environmentId ?? ""}`;
+    if (state.connection.status !== "connected") {
+      prevConnKeyRef.current = connKey;
+      prevThreadStatusRef.current = new Map();
+      return;
+    }
+    const isFreshConnection = prevConnKeyRef.current !== connKey;
+    if (isFreshConnection) {
+      prevConnKeyRef.current = connKey;
+      const seeded = new Map<string, { status: string; pendingRuntimeRequest: boolean }>();
+      for (const thread of state.threads) {
+        seeded.set(thread.id, {
+          status: thread.status,
+          pendingRuntimeRequest: Boolean(thread.pendingRuntimeRequest),
+        });
+      }
+      prevThreadStatusRef.current = seeded;
+      return;
+    }
+    const prevMap = prevThreadStatusRef.current;
+    const nextMap = new Map<string, { status: string; pendingRuntimeRequest: boolean }>();
+    const envId = state.serverConfig?.environmentId ?? "default";
+    const soundEnabled =
+      !notifSettings.muted &&
+      (notifSettings.mode === "sound" || notifSettings.mode === "notifications-and-sound");
+    const desktopEnabled =
+      !notifSettings.muted &&
+      (notifSettings.mode === "notifications" || notifSettings.mode === "notifications-and-sound");
+    const currentFocusedId = workspaceStore.getFocusedThreadId();
+    const docFocused =
+      typeof document !== "undefined" && !document.hidden && document.hasFocus();
+
+    for (const thread of state.threads) {
+      const pendingNow = Boolean(thread.pendingRuntimeRequest);
+      nextMap.set(thread.id, {
+        status: thread.status,
+        pendingRuntimeRequest: pendingNow,
+      });
+      const prev = prevMap.get(thread.id);
+      if (!prev) continue;
+      const kind = shouldNotifyTransition(prev.status, thread.status, {
+        archived: Boolean(thread.archivedAt),
+        snoozed: isThreadSnoozed(thread, nowMs),
+        muted: notifSettings.muted,
+        mode: notifSettings.mode,
+        onlyWhenNeeded: notifSettings.onlyWhenNeeded,
+        isFocusedActiveThread: docFocused && currentFocusedId === thread.id,
+        pendingRuntimeRequest: pendingNow,
+        prevPendingRuntimeRequest: prev.pendingRuntimeRequest,
+      });
+      if (!kind) continue;
+      if (soundEnabled) {
+        playNotificationChime(kind);
+      }
+      if (desktopEnabled && typeof Notification !== "undefined" && Notification.permission === "granted") {
+        try {
+          const n = new Notification(
+            kind === "input" ? `Action needed: ${thread.title}` : `Completed: ${thread.title}`,
+            {
+              body:
+                kind === "input"
+                  ? thread.pendingRuntimeRequest?.kind
+                    ? `Waiting for ${thread.pendingRuntimeRequest.kind.replace(/_/g, " ")}.`
+                    : "Waiting for your input or approval."
+                  : thread.status === "failed"
+                    ? thread.lastError || "Run failed."
+                    : "Thread finished.",
+              tag: nextNotificationTag(envId, thread.id),
+              silent: true,
+            },
+          );
+          n.onclick = () => {
+            window.focus();
+            workspaceStore.openThread(thread.id, { focus: true });
+            n.close();
+          };
+        } catch {
+          // Ignore environments where constructing Notification throws.
+        }
+      }
+    }
+    prevThreadStatusRef.current = nextMap;
+  }, [state.connection, state.serverConfig?.environmentId, state.threads, notifSettings, nowMs]);
+
+  // PAR-13: Record Vim jump-list entries on thread or inspector file/tab changes
+  useEffect(() => {
+    if (!focusedThreadId) return;
+    const key = `${focusedThreadId}|${state.inspectorOpen ? state.inspectorTab : ""}|${
+      state.inspectorOpen ? state.inspectorFileToOpen ?? "" : ""
+    }`;
+    if (key === lastJumpKeyRef.current) return;
+    lastJumpKeyRef.current = key;
+    if (replayingJumpRef.current) {
+      replayingJumpRef.current = false;
+      return;
+    }
+    workspaceStore.recordJump({
+      threadId: focusedThreadId,
+      pane: state.activePane === "inspector" ? "inspector" : state.lastThreadPane,
+      ...(state.inspectorOpen ? { inspectorTab: state.inspectorTab } : {}),
+      ...(state.inspectorOpen && state.inspectorFileToOpen ? { filePath: state.inspectorFileToOpen } : {}),
+    });
+  }, [
+    focusedThreadId,
+    state.activePane,
+    state.lastThreadPane,
+    state.inspectorOpen,
+    state.inspectorTab,
+    state.inspectorFileToOpen,
+  ]);
+
+  // PAR-14: Track closed split panes and closed inspector tabs for Ctrl+Shift+T / :reopen
+  const prevClosedSnapshotRef = useRef({
+    primaryThreadId: state.primaryThreadId,
+    secondaryThreadId: state.secondaryThreadId,
+    inspectorOpen: state.inspectorOpen,
+    inspectorTab: state.inspectorTab,
+    inspectorFileToOpen: state.inspectorFileToOpen,
+    focusedThreadId,
+    zenMode: state.zenMode,
+    maximized: state.maximized,
+  });
+  useEffect(() => {
+    const prev = prevClosedSnapshotRef.current;
+    prevClosedSnapshotRef.current = {
+      primaryThreadId: state.primaryThreadId,
+      secondaryThreadId: state.secondaryThreadId,
+      inspectorOpen: state.inspectorOpen,
+      inspectorTab: state.inspectorTab,
+      inspectorFileToOpen: state.inspectorFileToOpen,
+      focusedThreadId,
+      zenMode: state.zenMode,
+      maximized: state.maximized,
+    };
+    const layoutHidden = prev.zenMode || state.zenMode || prev.maximized || state.maximized;
+    if (layoutHidden) return;
+    if (prev.secondaryThreadId && !state.secondaryThreadId) {
+      const closedThreadId =
+        prev.secondaryThreadId !== state.primaryThreadId
+          ? prev.secondaryThreadId
+          : prev.primaryThreadId && prev.primaryThreadId !== state.primaryThreadId
+            ? prev.primaryThreadId
+            : null;
+      if (closedThreadId) {
+        rememberClosedView({ kind: "split-thread", threadId: closedThreadId });
+      }
+    }
+    if (prev.inspectorOpen && !state.inspectorOpen) {
+      rememberClosedView({
+        kind: "inspector-tab",
+        tab: prev.inspectorTab,
+        ...(prev.focusedThreadId ? { threadId: prev.focusedThreadId } : {}),
+        ...(prev.inspectorFileToOpen ? { filePath: prev.inspectorFileToOpen } : {}),
+      });
+    }
+  }, [
+    state.primaryThreadId,
+    state.secondaryThreadId,
+    state.inspectorOpen,
+    state.inspectorTab,
+    state.inspectorFileToOpen,
+    focusedThreadId,
+    state.zenMode,
+    state.maximized,
+  ]);
+
+  // PAR-39: Server protocol version-skew banner evaluation
+  const versionSkew = useMemo(
+    () => (state.connection.status === "connected" ? evaluateVersionSkew(state.serverConfig) : null),
+    [state.connection.status, state.serverConfig],
+  );
+  const skewUpdateInfo = useMemo(
+    () => formatServerUpdateInstructions(state.serverConfig?.serverInstallation),
+    [state.serverConfig?.serverInstallation],
+  );
+  const showVersionSkew = Boolean(
+    versionSkew &&
+      dismissedSkewKey !== versionSkew.dismissalKey &&
+      !isVersionSkewDismissed(versionSkew.dismissalKey),
+  );
+  const handleSkewReconnect = useCallback(() => {
+    const conn = workspaceStore.getState().connection;
+    if (conn.status === "connected" && conn.mode === "remote" && conn.httpBaseUrl) {
+      const { token } = loadSavedRemoteConfig();
+      void workspaceStore.connectRemote(conn.httpBaseUrl, token).catch((err) => {
+        workspaceStore.pushToast(
+          `Reconnect failed: ${err instanceof Error ? err.message : String(err)}`,
+          "error",
+        );
+      });
+    } else if (conn.status === "connected" && conn.mode === "demo") {
+      void workspaceStore.connectDemo();
+    } else {
+      void workspaceStore.boot();
+    }
+  }, []);
+  const handleDismissVersionSkew = useCallback(() => {
+    if (!versionSkew) return;
+    dismissVersionSkew(versionSkew.dismissalKey);
+    setDismissedSkewKey(versionSkew.dismissalKey);
+  }, [versionSkew]);
+
   const modalTargetThread =
     (state.modalTargetThreadId ? workspaceStore.getThreadById(state.modalTargetThreadId) : null) ??
     focusedThread;
@@ -468,6 +718,94 @@ export const App: React.FC = () => {
       workspaceStore.setActiveModal("rename");
     }
   }, [targetThreadFromContext]);
+
+  const settleAndAdvance = useCallback(async (threadId: string) => {
+    const current = workspaceStore.getState();
+    const target = workspaceStore.getThreadById(threadId);
+    if (!target || target.settledAt) return;
+    const threadRows = vimCtxRef.current.sidebarRows.flatMap((r) =>
+      r.kind === "thread" ? [r.thread] : [],
+    );
+    const now = Date.now();
+    const eligible = (t: ThreadShell) => !t.settledAt && !t.archivedAt && !isThreadSnoozed(t, now);
+    const nextCandidate =
+      planForwardNavigation(threadRows, threadId, eligible) ??
+      planForwardNavigation(current.threads, threadId, eligible);
+    const guarded = await withSettlingGuard(threadId, async () => {
+      await workspaceStore.updateThread(threadId, { type: "settle", settled: true });
+    });
+    if (guarded.skipped) return;
+    if (workspaceStore.getFocusedThreadId() === threadId) {
+      if (nextCandidate) {
+        workspaceStore.openThread(nextCandidate.id, { focus: true });
+        workspaceStore.pushToast("Thread settled · moved to next", "success");
+      } else {
+        workspaceStore.pushToast("Inbox zero!", "success");
+        workspaceStore.setActiveModal("new-thread");
+      }
+    } else {
+      workspaceStore.pushToast("Thread settled", "success");
+    }
+  }, []);
+  const settleAndAdvanceRef = useRef(settleAndAdvance);
+  settleAndAdvanceRef.current = settleAndAdvance;
+  useEffect(() => {
+    registerSettleAndAdvanceHandler(settleAndAdvance);
+    return () => registerSettleAndAdvanceHandler(null);
+  }, [settleAndAdvance]);
+
+  const reopenClosedView = useCallback(() => {
+    const current = workspaceStore.getState();
+    const isAlreadyOpen = (view: ClosedView): boolean => {
+      if (view.kind === "split-thread") {
+        return view.threadId === current.primaryThreadId || view.threadId === current.secondaryThreadId;
+      }
+      if (!current.inspectorOpen) return false;
+      if (view.filePath) {
+        return current.inspectorTab === "files" && current.inspectorFileToOpen === view.filePath;
+      }
+      return current.inspectorTab === view.tab;
+    };
+    const plan = planNextReopen(isAlreadyOpen);
+    for (const id of plan.droppedIds) removeClosedView(id);
+    if (!plan.record) {
+      workspaceStore.pushToast("No closed views to reopen", "info");
+      return;
+    }
+    const { id, view } = plan.record;
+    if (view.kind === "split-thread") {
+      const exists =
+        current.threads.some((t) => t.id === view.threadId) ||
+        current.archivedThreads.some((t) => t.id === view.threadId);
+      if (!exists) {
+        deferClosedView(id);
+        workspaceStore.pushToast("Closed thread is no longer available", "warning");
+        return;
+      }
+      removeClosedView(id);
+      workspaceStore.openThread(view.threadId, { split: true, focus: true });
+      workspaceStore.pushToast("Reopened closed split", "info");
+      return;
+    }
+    removeClosedView(id);
+    if (view.threadId && view.threadId !== current.primaryThreadId && view.threadId !== current.secondaryThreadId) {
+      const exists =
+        current.threads.some((t) => t.id === view.threadId) ||
+        current.archivedThreads.some((t) => t.id === view.threadId);
+      if (exists) workspaceStore.openThread(view.threadId, { focus: false });
+    }
+    if (view.filePath) {
+      workspaceStore.openFileInInspector(view.filePath);
+    } else if (view.url) {
+      workspaceStore.openBrowserUrl(view.url);
+    } else {
+      workspaceStore.setInspectorTab(view.tab);
+      workspaceStore.setActivePane("inspector");
+    }
+    workspaceStore.pushToast(`Reopened inspector (${view.tab})`, "info");
+  }, []);
+  const reopenClosedViewRef = useRef(reopenClosedView);
+  reopenClosedViewRef.current = reopenClosedView;
 
   useEffect(() => {
     if (state.activeModal !== "rename") setRenameThreadId(null);
@@ -693,6 +1031,23 @@ export const App: React.FC = () => {
           workspaceStore.toggleVoice(activeTid ?? undefined, voicePane);
           break;
         }
+        case "mute": {
+          const next = toggleNotificationsMuted();
+          workspaceStore.pushToast(
+            next.muted ? "Notifications muted" : "Notifications unmuted",
+            "info",
+          );
+          break;
+        }
+        case "stash":
+          window.dispatchEvent(new CustomEvent("vi3code:composer-stash", { detail: { action: "stash" } }));
+          break;
+        case "pop":
+          window.dispatchEvent(new CustomEvent("vi3code:composer-stash", { detail: { action: "pop" } }));
+          break;
+        case "reopen":
+          reopenClosedViewRef.current();
+          break;
         case "update":
           void handleManualUpdateCheck();
           break;
@@ -1074,6 +1429,30 @@ export const App: React.FC = () => {
           }
           break;
         }
+        case "thread.settleAndAdvance": {
+          const t = ctx.targetThreadFromContext();
+          if (t) void settleAndAdvanceRef.current(t.id);
+          break;
+        }
+        case "history.jump": {
+          const entry = action.direction === -1 ? workspaceStore.jumpBack() : workspaceStore.jumpForward();
+          if (!entry) break;
+          replayingJumpRef.current = true;
+          workspaceStore.openThread(entry.threadId, { focus: true });
+          if (entry.filePath) {
+            workspaceStore.openFileInInspector(entry.filePath);
+          } else if (entry.inspectorTab) {
+            workspaceStore.setInspectorTab(entry.inspectorTab);
+            if (entry.pane === "inspector") workspaceStore.setActivePane("inspector");
+          }
+          break;
+        }
+        case "view.reopenClosed":
+          reopenClosedViewRef.current();
+          break;
+        case "composer.stash":
+          window.dispatchEvent(new CustomEvent("vi3code:composer-stash", { detail: { action: "stash" } }));
+          break;
         case "thread.snoozeToggle": {
           const t = ctx.targetThreadFromContext();
           if (t) {
@@ -1481,6 +1860,43 @@ export const App: React.FC = () => {
 
   return (
     <div className="h-dvh w-dvw flex flex-col overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
+      {/* PAR-39: Non-blocking server protocol version-skew banner */}
+      {showVersionSkew && versionSkew && (
+        <div
+          role="alert"
+          className="shrink-0 flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-1.5 border-b border-[var(--amber)]/50 bg-[var(--amber)]/10 text-xs text-[var(--text-primary)]"
+        >
+          <AlertTriangle size={14} className="shrink-0 text-[var(--amber)]" />
+          <div className="min-w-0 flex-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            <span>{versionSkew.summary}</span>
+            {skewUpdateInfo.command ? (
+              <code className="rounded bg-[var(--bg-app)]/70 px-1.5 py-0.5 font-mono text-[11px] text-[var(--amber)]">
+                {skewUpdateInfo.command}
+              </code>
+            ) : (
+              <span className="text-[var(--text-secondary)]">{skewUpdateInfo.instructions}</span>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={handleSkewReconnect}
+              className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11.5px] font-medium border border-[var(--amber)]/40 bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
+            >
+              <RefreshCw size={11} />
+              Reconnect
+            </button>
+            <button
+              type="button"
+              aria-label="Dismiss version mismatch warning"
+              onClick={handleDismissVersionSkew}
+              className="inline-flex items-center justify-center rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+            >
+              <X size={13} />
+            </button>
+          </div>
+        </div>
+      )}
       {/* Paint the pane's inset shadow above opaque toolbars without intercepting clicks. */}
       <main
         ref={workspace}

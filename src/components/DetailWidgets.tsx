@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   ArrowDownToLine,
   ChevronRight,
+  ExternalLink,
   Files,
   FolderGit2,
   GitCommitHorizontal,
@@ -14,7 +15,12 @@ import {
 } from "lucide-react";
 import { workspaceStore } from "../state/store";
 import { useDevicePreferences } from "../state/preferences";
-import type { ThreadShell, VcsStatusInfo } from "../protocol/types";
+import type {
+  GitStackedAction,
+  GitStackedActionOptions,
+  ThreadShell,
+  VcsStatusInfo,
+} from "../protocol/types";
 import type {
   Automation,
   ContextUsage,
@@ -272,10 +278,35 @@ export function Changes({ status }: { status: VcsStatusInfo }) {
     </button>
   );
 }
-export function GitActions({ cwd, threadId }: { cwd: string; threadId: string }) {
+const GIT_STACKED_ACTIONS: ReadonlyArray<{
+  readonly action: GitStackedAction;
+  readonly label: string;
+}> = [
+  { action: "commit", label: "Commit" },
+  { action: "push", label: "Push" },
+  { action: "commit_push", label: "Commit & Push" },
+  { action: "create_pr", label: "Create PR" },
+  { action: "commit_push_pr", label: "Commit, Push & PR" },
+];
+
+export function GitActions({
+  cwd,
+  threadId,
+  status,
+}: {
+  cwd: string;
+  threadId: string;
+  status?: VcsStatusInfo;
+}) {
+  const liveStatus = useGitStatus(cwd, !status, true);
+  const gitStatus = status ?? liveStatus;
+  const dirty = gitStatus?.hasWorkingTreeChanges ?? true;
+  const ahead = (gitStatus?.ahead ?? 0) > 0;
   const [busy, setBusy] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [message, setMessage] = useState("");
+  const [featureBranch, setFeatureBranch] = useState(false);
+  const [lastPrUrl, setLastPrUrl] = useState<string | null>(null);
   const mountedRef = useRef(true);
   const latestRef = useRef({ cwd, threadId });
   latestRef.current = { cwd, threadId };
@@ -287,8 +318,18 @@ export function GitActions({ cwd, threadId }: { cwd: string; threadId: string })
   }, []);
   useEffect(() => {
     setBusy(false);
+    setLastPrUrl(null);
   }, [cwd, threadId]);
-  const run = async (action: "pull" | "commit" | "commit_push" | "commit_push_pr") => {
+  const isActionDisabled = (action: GitStackedAction): boolean => {
+    if (busy) return true;
+    if (!gitStatus) return false;
+    if (action === "commit") return !dirty;
+    if (action === "push" || action === "commit_push" || action === "commit_push_pr") {
+      return !ahead && !dirty;
+    }
+    return false;
+  };
+  const run = async (action: "pull" | GitStackedAction) => {
     const backend = workspaceStore.getBackend();
     if (!backend || busy) return;
     const captured = { cwd, threadId };
@@ -298,16 +339,47 @@ export function GitActions({ cwd, threadId }: { cwd: string; threadId: string })
       latestRef.current.threadId === captured.threadId;
     setBusy(true);
     try {
-      if (action === "pull") await backend.gitPull(captured.cwd);
-      else await backend.gitRunAction(captured.cwd, action, message.trim() || undefined, captured.threadId);
-      if (isSame()) {
-        setMessage("");
-        setExpanded(false);
+      if (action === "pull") {
+        await backend.gitPull(captured.cwd);
+        workspaceStore.pushToast("Pulled latest changes", "success");
+      } else {
+        const options: GitStackedActionOptions = {
+          ...(featureBranch ? { featureBranch: true } : {}),
+          ...(gitStatus?.branch ? { expectedBranch: gitStatus.branch } : {}),
+        };
+        const rawResult = backend.gitRunStackedAction
+          ? await backend.gitRunStackedAction(
+              captured.cwd,
+              action,
+              message.trim() || undefined,
+              captured.threadId,
+              options,
+            )
+          : await backend.gitRunAction(
+              captured.cwd,
+              action,
+              message.trim() || undefined,
+              captured.threadId,
+              options,
+            );
+        const summary =
+          typeof rawResult === "string"
+            ? rawResult
+            : rawResult?.summary || "Git action complete";
+        const prUrl =
+          rawResult &&
+          typeof rawResult === "object" &&
+          typeof rawResult.prUrl === "string" &&
+          /^https?:\/\//i.test(rawResult.prUrl)
+            ? rawResult.prUrl
+            : null;
+        if (isSame()) {
+          setMessage("");
+          setExpanded(false);
+          if (prUrl) setLastPrUrl(prUrl);
+        }
+        workspaceStore.pushToast(prUrl ? `${summary} · ${prUrl}` : summary, "success");
       }
-      workspaceStore.pushToast(
-        action === "pull" ? "Pulled latest changes" : "Git action complete",
-        "success",
-      );
     } catch (err) {
       report(err);
     } finally {
@@ -323,11 +395,11 @@ export function GitActions({ cwd, threadId }: { cwd: string; threadId: string })
         </button>
         <button className="vi-detail-row" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
           <GitCommitHorizontal size={14} />
-          Commit…
+          Git actions…
         </button>
       </div>
       {expanded && (
-        <div className="p-1">
+        <div className="p-1 space-y-1">
           <input
             autoFocus
             className="w-full p-2 rounded-md bg-[var(--bg-app)]"
@@ -335,12 +407,37 @@ export function GitActions({ cwd, threadId }: { cwd: string; threadId: string })
             value={message}
             onChange={(e) => setMessage(e.target.value)}
           />
-          {(["commit", "commit_push", "commit_push_pr"] as const).map((action, i) => (
-            <button key={action} disabled={busy} className="vi-detail-row" onClick={() => void run(action)}>
-              {["Commit", "Commit + push", "Commit + push + PR"][i]}
+          <label className="flex items-center gap-2 px-1.5 py-0.5 text-[11.5px] text-[var(--text-secondary)] cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={featureBranch}
+              onChange={(e) => setFeatureBranch(e.target.checked)}
+            />
+            <span>Feature branch</span>
+          </label>
+          {GIT_STACKED_ACTIONS.map(({ action, label }) => (
+            <button
+              key={action}
+              disabled={isActionDisabled(action)}
+              className="vi-detail-row disabled:opacity-45 disabled:cursor-not-allowed"
+              onClick={() => void run(action)}
+            >
+              {label}
             </button>
           ))}
         </div>
+      )}
+      {lastPrUrl && (
+        <a
+          href={lastPrUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="vi-detail-row text-[var(--accent)]"
+          title={lastPrUrl}
+        >
+          <ExternalLink size={13} />
+          <span className="truncate grow">Open PR</span>
+        </a>
       )}
     </div>
   );
@@ -366,7 +463,9 @@ function RepositoryRow({ repo, show, threadId }: { repo: Repository; show: RepoS
       {show.branch && status?.branch && (
         <div className="truncate px-2 font-mono text-[11px] text-[var(--text-muted)]">{status.branch}</div>
       )}
-      {show.gitActions && status?.isRepo && <GitActions cwd={repo.path} threadId={threadId} />}
+      {show.gitActions && status?.isRepo && (
+        <GitActions cwd={repo.path} threadId={threadId} status={status} />
+      )}
     </div>
   );
 }
