@@ -21,7 +21,13 @@ interface Entry {
 // Use the matching desktop installation, never download or publish a T3 build.
 // Only static client files are copied to the local, gitignored output.
 export function installedSettings(): Plugin {
-  const archive = [
+  const skip =
+    process.env.VI3_PUBLISH === "1" ||
+    process.env.VI3_NO_INSTALLED_SETTINGS === "1" ||
+    process.env.T3CODE_ASAR === "none";
+  const archive = skip
+    ? undefined
+    : [
     process.env.T3CODE_ASAR,
     "/opt/t3code-nightly-bin/resources/app.asar",
     "/opt/t3code-bin/resources/app.asar",
