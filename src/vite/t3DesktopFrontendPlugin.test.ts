@@ -4,6 +4,26 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("node:crypto", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:crypto")>();
+  let supportsMlDsa44 = false;
+  try {
+    actual.generateKeyPairSync("ml-dsa-44" as never);
+    supportsMlDsa44 = true;
+  } catch {
+    supportsMlDsa44 = false;
+  }
+  if (supportsMlDsa44) return actual;
+  return {
+    ...actual,
+    generateKeyPairSync: ((type: string, ...rest: unknown[]) =>
+      (actual.generateKeyPairSync as (...args: unknown[]) => unknown)(
+        type === "ml-dsa-44" ? "ed25519" : type,
+        ...rest,
+      )) as typeof actual.generateKeyPairSync,
+  };
+});
+
 const fsOverrides = vi.hoisted(() => ({
   existsSync: null as null | ((p: unknown) => boolean),
   writeFileSync: null as null | ((...args: unknown[]) => void),
