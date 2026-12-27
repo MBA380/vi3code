@@ -992,9 +992,22 @@ export interface ReviewCommentContextRecord {
   readonly fenceLanguage?: string;
 }
 
+export interface ImageContextRecord {
+  readonly version: 1;
+  readonly contextId: string;
+  readonly kind: "image";
+  readonly label: string;
+  readonly attachmentId: string;
+  readonly name: string;
+  readonly mimeType: string;
+  readonly sizeBytes: number;
+}
+
+export type ComposerContextRecord = ReviewCommentContextRecord | ImageContextRecord;
+
 export interface ComposerContextPayload {
   readonly version: 1;
-  readonly records: ReadonlyArray<ReviewCommentContextRecord>;
+  readonly records: ReadonlyArray<ComposerContextRecord>;
 }
 
 export interface DiffFileStat {

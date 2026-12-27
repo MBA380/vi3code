@@ -6,6 +6,7 @@ import { devicePreferences } from "../state/preferences";
 import { parseUsageProviders, usageRange, type UsageProvider, type UsageSummary } from "./usage";
 import { EffectRpcSocket } from "./rpcClient";
 import { DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS, decodeDataUrlBytes, encodeSpeechPcmRequest } from "./voice";
+import { parseInlineImageRefs, toImageContextId } from "../state/composerInlineImages";
 import {
   ORCHESTRATION_PROTOCOL_VERSION,
   type ApprovalDecision,
@@ -22,6 +23,7 @@ import {
   type ChatAttachmentInput,
   type CommandOutputFrame,
   type ComposerContextPayload,
+  type ComposerContextRecord,
   type ContentSearchMatch,
   type DesktopEnvironmentBootstrap,
   type DiffFileContentsInput,
@@ -34,6 +36,7 @@ import {
   type GitStackedAction,
   type GitStackedActionOptions,
   type GitStackedActionResult,
+  type ImageContextRecord,
   type LaunchThreadOptions,
   type ModelSelection,
   type OlderSettledCount,
@@ -43,7 +46,6 @@ import {
   type DesktopPreviewNavStatus,
   type PreviewStreamEvent,
   type PromptSuggestion,
-  type ReviewCommentContextRecord,
   type TerminalMetadataEvent,
   type ProjectFileEntry,
   type ProjectScript,
@@ -612,22 +614,109 @@ function parseServerInstallation(raw: unknown): ServerInstallationInfo | undefin
 }
 
 function sanitizeComposerContext(context: ComposerContextPayload): ComposerContextPayload {
-  const records: ReviewCommentContextRecord[] = context.records.map((rec) => ({
-    version: 1,
-    contextId: rec.contextId,
-    kind: "review-comment",
-    label: rec.label,
-    sectionId: rec.sectionId,
-    sectionTitle: rec.sectionTitle,
-    filePath: rec.filePath,
-    startIndex: rec.startIndex,
-    endIndex: rec.endIndex,
-    rangeLabel: rec.rangeLabel,
-    text: rec.text,
-    diff: rec.diff,
-    ...(rec.fenceLanguage !== undefined ? { fenceLanguage: rec.fenceLanguage } : {}),
-  }));
+  const seen = new Set<string>();
+  const records: ComposerContextRecord[] = [];
+  for (const rec of context.records) {
+    if (seen.has(rec.contextId)) continue;
+    seen.add(rec.contextId);
+    if (rec.kind === "image") {
+      records.push({
+        version: 1,
+        contextId: rec.contextId,
+        kind: "image",
+        label: rec.label,
+        attachmentId: rec.attachmentId,
+        name: rec.name,
+        mimeType: rec.mimeType,
+        sizeBytes: Math.max(1, Math.round(Number.isFinite(rec.sizeBytes) ? rec.sizeBytes : 1)),
+      });
+      continue;
+    }
+    records.push({
+      version: 1,
+      contextId: rec.contextId,
+      kind: "review-comment",
+      label: rec.label,
+      sectionId: rec.sectionId,
+      sectionTitle: rec.sectionTitle,
+      filePath: rec.filePath,
+      startIndex: rec.startIndex,
+      endIndex: rec.endIndex,
+      rangeLabel: rec.rangeLabel,
+      text: rec.text,
+      diff: rec.diff,
+      ...(rec.fenceLanguage !== undefined ? { fenceLanguage: rec.fenceLanguage } : {}),
+    });
+  }
   return { version: 1, records };
+}
+
+function buildInlineImageContextRecords(
+  text: string,
+  inputAttachments: ReadonlyArray<ChatAttachmentInput>,
+  outgoingAttachments: ReadonlyArray<unknown>,
+  byContextId: Map<string, unknown>,
+): ImageContextRecord[] {
+  const refs = parseInlineImageRefs(text).filter((ref) => ref.kind === "image");
+  if (refs.length === 0) return [];
+
+  const inputByContextId = new Map<string, ChatAttachmentInput>();
+  for (const att of inputAttachments) {
+    if (att.id) inputByContextId.set(toImageContextId(att.id), att);
+  }
+
+  const seen = new Set<string>();
+  const records: ImageContextRecord[] = [];
+  for (const ref of refs) {
+    if (seen.has(ref.contextId)) continue;
+    const rawOut =
+      byContextId.get(ref.contextId) ??
+      outgoingAttachments.find((item) => {
+        if (!item || typeof item !== "object") return false;
+        const id = (item as { id?: unknown }).id;
+        return typeof id === "string" && toImageContextId(id) === ref.contextId;
+      });
+    if (!rawOut || typeof rawOut !== "object") continue;
+    const out = rawOut as {
+      id?: unknown;
+      name?: unknown;
+      mimeType?: unknown;
+      sizeBytes?: unknown;
+    };
+    const attachmentId = typeof out.id === "string" && out.id ? out.id : null;
+    if (!attachmentId) continue;
+    const input = inputByContextId.get(ref.contextId);
+    const rawSize =
+      typeof out.sizeBytes === "number" && Number.isFinite(out.sizeBytes) && out.sizeBytes > 0
+        ? out.sizeBytes
+        : typeof input?.sizeBytes === "number" && Number.isFinite(input.sizeBytes) && input.sizeBytes > 0
+          ? input.sizeBytes
+          : input?.file?.size
+            ? input.file.size
+            : input?.dataUrl
+              ? estimateDataUrlBytes(input.dataUrl)
+              : 1;
+    const name =
+      typeof out.name === "string" && out.name
+        ? out.name
+        : input?.name || ref.label;
+    const mimeType =
+      typeof out.mimeType === "string" && out.mimeType
+        ? out.mimeType
+        : input?.mimeType || "image/png";
+    seen.add(ref.contextId);
+    records.push({
+      version: 1,
+      contextId: ref.contextId,
+      kind: "image",
+      label: ref.label,
+      attachmentId,
+      name,
+      mimeType,
+      sizeBytes: Math.max(1, Math.round(rawSize)),
+    });
+  }
+  return records;
 }
 
 function normalizeThreadTurnDiff(
@@ -1370,6 +1459,7 @@ export class T3LiveBackend implements BackendAdapter {
     messageId: string,
     files: ReadonlyArray<TurnItemAttachment | ChatAttachmentInput>,
     uploadedFileIds?: string[],
+    byContextId?: Map<string, unknown>,
   ): Promise<unknown[]> {
     const socket = this.requireSocket();
     const newImages: Array<{
@@ -1500,7 +1590,33 @@ export class T3LiveBackend implements BackendAdapter {
     if (uploadedFileIds && pendingFileIds.length > 0) {
       uploadedFileIds.push(...pendingFileIds);
     }
+    if (byContextId) {
+      for (let i = 0; i < files.length; i += 1) {
+        const input = files[i];
+        const out = ordered[i];
+        if (input?.id && out !== undefined) {
+          byContextId.set(toImageContextId(input.id), out);
+        }
+      }
+    }
     return ordered.filter((a) => a !== undefined);
+  }
+
+  private async prepareOutgoingAttachmentsWithMap(
+    threadId: string,
+    messageId: string,
+    items: ReadonlyArray<ChatAttachmentInput>,
+    uploadedFileIds?: string[],
+  ): Promise<{ attachments: unknown[]; byContextId: Map<string, unknown> }> {
+    const byContextId = new Map<string, unknown>();
+    const attachments = await this.prepareOutgoingAttachments(
+      threadId,
+      messageId,
+      items,
+      uploadedFileIds,
+      byContextId,
+    );
+    return { attachments, byContextId };
   }
 
   async sendMessage(
@@ -1526,12 +1642,20 @@ export class T3LiveBackend implements BackendAdapter {
           ? { type: "queue_after_active" }
           : { type: "start_immediately" };
 
-    const attachments = options?.attachments?.length
-      ? await this.prepareOutgoingAttachments(threadId, messageId, options.attachments)
+    const prepared = options?.attachments?.length
+      ? await this.prepareOutgoingAttachmentsWithMap(threadId, messageId, options.attachments)
+      : { attachments: [], byContextId: new Map<string, unknown>() };
+    const attachments = prepared.attachments;
+    const imageContextRecords = options?.attachments?.length
+      ? buildInlineImageContextRecords(text, options.attachments, attachments, prepared.byContextId)
       : [];
+    const mergedRecords: ComposerContextRecord[] = [
+      ...(options?.context?.records ?? []),
+      ...imageContextRecords,
+    ];
     const titleSeed = deriveTitleSeed(text, options?.attachments);
-    const context = options?.context?.records?.length
-      ? sanitizeComposerContext(options.context)
+    const context = mergedRecords.length
+      ? sanitizeComposerContext({ version: 1, records: mergedRecords })
       : undefined;
     await socket.call("orchestration.dispatchCommand", {
       type: "message.dispatch",

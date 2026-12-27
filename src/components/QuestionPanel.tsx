@@ -2,6 +2,7 @@ import { Check, ChevronDown, ChevronUp, X } from "lucide-react";
 import { useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { workspaceStore, type PendingUserInputView } from "../state/store";
 import type { questionFlow } from "../state/composerDrafts";
+import type { ComposerEditorElement } from "./InlineComposerEditor";
 import { RichMarkdown } from "./RichMarkdown";
 
 export function QuestionPanel({
@@ -21,7 +22,7 @@ export function QuestionPanel({
   cwd: string;
   active: boolean;
   disabled: boolean;
-  editor: RefObject<HTMLTextAreaElement | null>;
+  editor: RefObject<ComposerEditorElement | null>;
   advance: () => void;
   dismiss: () => void;
 }) {

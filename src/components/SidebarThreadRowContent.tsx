@@ -3,7 +3,6 @@ import {
   AlertCircle,
   Bell,
   Bot,
-  CheckCircle2,
   CircleDashed,
   CircleDot,
   Clock,
@@ -56,6 +55,7 @@ export type SidebarThreadRowStatus =
   | { readonly kind: "approval" }
   | { readonly kind: "input" }
   | { readonly kind: "action" }
+  | { readonly kind: "failed" }
   | { readonly kind: "done" }
   | { readonly kind: "woke" }
   | { readonly kind: "snoozed"; readonly remaining: string };
@@ -99,6 +99,26 @@ function worktreeBasename(path: string): string {
   const normalized = path.replaceAll("\\", "/").replace(/\/+$/, "");
   const idx = normalized.lastIndexOf("/");
   return idx >= 0 ? normalized.slice(idx + 1) : normalized;
+}
+
+function CircleCheckFilledIcon({ className }: { readonly className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      fill="none"
+      aria-hidden="true"
+      className={className}
+    >
+      <circle cx="8" cy="8" r="7" fill="currentColor" />
+      <path
+        d="M5.1 8.1L7.1 10.1L11.1 6.1"
+        stroke="var(--bg-sidebar)"
+        strokeWidth="1.75"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
 }
 
 function renderStatusBadge(
@@ -160,13 +180,23 @@ function renderStatusBadge(
           <span>Action</span>
         </span>
       );
+    case "failed":
+      return (
+        <span
+          data-row-status="failed"
+          className="inline-flex items-center gap-1 shrink-0 font-mono text-[11px] font-medium text-[var(--red)]"
+        >
+          <AlertCircle className="w-3 h-3 shrink-0" />
+          <span>Failed</span>
+        </span>
+      );
     case "done":
       return (
         <span
           data-row-status="done"
-          className="inline-flex items-center gap-1 shrink-0 font-mono text-[11px] text-[var(--green)]"
+          className="inline-flex items-center gap-1 shrink-0 font-mono text-[11px] font-medium text-[var(--green)]"
         >
-          <CheckCircle2 className="w-3 h-3 shrink-0" />
+          <CircleCheckFilledIcon className="w-3 h-3 shrink-0" />
           <span>Done</span>
         </span>
       );

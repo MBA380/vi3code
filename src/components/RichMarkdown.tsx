@@ -11,7 +11,8 @@ import {
 import { createPortal } from "react-dom";
 import Markdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { Check, ChevronLeft, ChevronRight, Copy, ExternalLink, Maximize2, X } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, Copy, ExternalLink, Image as ImageIcon, Maximize2, X } from "lucide-react";
+import { parseInlineContextUrl } from "../state/composerInlineImages";
 import { workspaceStore } from "../state/store";
 import { localMediaPath, mediaKind, normalizeLocalMediaPath } from "./workspaceMedia";
 
@@ -460,6 +461,18 @@ const components: Components = {
   },
   a: function Link({ href = "", children }) {
     const { cwd, threadId } = useContext(Context);
+    const inlineCtx = parseInlineContextUrl(href);
+    if (inlineCtx?.kind === "image") {
+      return (
+        <span
+          data-inline-image-ref={href}
+          className="inline-flex items-center gap-1 align-baseline mx-0.5 px-1 py-0.25 rounded bg-[var(--bg-elevated)]/90 border border-[var(--border)]/70 text-[13.5px] font-medium text-[var(--text-primary)] select-none"
+        >
+          <ImageIcon size={12} className="shrink-0 text-[var(--text-secondary)]" aria-hidden="true" />
+          <span className="max-w-[200px] truncate">{children}</span>
+        </span>
+      );
+    }
     const media = localMediaPath(href);
     if (media)
       return <MediaLink threadId={threadId} href={media}>{children}</MediaLink>;
@@ -524,7 +537,7 @@ const components: Components = {
 };
 const REMARK_PLUGINS = [remarkGfm];
 function markdownUrlTransform(url: string, key: string): string {
-  return /^(file|t3-thread):\/\//i.test(url) ||
+  return /^(file|t3-thread|t3-context):\/\//i.test(url) ||
     (key === "src" && /^data:(image|video|audio)\//i.test(url))
     ? url
     : defaultUrlTransform(url);

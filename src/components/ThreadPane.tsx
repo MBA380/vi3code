@@ -1,6 +1,12 @@
 import { suggestionRunId, usePromptSuggestion } from "../state/promptSuggestion";
 import { QuestionPanel } from "./QuestionPanel";
+import { InlineComposerEditor, type ComposerEditorElement } from "./InlineComposerEditor";
 import { emptyDraft, readThreadDraft, saveThreadDraft, useComposerDraft } from "../state/composerDrafts";
+import {
+  formatInlineImageRef,
+  removeInlineImageRefsForId,
+  toImageContextId,
+} from "../state/composerInlineImages";
 import {
   buildReviewCommentContext,
   clearComments as clearReviewComments,
@@ -133,7 +139,7 @@ interface ThreadPaneProps {
   readonly familyCandidates?: ReadonlyArray<ThreadShell>;
   readonly secondaryThreadId?: string | null;
   readonly findRef?: React.RefObject<FindHandle | null>;
-  readonly composerInputRef?: React.RefObject<HTMLTextAreaElement | null>;
+  readonly composerInputRef?: React.RefObject<ComposerEditorElement | null>;
 }
 
 let attachmentSequence = 0;
@@ -852,7 +858,7 @@ const Pane: React.FC<ThreadPaneProps & { draftKey: string }> = ({
   }, [drawer, compactDetails]);
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
-  const localInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const localInputRef = useRef<ComposerEditorElement | null>(null);
   const textareaRef = composerInputRef ?? localInputRef;
   const threadId = thread?.id ?? "";
   const cwd = workspaceStore.getThreadCwd(thread?.id ?? null);
@@ -1582,7 +1588,7 @@ interface ThreadComposerProps {
   readonly hasActiveInterruptRequest: boolean;
   readonly firstQueuedRunId: string | null;
   readonly showLatest: boolean;
-  readonly textareaRef: React.RefObject<HTMLTextAreaElement | null>;
+  readonly textareaRef: React.RefObject<ComposerEditorElement | null>;
   readonly scrollContainerRef: React.RefObject<HTMLDivElement | null>;
   readonly isNearBottomRef: React.MutableRefObject<boolean>;
   readonly scrollToBottom: (el: HTMLElement) => void;
@@ -1884,7 +1890,7 @@ const ThreadComposer = React.memo(function ThreadComposer({
   const activeIndex = triggerItems.length > 0 ? Math.min(index, triggerItems.length - 1) : 0;
   const triggerMenuOpen = Boolean(trigger && triggerItems.length > 0);
 
-  function trackTrigger(el: HTMLTextAreaElement) {
+  function trackTrigger(el: ComposerEditorElement) {
     const end = el.selectionStart;
     if (end !== el.selectionEnd) {
       setTrigger(null);
@@ -2114,39 +2120,112 @@ const ThreadComposer = React.memo(function ThreadComposer({
     window.addEventListener("vi3code:composer-stash", onComposerStash);
     return () => window.removeEventListener("vi3code:composer-stash", onComposerStash);
   }, [active, handlePopStash, handleStashPrompt, readDraft]);
-  function attach(files: File[]) {
-    if (!customAllowed || flow?.disabled) return;
+  function attach(
+    files: File[],
+    inlineOptions?: {
+      readonly mode: "paste" | "picker" | "drop";
+      readonly start?: number;
+      readonly end?: number;
+    },
+  ) {
+    if (!customAllowed || flow?.disabled || files.length === 0) return;
+    const mode = inlineOptions?.mode ?? "picker";
+    const currentSnapshot = readDraft();
+    const shouldInsertInline = mode === "paste" || currentSnapshot.draft.length > 0;
+    const newAttachments: ChatAttachmentInput[] = [];
+    const inlineRefs: string[] = [];
+    const imagesToRead: Array<{ readonly id: string; readonly file: File }> = [];
+    const newReadingIds: string[] = [];
+
     for (const file of files) {
       const id = crypto.randomUUID?.() ?? String(++attachmentSequence);
       const mimeType = file.type || "application/octet-stream";
+      const isImage = mimeType.startsWith("image/");
+      const displayName = file.name || (isImage ? "image.png" : "attachment");
+
+      if (shouldInsertInline && isImage) {
+        inlineRefs.push(formatInlineImageRef(displayName, toImageContextId(id)));
+      }
+
       if (!isSupportedPersistedImage(file)) {
         const previewUrl =
-          mimeType.startsWith("image/") || mimeType.startsWith("video/")
+          isImage || mimeType.startsWith("video/")
             ? URL.createObjectURL(file)
             : undefined;
         if (previewUrl) retainDraftBlobUrl(draftKey, previewUrl);
-        setAttachments((prev) => [
-          ...prev,
-          {
-            id,
-            name: file.name || "attachment",
-            mimeType,
-            sizeBytes: file.size,
-            file,
-            previewUrl,
-          },
-        ]);
+        newAttachments.push({
+          id,
+          name: displayName,
+          mimeType,
+          sizeBytes: file.size,
+          file,
+          previewUrl,
+        });
         continue;
       }
+
+      newReadingIds.push(id);
+      newAttachments.push({
+        id,
+        name: displayName,
+        mimeType,
+        sizeBytes: file.size,
+      });
+      imagesToRead.push({ id, file });
+    }
+
+    let nextDraft = currentSnapshot.draft;
+    let nextCaret: number | null = null;
+    if (inlineRefs.length > 0) {
+      const rawStart =
+        inlineOptions?.start ??
+        (document.activeElement === textareaRef.current && textareaRef.current
+          ? textareaRef.current.selectionStart
+          : currentSnapshot.draft.length);
+      const rawEnd =
+        inlineOptions?.end ??
+        (document.activeElement === textareaRef.current && textareaRef.current
+          ? textareaRef.current.selectionEnd
+          : rawStart);
+      const start = Math.max(0, Math.min(rawStart, currentSnapshot.draft.length));
+      const end = Math.max(start, Math.min(rawEnd, currentSnapshot.draft.length));
+      const before = currentSnapshot.draft.slice(0, start);
+      const after = currentSnapshot.draft.slice(end);
+      const leadingSpace = before.length > 0 && !/\s$/.test(before) ? " " : "";
+      const joined = inlineRefs.join(" ");
+      const trailingSpace = after.length === 0 || !/^\s/.test(after) ? " " : "";
+      const inserted = leadingSpace + joined + trailingSpace;
+      nextDraft = before + inserted + after;
+      nextCaret = start + inserted.length;
+    }
+
+    if (newReadingIds.length > 0) {
       setReadingIds((prev) => {
         const next = new Set(prev);
-        next.add(id);
+        for (const id of newReadingIds) next.add(id);
         return next;
       });
-      setAttachments((prev) => [
-        ...prev,
-        { id, name: file.name || "image.png", mimeType, sizeBytes: file.size },
-      ]);
+    }
+
+    saveDraft({
+      ...currentSnapshot,
+      draft: nextDraft,
+      attachments: [...currentSnapshot.attachments, ...newAttachments],
+    });
+
+    if (nextCaret !== null) {
+      const targetCaret = nextCaret;
+      requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (!el) return;
+        el.focus();
+        el.setSelectionRange(targetCaret, targetCaret);
+        workspaceStore.setVimMode("INSERT");
+        trackTrigger(el);
+      });
+    }
+
+    for (const { id, file } of imagesToRead) {
       const reader = new FileReader();
       readersRef.current.set(id, reader);
       // A timeout can move a still-loading answer attachment back into the thread.
@@ -2164,8 +2243,12 @@ const ThreadComposer = React.memo(function ThreadComposer({
         const moved = !pending.attachments.some((a) => a.id === id);
         const destination = moved ? readThreadDraft(draftKey) : pending;
         if (!destination.attachments.some((a) => a.id === id)) return;
+        const updatedDraft = dataUrl
+          ? destination.draft
+          : removeInlineImageRefsForId(destination.draft, toImageContextId(id));
         const updated = {
           ...destination,
+          draft: updatedDraft,
           attachments: destination.attachments.flatMap((a) =>
             a.id !== id ? [a] : dataUrl ? [{ ...a, dataUrl }] : [],
           ),
@@ -2681,7 +2764,7 @@ const ThreadComposer = React.memo(function ThreadComposer({
     toggleVoiceRef.current();
   }, [active, paneId, threadId, voiceToggleRequest]);
 
-  const removeAttachment = (id?: string) => {
+  const removeAttachment = (id?: string, options?: { readonly keepDraft?: boolean }) => {
     if (id) {
       const reader = readersRef.current.get(id);
       if (reader) {
@@ -2699,11 +2782,28 @@ const ThreadComposer = React.memo(function ThreadComposer({
         return next;
       });
     }
-    setAttachments((prev) => {
-      const removed = prev.find((x) => x.id === id);
-      if (removed) releaseDraftBlobUrl(draftKey, removed.previewUrl);
-      return prev.filter((x) => x.id !== id);
+    const current = readDraft();
+    const removed = current.attachments.find((x) => x.id === id);
+    if (removed) releaseDraftBlobUrl(draftKey, removed.previewUrl);
+    const nextDraft =
+      !options?.keepDraft && id
+        ? removeInlineImageRefsForId(current.draft, toImageContextId(id))
+        : current.draft;
+    saveDraft({
+      ...current,
+      draft: nextDraft,
+      attachments: current.attachments.filter((x) => x.id !== id),
     });
+  };
+
+  const handleInlineImageRemoved = (contextId: string) => {
+    const current = readDraft();
+    const matched = current.attachments.find(
+      (a) => a.id && toImageContextId(a.id) === contextId,
+    );
+    if (matched?.id) {
+      removeAttachment(matched.id, { keepDraft: true });
+    }
   };
 
   return (
@@ -2736,7 +2836,7 @@ const ThreadComposer = React.memo(function ThreadComposer({
             const files = Array.from(e.dataTransfer.files);
             if (files.length) {
               e.preventDefault();
-              attach(files);
+              attach(files, { mode: "drop" });
             }
           }}
           className={`vi-composer pointer-events-auto relative rounded-2xl border backdrop-blur-xl transition-colors ${
@@ -3052,7 +3152,7 @@ const ThreadComposer = React.memo(function ThreadComposer({
             type="file"
             multiple
             onChange={(e) => {
-              attach(Array.from(e.target.files ?? []));
+              attach(Array.from(e.target.files ?? []), { mode: "picker" });
               e.target.value = "";
             }}
           />
@@ -3167,21 +3267,17 @@ const ThreadComposer = React.memo(function ThreadComposer({
               </div>
             </div>
           )}
-          <textarea
+          <InlineComposerEditor
             readOnly={!!flow?.disabled || !customAllowed}
             aria-expanded={triggerMenuOpen || undefined}
             aria-controls={triggerMenuOpen ? triggerMenuId : undefined}
             aria-activedescendant={triggerMenuOpen ? `${triggerMenuId}-opt-${activeIndex}` : undefined}
-            onPaste={(e) => {
-              const files = Array.from(e.clipboardData.files);
-              if (files.length) {
-                e.preventDefault();
-                attach(files);
-              }
+            onPasteFiles={(files, start, end) => {
+              attach(files, { mode: "paste", start, end });
             }}
-            onSelect={(e) => trackTrigger(e.currentTarget)}
+            onInlineImageRemoved={handleInlineImageRemoved}
+            onSelectionChange={(el) => trackTrigger(el)}
             ref={textareaRef}
-            rows={isHero ? 3 : 2}
             value={draft}
             onFocus={() => {
               workspaceStore.setActivePane(paneId);
@@ -3196,9 +3292,10 @@ const ThreadComposer = React.memo(function ThreadComposer({
                 workspaceStore.setVimMode("NORMAL");
               }
             }}
-            onChange={(e) => {
-              setDraft(e.target.value);
-              trackTrigger(e.currentTarget);
+            onChange={(nextDraft) => {
+              setDraft(nextDraft);
+              const el = textareaRef.current;
+              if (el) trackTrigger(el);
             }}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing) return;

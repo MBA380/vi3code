@@ -2164,4 +2164,140 @@ describe("T3LiveBackend", () => {
     unsubCfg();
     backend.disconnect();
   });
+
+  it("maps inline image refs in sendMessage to ImageContextRecord entries using persisted attachmentId", async () => {
+    const { backend, ws } = await connect();
+    const localId = "LOCAL-IMG-1";
+    const contextId = "image_local-img-1";
+    const text = `Fix this bug [screenshot.png](t3-context://v1/image/${contextId}) please`;
+    const sending = backend.sendMessage("thr-1", text, {
+      attachments: [
+        {
+          id: localId,
+          name: "screenshot.png",
+          mimeType: "image/png",
+          sizeBytes: 123,
+          dataUrl: "data:image/png;base64,iVBORw0KGgo=",
+        },
+      ],
+      context: {
+        version: 1,
+        records: [
+          {
+            version: 1,
+            contextId: "rc-1",
+            kind: "review-comment",
+            label: "a.ts:4",
+            sectionId: "file:src/a.ts",
+            sectionTitle: "src/a.ts",
+            filePath: "src/a.ts",
+            startIndex: 4,
+            endIndex: 4,
+            rangeLabel: "L4",
+            text: "Check null",
+            diff: "const x = 1;",
+          },
+        ],
+      },
+    });
+
+    const persistReq = requestsFor(ws, "assets.persistChatAttachments")[0]!;
+    complete(ws, persistReq.id, {
+      attachments: [
+        {
+          type: "image",
+          id: "persisted-att-99",
+          name: "screenshot.png",
+          mimeType: "image/png",
+          sizeBytes: 456,
+        },
+      ],
+    });
+    await vi.waitFor(() => expect(requestsFor(ws, "orchestration.dispatchCommand")).toHaveLength(1));
+
+    const [dispatch] = requestsFor(ws, "orchestration.dispatchCommand");
+    expect(dispatch.payload.context).toEqual({
+      version: 1,
+      records: [
+        {
+          version: 1,
+          contextId: "rc-1",
+          kind: "review-comment",
+          label: "a.ts:4",
+          sectionId: "file:src/a.ts",
+          sectionTitle: "src/a.ts",
+          filePath: "src/a.ts",
+          startIndex: 4,
+          endIndex: 4,
+          rangeLabel: "L4",
+          text: "Check null",
+          diff: "const x = 1;",
+        },
+        {
+          version: 1,
+          contextId,
+          kind: "image",
+          label: "screenshot.png",
+          attachmentId: "persisted-att-99",
+          name: "screenshot.png",
+          mimeType: "image/png",
+          sizeBytes: 456,
+        },
+      ],
+    });
+    complete(ws, dispatch.id, {});
+    await sending;
+    backend.disconnect();
+  });
+
+  it("deduplicates repeated inline image refs and drops unmatched inline refs", async () => {
+    const { backend, ws } = await connect();
+    const text =
+      "[one.png](t3-context://v1/image/image_a1) and [one.png](t3-context://v1/image/image_a1) and [ghost.png](t3-context://v1/image/image_missing)";
+    const sending = backend.sendMessage("thr-1", text, {
+      attachments: [
+        {
+          id: "a1",
+          name: "one.png",
+          mimeType: "image/png",
+          sizeBytes: 222,
+          dataUrl: "data:image/png;base64,iVBORw0KGgo=",
+        },
+      ],
+    });
+
+    const persistReq = requestsFor(ws, "assets.persistChatAttachments")[0]!;
+    complete(ws, persistReq.id, {
+      attachments: [
+        {
+          type: "image",
+          id: "srv-a1",
+          name: "one.png",
+          mimeType: "image/png",
+          sizeBytes: 222,
+        },
+      ],
+    });
+    await vi.waitFor(() => expect(requestsFor(ws, "orchestration.dispatchCommand")).toHaveLength(1));
+
+    const [dispatch] = requestsFor(ws, "orchestration.dispatchCommand");
+    expect(dispatch.payload.context).toEqual({
+      version: 1,
+      records: [
+        {
+          version: 1,
+          contextId: "image_a1",
+          kind: "image",
+          label: "one.png",
+          attachmentId: "srv-a1",
+          name: "one.png",
+          mimeType: "image/png",
+          sizeBytes: 222,
+        },
+      ],
+    });
+    complete(ws, dispatch.id, {});
+    await sending;
+    backend.disconnect();
+  });
 });

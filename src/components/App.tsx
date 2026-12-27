@@ -49,6 +49,7 @@ import {
   type UpdateInfo,
 } from "../protocol/updateChecker";
 import type { FindHandle } from "./TranscriptFind";
+import type { ComposerEditorElement } from "./InlineComposerEditor";
 import { ThreadPane, type TranscriptNavigation } from "./ThreadPane";
 import { WhichKeyOverlay } from "./WhichKeyOverlay";
 import { moveRow, nextMatch, parentIndex, rowElement, sidebarKey, transcriptJump, viewportRow } from "../vim/navigation";
@@ -236,8 +237,8 @@ export const App: React.FC = () => {
   const searchOrigin = useRef<{ pane: PaneId; open: boolean; cursor: number; query: string } | null>(null);
   const primaryFind = useRef<FindHandle>(null);
   const secondaryFind = useRef<FindHandle>(null);
-  const primaryComposerRef = useRef<HTMLTextAreaElement | null>(null);
-  const secondaryComposerRef = useRef<HTMLTextAreaElement | null>(null);
+  const primaryComposerRef = useRef<ComposerEditorElement | null>(null);
+  const secondaryComposerRef = useRef<ComposerEditorElement | null>(null);
 
   const edgeNonce = state.edgeHint?.nonce;
   const [expiredHint, setExpiredHint] = useState<number>();

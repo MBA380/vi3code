@@ -4,7 +4,12 @@ import { parentIndex, sidebarKey } from "../vim/navigation";
 import { describe, expect, it } from "vitest";
 import type { ProjectShell, ThreadShell } from "../protocol/types";
 import { normalizeSidebarRowLayout } from "../state/sidebarRowLayout";
-import { buildSidebarRows, isListedSidebarThread } from "./Sidebar";
+import {
+  buildSidebarRows,
+  hasUnseenCompletion,
+  isListedSidebarThread,
+  resolveSidebarThreadRowStatus,
+} from "./Sidebar";
 import { SidebarRowLayoutModal } from "./SidebarRowLayoutModal";
 import { SidebarThreadRowContent, type SidebarThreadRowData } from "./SidebarThreadRowContent";
 
@@ -528,6 +533,283 @@ describe("SidebarThreadRowContent & SidebarRowLayoutModal", () => {
     expect(html).toContain("Same height");
     expect(html).toContain("Reset");
     expect(html).toContain("Done");
+  });
+});
+
+describe("Sidebar 'Done' status badge (hasUnseenCompletion & resolveSidebarThreadRowStatus)", () => {
+  const nowMs = Date.parse("2026-12-20T12:00:00.000Z");
+
+  it("shows done for an unseen completed thread (newer completion or unvisited/markUnread)", () => {
+    const newerCompletion = makeThread({
+      id: "t-done-newer",
+      title: "Finished task",
+      status: "idle",
+      latestRunCompletedAt: "2026-12-20T11:30:00.000Z",
+      lastVisitedAt: "2026-12-20T11:00:00.000Z",
+    });
+    expect(hasUnseenCompletion(newerCompletion)).toBe(true);
+    expect(resolveSidebarThreadRowStatus(newerCompletion, nowMs)).toEqual({ kind: "done" });
+
+    const completedStatus = makeThread({
+      id: "t-done-completed",
+      title: "Completed status",
+      status: "completed",
+      latestRunCompletedAt: "2026-12-20T11:30:00.000Z",
+      lastVisitedAt: "2026-12-20T11:00:00.000Z",
+    });
+    expect(hasUnseenCompletion(completedStatus)).toBe(true);
+    expect(resolveSidebarThreadRowStatus(completedStatus, nowMs)).toEqual({ kind: "done" });
+
+    const markUnread = makeThread({
+      id: "t-done-unread",
+      title: "Marked unread",
+      status: "idle",
+      latestRunCompletedAt: "2026-12-20T11:30:00.000Z",
+      lastVisitedAt: null,
+    });
+    expect(hasUnseenCompletion(markUnread)).toBe(true);
+    expect(resolveSidebarThreadRowStatus(markUnread, nowMs)).toEqual({ kind: "done" });
+  });
+
+  it("does not show done when visited at/after completion or when completedAt is missing/invalid", () => {
+    const visitedSame = makeThread({
+      id: "t-seen-same",
+      title: "Seen exact",
+      latestRunCompletedAt: "2026-12-20T11:00:00.000Z",
+      lastVisitedAt: "2026-12-20T11:00:00Z",
+    });
+    const visitedAfter = makeThread({
+      id: "t-seen-after",
+      title: "Seen after",
+      latestRunCompletedAt: "2026-12-20T11:00:00.000Z",
+      lastVisitedAt: "2026-12-20T11:05:00.000Z",
+    });
+    const missingCompleted = makeThread({
+      id: "t-no-completed",
+      title: "No completion",
+      latestRunCompletedAt: null,
+      lastVisitedAt: null,
+    });
+    const invalidCompleted = makeThread({
+      id: "t-bad-completed",
+      title: "Invalid completion",
+      latestRunCompletedAt: "not-a-timestamp",
+      lastVisitedAt: null,
+    });
+
+    for (const thread of [visitedSame, visitedAfter, missingCompleted, invalidCompleted]) {
+      expect(hasUnseenCompletion(thread)).toBe(false);
+      expect(resolveSidebarThreadRowStatus(thread, nowMs)).toEqual({ kind: "idle" });
+    }
+  });
+
+  it("does not show done for interrupted, cancelled, failed, or lastError threads", () => {
+    const base = {
+      latestRunCompletedAt: "2026-12-20T11:30:00.000Z",
+      lastVisitedAt: "2026-12-20T11:00:00.000Z",
+    };
+
+    const interrupted = makeThread({ id: "t-int", title: "Interrupted", status: "interrupted", ...base });
+    const cancelled = makeThread({ id: "t-can", title: "Cancelled", status: "cancelled", ...base });
+    const failed = makeThread({ id: "t-fail", title: "Failed", status: "failed", ...base });
+    const withError = makeThread({ id: "t-err", title: "Errored", status: "idle", lastError: "boom", ...base });
+
+    expect(hasUnseenCompletion(interrupted)).toBe(false);
+    expect(resolveSidebarThreadRowStatus(interrupted, nowMs)).toEqual({ kind: "idle" });
+    expect(hasUnseenCompletion(cancelled)).toBe(false);
+    expect(resolveSidebarThreadRowStatus(cancelled, nowMs)).toEqual({ kind: "idle" });
+    expect(hasUnseenCompletion(failed)).toBe(false);
+    expect(resolveSidebarThreadRowStatus(failed, nowMs)).toEqual({ kind: "failed" });
+    expect(resolveSidebarThreadRowStatus(withError, nowMs)).toEqual({ kind: "failed" });
+  });
+
+  it("prioritizes working, waiting, approval/input/action, failed, and snoozed above done", () => {
+    const unseenCompleted = {
+      latestRunCompletedAt: "2026-12-20T11:30:00.000Z",
+      lastVisitedAt: "2026-12-20T11:00:00.000Z",
+    };
+    const futureSnooze = "2026-12-20T14:00:00.000Z";
+
+    expect(
+      resolveSidebarThreadRowStatus(
+        makeThread({
+          id: "t-work",
+          title: "Working",
+          status: "running",
+          snoozedUntil: futureSnooze,
+          ...unseenCompleted,
+        }),
+        nowMs,
+      ).kind,
+    ).toBe("working");
+
+    for (const status of ["starting", "preparing", "queued"] as const) {
+      expect(
+        resolveSidebarThreadRowStatus(
+          makeThread({ id: `t-${status}`, title: status, status, ...unseenCompleted }),
+          nowMs,
+        ).kind,
+      ).toBe("working");
+    }
+
+    expect(
+      resolveSidebarThreadRowStatus(
+        makeThread({
+          id: "t-bg",
+          title: "Waiting on children",
+          status: "running",
+          runningSubagentCount: 2,
+          ...unseenCompleted,
+        }),
+        nowMs,
+      ).kind,
+    ).toBe("waiting");
+
+    expect(
+      resolveSidebarThreadRowStatus(
+        makeThread({
+          id: "t-approval",
+          title: "Needs approval",
+          status: "waiting",
+          pendingRuntimeRequest: { id: "r1", kind: "approval" },
+          lastError: "stale error",
+          snoozedUntil: futureSnooze,
+          ...unseenCompleted,
+        }),
+        nowMs,
+      ),
+    ).toEqual({ kind: "approval" });
+
+    expect(
+      resolveSidebarThreadRowStatus(
+        makeThread({
+          id: "t-input",
+          title: "Needs input",
+          status: "waiting",
+          pendingRuntimeRequest: { id: "r2", kind: "user_input" },
+          ...unseenCompleted,
+        }),
+        nowMs,
+      ),
+    ).toEqual({ kind: "input" });
+
+    expect(
+      resolveSidebarThreadRowStatus(
+        makeThread({
+          id: "t-wait",
+          title: "Waiting",
+          status: "waiting",
+          ...unseenCompleted,
+        }),
+        nowMs,
+      ),
+    ).toEqual({ kind: "action" });
+
+    expect(
+      resolveSidebarThreadRowStatus(
+        makeThread({
+          id: "t-fail-snooze",
+          title: "Failed while snoozed",
+          status: "failed",
+          snoozedUntil: futureSnooze,
+          ...unseenCompleted,
+        }),
+        nowMs,
+      ),
+    ).toEqual({ kind: "failed" });
+
+    expect(
+      resolveSidebarThreadRowStatus(
+        makeThread({
+          id: "t-snoozed",
+          title: "Snoozed done",
+          status: "idle",
+          snoozedUntil: futureSnooze,
+          ...unseenCompleted,
+        }),
+        nowMs,
+      ),
+    ).toEqual({ kind: "snoozed", remaining: "2h" });
+  });
+
+  it("does not show done or failed for settled or archived threads", () => {
+    const settled = makeThread({
+      id: "t-settled",
+      title: "Settled unseen",
+      status: "idle",
+      latestRunCompletedAt: "2026-12-20T11:30:00.000Z",
+      lastVisitedAt: "2026-12-20T11:00:00.000Z",
+      settledAt: "2026-12-20T11:45:00.000Z",
+    });
+    const archived = makeThread({
+      id: "t-archived",
+      title: "Archived unseen",
+      status: "idle",
+      latestRunCompletedAt: "2026-12-20T11:30:00.000Z",
+      lastVisitedAt: "2026-12-20T11:00:00.000Z",
+      archivedAt: "2026-12-20T11:45:00.000Z",
+    });
+    const settledFailed = makeThread({
+      id: "t-settled-failed",
+      title: "Settled failed",
+      status: "failed",
+      lastError: "boom",
+      settledAt: "2026-12-20T11:45:00.000Z",
+    });
+
+    expect(hasUnseenCompletion(settled)).toBe(false);
+    expect(resolveSidebarThreadRowStatus(settled, nowMs)).toEqual({ kind: "idle" });
+    expect(hasUnseenCompletion(archived)).toBe(false);
+    expect(resolveSidebarThreadRowStatus(archived, nowMs)).toEqual({ kind: "idle" });
+    expect(resolveSidebarThreadRowStatus(settledFailed, nowMs)).toEqual({ kind: "idle" });
+  });
+
+  it("renders filled green check-circle Done badge and red Failed badge, and preserves Done when time is hidden", () => {
+    const defaultLayout = normalizeSidebarRowLayout({
+      top: ["projectIcon", "projectName", "spacer", "time"],
+      middle: ["title:truncate"],
+      bottom: [],
+      hidden: ["environment:wide", "branch:wide", "terminals", "subagents", "pullRequest", "issues", "agents"],
+      keep: [],
+    });
+    const doneHtml = renderToStaticMarkup(
+      React.createElement(SidebarThreadRowContent, {
+        layout: defaultLayout,
+        data: { title: "Shipped", projectTitle: "vi3code", status: { kind: "done" }, ageText: "5m" },
+      }),
+    );
+    expect(doneHtml).toContain('data-row-status="done"');
+    expect(doneHtml).toContain("text-[var(--green)]");
+    expect(doneHtml).toContain("font-medium");
+    expect(doneHtml).toContain("<circle");
+    expect(doneHtml).toContain("Done");
+    expect(doneHtml).not.toContain("5m");
+
+    const hiddenTimeLayout = normalizeSidebarRowLayout({
+      top: ["projectIcon", "projectName"],
+      middle: ["title:truncate"],
+      bottom: [],
+      hidden: ["time", "environment:wide", "branch:wide", "terminals", "subagents", "pullRequest", "issues", "agents"],
+      keep: [],
+    });
+    const fallbackDoneHtml = renderToStaticMarkup(
+      React.createElement(SidebarThreadRowContent, {
+        layout: hiddenTimeLayout,
+        data: { title: "Shipped", projectTitle: "vi3code", status: { kind: "done" }, ageText: "5m" },
+      }),
+    );
+    expect(fallbackDoneHtml).toContain('data-row-status-fallback="true"');
+    expect(fallbackDoneHtml).toContain('data-row-status="done"');
+
+    const failedHtml = renderToStaticMarkup(
+      React.createElement(SidebarThreadRowContent, {
+        layout: defaultLayout,
+        data: { title: "Broken", projectTitle: "vi3code", status: { kind: "failed" }, ageText: "5m" },
+      }),
+    );
+    expect(failedHtml).toContain('data-row-status="failed"');
+    expect(failedHtml).toContain("text-[var(--red)]");
+    expect(failedHtml).toContain("Failed");
   });
 });
 

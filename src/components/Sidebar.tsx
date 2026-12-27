@@ -136,10 +136,98 @@ export function computeSnoozeUntil(preset: "1h" | "3h" | "tomorrow" | "1w", nowM
   return d.toISOString();
 }
 
-function parseMs(iso?: string | null): number {
-  if (!iso) return 0;
+function parseTimestampMs(iso?: string | null): number | null {
+  if (!iso) return null;
   const ms = Date.parse(iso);
-  return Number.isFinite(ms) ? ms : 0;
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * Matches upstream `hasUnseenCompletion` (`threadStatus.ts`), respecting vi3code's
+ * settled/archived dismissal and `markUnread` (which clears `lastVisitedAt`).
+ */
+export function hasUnseenCompletion(thread: ThreadShell): boolean {
+  if (thread.archivedAt || thread.settledAt) return false;
+  if (
+    thread.status === "interrupted" ||
+    thread.status === "cancelled" ||
+    thread.status === "failed"
+  ) {
+    return false;
+  }
+  const completedAtMs = parseTimestampMs(thread.latestRunCompletedAt);
+  if (completedAtMs === null) return false;
+  if (!thread.lastVisitedAt) return true;
+  const visitedAtMs = parseTimestampMs(thread.lastVisitedAt);
+  if (visitedAtMs === null) return true;
+  return completedAtMs > visitedAtMs;
+}
+
+/**
+ * Resolves the sidebar row status badge in upstream priority order:
+ * 1) working / waiting on background children
+ * 2) approval / input / action (pending runtime request)
+ * 3) failed (status === "failed" or non-empty lastError)
+ * 4) snoozed
+ * 5) done (unseen completion)
+ * 6) idle (falls back to age text)
+ */
+export function resolveSidebarThreadRowStatus(
+  thread: ThreadShell,
+  nowMs: number = Date.now(),
+  renderElapsed?: {
+    readonly waiting?: () => React.ReactNode;
+    readonly working?: () => React.ReactNode;
+  },
+): SidebarThreadRowStatus {
+  const working = isSidebarWorkingThread(thread);
+  const bgCount = getThreadBackgroundCount(thread);
+  const waitingOnChildren = bgCount > 0 && !thread.pendingRuntimeRequest;
+  const waiting = Boolean(
+    thread.pendingRuntimeRequest || (thread.status === "waiting" && !waitingOnChildren),
+  );
+  const settled = Boolean(thread.settledAt);
+  const archived = Boolean(thread.archivedAt);
+  const failed =
+    !settled &&
+    !archived &&
+    (thread.status === "failed" || Boolean(thread.lastError?.trim()));
+
+  if (waitingOnChildren) {
+    return {
+      kind: "waiting",
+      elapsed: renderElapsed?.waiting
+        ? renderElapsed.waiting()
+        : formatWaitingElapsed(thread, nowMs),
+    };
+  }
+  if (working) {
+    return {
+      kind: "working",
+      elapsed: renderElapsed?.working
+        ? renderElapsed.working()
+        : formatWorkingElapsed(thread, nowMs),
+    };
+  }
+  if (waiting) {
+    if (thread.pendingRuntimeRequest?.kind === "approval") return { kind: "approval" };
+    if (thread.pendingRuntimeRequest?.kind === "user_input") return { kind: "input" };
+    return { kind: "action" };
+  }
+  if (failed) {
+    return { kind: "failed" };
+  }
+  if (isThreadSnoozed(thread, nowMs)) {
+    return { kind: "snoozed", remaining: formatSnoozeRemaining(thread.snoozedUntil!, nowMs) };
+  }
+  if (hasUnseenCompletion(thread)) {
+    return { kind: "done" };
+  }
+  return { kind: "idle" };
+}
+
+function parseMs(iso?: string | null): number {
+  return parseTimestampMs(iso) ?? 0;
 }
 
 function activeReturnMs(thread: ThreadShell): number {
@@ -1114,10 +1202,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     const isCursor = active && index === cursor;
     const isPrimary = thread.id === primaryThreadId;
     const isSecondary = thread.id === secondaryThreadId;
-    const working = isSidebarWorkingThread(thread);
     const bgCount = getThreadBackgroundCount(thread);
-    const waitingOnChildren = bgCount > 0 && !thread.pendingRuntimeRequest;
-    const waiting = Boolean(thread.pendingRuntimeRequest || (thread.status === "waiting" && !waitingOnChildren));
     const attention = isThreadAttention(thread);
     const snoozed = isThreadSnoozed(thread, nowMs);
     const settled = Boolean(thread.settledAt);
@@ -1152,19 +1237,10 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       dropTarget?.kind === "row" && dropTarget.rowIndex === index ? dropTarget.edge : null;
 
     const runningSubagents = Math.max(runningSubagentsByThread[thread.id] ?? 0, bgCount);
-    const rowStatus: SidebarThreadRowStatus = snoozed
-      ? { kind: "snoozed", remaining: formatSnoozeRemaining(thread.snoozedUntil!, nowMs) }
-      : waitingOnChildren
-        ? { kind: "waiting", elapsed: <WaitingElapsed thread={thread} /> }
-        : working
-          ? { kind: "working", elapsed: <WorkingElapsed thread={thread} /> }
-          : waiting
-            ? thread.pendingRuntimeRequest?.kind === "approval"
-              ? { kind: "approval" }
-              : thread.pendingRuntimeRequest?.kind === "user_input"
-                ? { kind: "input" }
-                : { kind: "action" }
-            : { kind: "idle" };
+    const rowStatus = resolveSidebarThreadRowStatus(thread, nowMs, {
+      waiting: () => <WaitingElapsed thread={thread} />,
+      working: () => <WorkingElapsed thread={thread} />,
+    });
 
     const rowData: SidebarThreadRowData = {
       title: thread.title,
