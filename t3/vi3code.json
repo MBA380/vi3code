@@ -21,12 +21,12 @@
   ],
   "install": {
     "type": "github-release",
-    "url": "https://github.com/MBA380/vi3code/releases/download/v0.2.2/vi3code.tar.gz",
-    "sha256": "d72e9307767752e07b0624113884ac6102c845a5c3112c0a1a0d102e38835966",
+    "url": "https://github.com/MBA380/vi3code/releases/download/v0.2.3/vi3code.tar.gz",
+    "sha256": "9a785bb4d3bf2b21f9580c3ef44854c0e6109985b86512358c014c4a30a3cf9c",
     "builds": {
       "0.1.18": {
-        "url": "https://github.com/MBA380/vi3code/releases/download/v0.2.2/vi3code.tar.gz",
-        "sha256": "d72e9307767752e07b0624113884ac6102c845a5c3112c0a1a0d102e38835966"
+        "url": "https://github.com/MBA380/vi3code/releases/download/v0.2.3/vi3code.tar.gz",
+        "sha256": "9a785bb4d3bf2b21f9580c3ef44854c0e6109985b86512358c014c4a30a3cf9c"
       }
     }
   },
@@ -55,5 +55,5 @@
       "alt": "Composer slash command menu showing /model, /secret, /side, /btw, /fork, /clear, and provider commands"
     }
   ],
-  "updatedAt": "2026-12-25"
+  "updatedAt": "2026-12-28"
 }
