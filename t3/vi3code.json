@@ -51,8 +51,8 @@
       "alt": "The Space shortcut menu beside the Ridge project’s thread list and active conversation."
     },
     {
-      "src": "https://raw.githubusercontent.com/MBA380/vi3code/main/docs/screenshots/ridge-review.webp",
-      "alt": "A table of trail stats beside the TypeScript diff, with an inline review comment on the hiking time calculation."
+      "src": "https://raw.githubusercontent.com/MBA380/vi3code/main/docs/screenshots/ridge-inspectors.webp",
+      "alt": "Two vi3code inspector views. Press gd to review a TypeScript diff with inline comments or gb to preview the Ridge trail guide in the built-in browser with Vim link hints."
     }
   ],
   "updatedAt": "2026-12-28"
