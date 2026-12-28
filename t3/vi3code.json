@@ -39,8 +39,8 @@
   ],
   "screenshots": [
     {
-      "src": "https://raw.githubusercontent.com/MBA380/vi3code/main/docs/screenshots/ridge-browser.gif",
-      "alt": "Vim key hints open the Sunset Ridge trail in vi3code’s browser preview, scroll to the elevation profile and return to the trail list."
+      "src": "https://raw.githubusercontent.com/MBA380/vi3code/main/docs/screenshots/ridge-navigation.gif",
+      "alt": "Keyboard shortcuts move through the vi3code sidebar, open a split, switch panes, find a thread and review its diff before a brief browser preview."
     },
     {
       "src": "https://raw.githubusercontent.com/MBA380/vi3code/main/docs/screenshots/ridge-split.webp",
