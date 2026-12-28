@@ -39,20 +39,20 @@
   ],
   "screenshots": [
     {
-      "src": "https://raw.githubusercontent.com/MBA380/vi3code/main/docs/screenshots/t3ext-hero-workspace.webp",
-      "alt": "vi3code workspace with Orca-inspired sidebar, Mermaid diagram rendering, thread details rail, and Vim status line"
+      "src": "https://raw.githubusercontent.com/MBA380/vi3code/main/docs/screenshots/ridge-browser.gif",
+      "alt": "Vim key hints open the Sunset Ridge trail in vi3code’s browser preview, scroll to the elevation profile and return to the trail list."
     },
     {
-      "src": "https://raw.githubusercontent.com/MBA380/vi3code/main/docs/screenshots/t3ext-split-whichkey.webp",
-      "alt": "Side-by-side vertical split panes with the Space leader Which-Key shortcut overlay"
+      "src": "https://raw.githubusercontent.com/MBA380/vi3code/main/docs/screenshots/ridge-split.webp",
+      "alt": "Two threads side by side in vi3code, with the Sunset Ridge trail card on the left and its elevation chart on the right."
     },
     {
-      "src": "https://raw.githubusercontent.com/MBA380/vi3code/main/docs/screenshots/t3ext-diff-review.webp",
-      "alt": "Diff inspector with per-turn and full-thread scopes, inline review comments, and composer review chips"
+      "src": "https://raw.githubusercontent.com/MBA380/vi3code/main/docs/screenshots/ridge-shortcuts.webp",
+      "alt": "The Space shortcut menu beside the Ridge project’s thread list and active conversation."
     },
     {
-      "src": "https://raw.githubusercontent.com/MBA380/vi3code/main/docs/screenshots/t3ext-slash-commands.webp",
-      "alt": "Composer slash command menu showing /model, /secret, /side, /btw, /fork, /clear, and provider commands"
+      "src": "https://raw.githubusercontent.com/MBA380/vi3code/main/docs/screenshots/ridge-review.webp",
+      "alt": "A table of trail stats beside the TypeScript diff, with an inline review comment on the hiking time calculation."
     }
   ],
   "updatedAt": "2026-12-28"
